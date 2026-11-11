@@ -340,3 +340,29 @@ test('text handed to the command on standard input is recorded as written, whate
   assert.match(stdin('--args-stdin decision again\n', '--args-stdin').stderr, /^--args-stdin cannot be given on standard input\./)
   assert.equal(readState(box, 'shop', '10').decisions.length, 2, 'neither refused call recorded anything')
 })
+
+test('an agent that puts quotes around its text finds it stored without them, as the same entry it would be without', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  // Seen live on Claude Code 2.1.311: asked to record a decision, the agent gave `decision "Keep one …"`.
+  record(box, repo, 'decision', '"Keep one state file per task, not one per session"')
+  record(box, repo, 'decision', "'Keep one state file per task, not one per session'")
+  const bare = record(box, repo, 'decision', 'Keep one state file per task, not one per session')
+
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Keep one state file per task, not one per session'])
+  assert.match(bare.stdout, /^Already recorded for issue #10 in shop: nothing changed\.\n$/)
+
+  // Quotes that are part of the text are text.
+  record(box, repo, 'decision', '"old" is renamed to "new"')
+  record(box, repo, 'failure', "It's the lock that wasn't released")
+  record(box, repo, 'step', 'Waiting for someone to say "done"')
+  const stored = readState(box, 'shop', '10')
+  assert.equal(stored.decisions[1].text, '"old" is renamed to "new"')
+  assert.equal(stored.failures[0].text, "It's the lock that wasn't released")
+  assert.equal(stored.current_step.text, 'Waiting for someone to say "done"')
+
+  const nothing = state(box, repo, 'decision', '""')
+  assert.equal(nothing.status, 2, 'a pair of quotes with nothing in it is nothing to record')
+  assert.match(nothing.stderr, /^Nothing was given to record as the decision\.\n$/)
+})
