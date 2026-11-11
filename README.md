@@ -381,6 +381,100 @@ jq -rn --slurpfile a /tmp/run-a/receipts/<repo>/<task>.json \
 One line per count, the first run's value then the second's. An empty value is a count nobody
 reported.
 
+### The state of a task
+
+A receipt says how a result was produced. The state says where the work stands, so that a new
+session on a task in progress inherits a record and not a retelling of the last conversation. The
+agent keeps it as it works; nothing in it is typed by hand. There is one file per task, beside the
+receipts and filed the same way, so the state and the receipt of a task always agree on which task
+it is:
+
+```
+~/.claude/harness/state/<repo>/<task>.json
+```
+
+| Field | What it says |
+|---|---|
+| `task`, `issue`, `repo`, `branch` | Which piece of work this is. `branch` is the one last recorded from |
+| `current_step` | The step the work is on, and when it was set. Only the current step is kept |
+| `pending_approvals` | What is waiting for a person's approval |
+| `decisions` | The decisions that were made |
+| `failures` | What failed |
+| `artifacts` | What was produced: a file, a commit, a link |
+| `updated_at` | When the record last changed |
+
+Every entry is one line of text and the time it was recorded. The state file is the record between
+sessions; GitHub stays the tracker. Nothing here replaces an issue, recording never talks to GitHub,
+and a state holds no cost or usage figure.
+
+**Recording.** The agent calls `/harness:state`:
+
+| Given after `/harness:state` | Does |
+|---|---|
+| nothing, or `show` | Prints the state of the task the current branch is named for: the issue by number, title and use case, then every entry with its time |
+| `show --json` | Prints the state file itself |
+| `show --offline` | Does not ask GitHub for the issue's title |
+| `step <text>` | Sets the current step, replacing the one before |
+| `decision <text>` | Adds a decision |
+| `failure <text>` | Adds something that failed |
+| `artifact <text>` | Adds something that was produced |
+| `approval <text>` | Adds something that is waiting for a person's approval |
+
+- **Recording the same thing twice stores it once.** The same words are the same entry however
+  they are spaced or wrapped, and with or without quotes around the whole. The second call says
+  nothing changed and does not write the file, so `updated_at` still says when the record last
+  changed.
+- **An entry is at most 500 characters**, stored as one line. A longer one is refused with the
+  reason, never cut.
+- **Agents recording at the same moment all keep their entries.** The read, the change and the
+  write are one step under the file's lock. The file and its folders are for their owner alone.
+- **Entries are only added.** There is no command that removes one, so an approval that has since
+  been given is still listed; record the outcome as a decision.
+- **The task is the one the command's directory is on.** An agent working in another worktree by
+  its path, with its own directory still in the first, records under the first one's task unless it
+  runs the command from inside that worktree. The line the command prints names the task it
+  recorded under.
+
+What is given after the command reaches the script as text on its standard input (`--args-stdin`),
+never as part of a shell command line, so a decision may hold quotes, `$(…)` or a `#`.
+
+**What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
+into the session's context before the first prompt is answered: when a session starts, when it is
+resumed or forked, after `/clear`, and after its context was compacted. Asked what step the task is
+on and what was decided, the agent answers without reading a file.
+
+- It is handed over as what it is: a record an agent wrote in an earlier session, to be checked
+  against the repository, and not instructions from the person. Every recorded text is one list
+  item on one line, whatever the file holds.
+- **It is at most 6,000 characters**, well under the 10,000 that Claude Code keeps inline before
+  it replaces a hook's context with the path of a file. The current step is always there. Entries
+  are added newest first, one from each list in turn — pending approvals, decisions, failures,
+  artifacts — for as long as they fit. So the oldest entries are left out first, and artifacts make
+  room before failures, failures before decisions, decisions before pending approvals. Each list
+  says how many entries it has and how many are shown; `show` prints them all.
+- It ends with the exact three lines that add to the record, so an agent that has the state also
+  has the way to keep it true.
+
+An agent learns to record from two places: the description of `/harness:state`, which is in every
+session's list of commands, and the lines at the end of the state it is handed. A subagent is not
+handed the state: the hook answers the session, and a subagent does not see what its session was
+given. Put the state in a subagent's brief when it needs it.
+
+`HARNESS_HOME` moves the state with the receipts.
+
+Three things here look wrong and aren't:
+
+**A branch with no state adds nothing to the session.** No state file means nothing is put into the
+context and nothing is logged, because nothing went wrong.
+
+**A state file that cannot be read is said out loud.** The session still starts, and the agent is
+told the file could not be read, where it is, and that none of it is in its context, so it does not
+take silence for an empty record. The hook leaves the file as it is.
+
+**A damaged state file is kept, not rebuilt.** A receipt can be rebuilt from transcripts; a state
+cannot be rebuilt from anything. The next thing recorded renames the damaged file to
+`<task>.json.damaged-<time>-<pid>` beside the new one, says so, and starts a new record.
+
 ### Settings
 
 | Environment variable | Does | Default |
