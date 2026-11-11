@@ -27,6 +27,9 @@
  *   argument or as the target of a redirection, is refused unless its
  *   program is one that leaves a directory as it found it. Looking inside the
  *   harness home, and changing anything in it but the settings, is not held.
+ *   A folder that holds the harness home is protected from the two programs
+ *   that take a folder away, `mv` (as what is moved, not as where to) and
+ *   `rm`, with `rmdir` and `unlink`.
  *
  * A variable in a path is filled in when the line itself sets it (`F=<path>;
  * … > "$F"`), with every value the line gives it, and `$HOME` and
@@ -34,8 +37,8 @@
  *
  * Not seen in a Bash line: a path made when the line runs (a variable the
  * line does not set, a substitution) unless the line also names the file, a
- * pattern (`harness/*`),
- * a directory above the harness home being moved or removed, a path inside a
+ * pattern (`harness/*`), a folder that holds the harness home being replaced
+ * by a program other than `mv` and `rm`, a path inside a
  * script's own text unless it is one of the usual spellings of the file, and
  * what a program started by `xargs` or a script goes on to do.
  */
@@ -57,6 +60,10 @@ const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'jq', 'grep', 'r
  * own words for setting a variable (`export HARNESS_HOME=<path>`).
  */
 const KEEPERS = new Set([...READERS, 'mkdir', 'du', 'tree', 'basename', 'dirname', 'export', 'declare', 'typeset', 'local', 'readonly'])
+/** Programs that take away every folder they are handed, and `mv`, which takes away all but the one it moves them to. */
+const REMOVERS = new Set(['rm', 'rmdir', 'unlink'])
+/** The options of `mv` and `rm` whose next word is their value. */
+const MOVE_OPTIONS_WITH_VALUE = new Set(['-t', '--target-directory', '-S', '--suffix'])
 /** What makes `find` more than a reader. */
 const FIND_ACTS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/
 const SHOWN_MAX = 300
@@ -152,6 +159,34 @@ function filled(text, set, depth = 0) {
   return values.slice(-VALUES_TRIED).flatMap((value) => filled(before + value + after, set, depth + 1)).slice(0, READINGS_MAX)
 }
 
+/** Whether the path with reach `reached` is a folder that holds the harness home, at any depth. */
+function holdsHome(reached, places) {
+  for (const name of reached.names) for (const home of places.homeReach.names) if (home.startsWith(name === '/' ? '/' : `${name}/`)) return true
+  return false
+}
+
+/**
+ * The words of `command` that name what it would take away: every path
+ * handed to `rm`, `rmdir` or `unlink`, and for `mv` every path but the one
+ * things are moved to. None for any other program.
+ */
+function takenAway(command) {
+  const isMove = command.program === 'mv'
+  if (!isMove && !REMOVERS.has(command.program)) return []
+  const paths = []
+  let into = false // `mv -t <dir>`: the place to move to is the option's value, and every other path is moved
+  let onlyPaths = false
+  for (let i = 0; i < command.args.length; i += 1) {
+    const { text } = command.args[i]
+    if (!onlyPaths && text === '--') onlyPaths = true
+    else if (!onlyPaths && text.startsWith('-') && text !== '-') {
+      if (/^(?:-t|--target-directory(?:=|$))/.test(text)) into = true
+      if (MOVE_OPTIONS_WITH_VALUE.has(text)) i += 1
+    } else paths.push(command.args[i])
+  }
+  return isMove && !into ? paths.slice(0, -1) : paths
+}
+
 /** Whether `command` leaves a directory it is handed as it found it. */
 function keeps(command) {
   if (command.program === 'find') return !command.args.some((arg) => FIND_ACTS.test(arg.text))
@@ -198,6 +233,17 @@ export function ownSettingsGate(line, commands, cwd) {
     }
   }
 
+  // A folder that holds the harness home, handed to a program that would take it away.
+  let above = null
+  for (const command of commands) {
+    for (const arg of takenAway(command)) {
+      for (const path of pathsIn(arg.raw, set)) {
+        if (above || path.length > PATH_MAX || (!command.dirRead && !isAbsolute(path))) continue
+        if (holdsHome(reach(isAbsolute(path) ? path : `${command.dir}/${path}`), places)) above = command
+      }
+    }
+  }
+
   // Where each argument of each command leads.
   let handed = null
   for (const command of commands) {
@@ -221,6 +267,7 @@ export function ownSettingsGate(line, commands, cwd) {
   }
   const directory = `${tildify(home)}, the directory the settings are read from`
   if (handed) return found(GATE, whole, `hands ${directory}, to \`${handed.program}\`, which can move, remove or replace it`)
+  if (above) return found(GATE, whole, `hands \`${above.program}\` a folder that holds ${directory}`)
   if (ontoHome) return found(GATE, whole, `redirects onto ${directory}`)
   return []
 }
