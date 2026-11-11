@@ -211,3 +211,43 @@ test('a destroy is still held when it is spelled as an option with a value, or p
     assertFree(box, repo, command)
   }
 })
+
+test('deleting a namespace is still held when it is asked of the API by its address, or sits behind an option the gate has no record of: `kubectl delete --raw /api/v1/namespaces/shop`, `kubectl --kuberc <file> delete ns shop`', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'infra', { branch: 'feat/x' })
+
+  // What a person can count on: they are asked before a namespace and everything in it is deleted, however the delete is addressed.
+  for (const command of [
+    'kubectl delete --raw /api/v1/namespaces/shop',
+    'kubectl delete --raw=/api/v1/namespaces/shop',
+    'kubectl delete --raw "/api/v1/namespaces/shop/"',
+    'kubectl delete --raw "/api/v1/namespaces/shop?gracePeriodSeconds=0"',
+    'kubectl --context prod delete --raw /api/v1/namespaces/shop',
+    'kubectl --kuberc /dev/null delete ns shop',
+    'kubectl delete --kuberc /dev/null ns shop',
+    'kubectl delete --kuberc prefs ns shop',
+    'kubectl --an-option-added-later value delete namespace shop',
+    'kubectl --kuberc a --an-option-added-later b delete --force ns/shop',
+  ]) {
+    assertHeld(box, repo, command, 'kubectl-delete-namespace')
+  }
+  for (const command of ['kubectl delete --raw "/api/v1/namespaces/$NAME"', 'kubectl delete --raw "$ADDRESS"', 'kubectl delete --raw="/api/v1/name$REST"']) {
+    assert.match(assertHeld(box, repo, command, 'kubectl-delete-namespace').reason, /Could not be judged: /, `${command}: the address is made when the line runs`)
+  }
+
+  // Deleting something inside a namespace, reading a namespace, and the options kubectl is known to take alone, still run.
+  for (const command of [
+    'kubectl delete --raw /api/v1/namespaces/shop/pods/web-1',
+    'kubectl delete --raw /apis/apps/v1/namespaces/shop/deployments/web',
+    'kubectl delete --raw "/api/v1/namespaces/shop/pods/$POD"',
+    'kubectl get --raw /api/v1/namespaces/shop',
+    'kubectl --kuberc /dev/null delete pod web-1',
+    'kubectl --kuberc /dev/null get ns',
+    'kubectl delete pod web-1 --force --grace-period=0',
+    'kubectl delete --force --now pod web-1',
+    'kubectl delete --all pods -n shop --wait=false',
+    'kubectl delete -A --ignore-not-found pod web-1',
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
