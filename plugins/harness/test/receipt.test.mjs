@@ -1,0 +1,312 @@
+/**
+ * #7 · [Task] Every finished task leaves a receipt of how it was produced.
+ *
+ * The five steps of the issue's "How to test", run against the real hook
+ * script, real git repositories and transcripts in the shape Claude Code
+ * writes. Each test name says what a person can now do.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
+import { MODEL, Transcript, transcriptPaths } from './helpers/transcript.mjs'
+
+const SESSION = '11111111-2222-4333-8444-555555555555'
+const AGENT = 'a1b2c3d4e5f60718'
+
+/**
+ * A short session on `branch`: one Bash call, then one subagent that makes one
+ * Bash call. The hooks are fired in the order and state seen live: the
+ * subagent stops before its last message reaches its transcript, and the
+ * session stops before its own last message reaches the main transcript.
+ */
+function shortSession(box, repo, branch) {
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch })
+  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch, agentId: AGENT, agentType: 'general-purpose' })
+
+  main.prompt('run the probe').bash('echo probe', { result: 'probe' })
+  main.write(paths.main)
+  sub.prompt('do the work').bash('echo sub-probe', { result: 'sub-probe' })
+  sub.write(paths.subagent(AGENT))
+
+  const subagentStop = () =>
+    box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose' }))
+  const stop = (lastMessage = 'finished') => box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo, lastMessage }))
+
+  const finish = () => {
+    sub.say('done').flush(paths.subagent(AGENT))
+    main.agent({ agentId: AGENT, agentType: 'general-purpose' }).flush(paths.main)
+  }
+
+  return { paths, main, sub, subagentStop, stop, finish }
+}
+
+const ended = (run) => {
+  assert.equal(run.status, 0, `the hook must exit 0 so the turn can end; stderr: ${run.stderr}`)
+  assert.equal(run.stdout, '', 'the hook must print nothing: Claude Code reads a Stop hook\'s stdout as a decision')
+}
+
+test('after a session on a branch named for an issue stops, a person finds one receipt for that issue naming the model, the subagent type and the Bash tool', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+  const receipt = box.readReceipt('receipts/shop/7.json')
+
+  assert.equal(receipt.issue, 7)
+  assert.equal(receipt.task, '7')
+  assert.equal(receipt.repo, 'shop')
+  assert.equal(receipt.branch, 'feat/7-receipt-probe')
+  assert.deepEqual(receipt.session_ids, [SESSION])
+
+  const main = receipt.agents.find((a) => a.role === 'main')
+  const subagent = receipt.agents.find((a) => a.role === 'subagent')
+  assert.deepEqual(main.models, [MODEL], 'the receipt names the model the session ran on')
+  assert.deepEqual(main.effort, ['medium'])
+  assert.equal(subagent.agent_type, 'general-purpose', 'the receipt names the subagent type')
+  assert.equal(subagent.agent_id, AGENT)
+  assert.deepEqual(subagent.models, [MODEL])
+  assert.deepEqual(main.tools, { Bash: 1, Agent: 1 })
+  assert.deepEqual(subagent.tools, { Bash: 1 })
+  assert.deepEqual(receipt.tools, { Bash: 2, Agent: 1 }, 'the receipt names the Bash tool and counts its calls')
+  assert.equal(receipt.counts.subagents, 1)
+  assert.equal(receipt.counts.tool_calls, 3)
+})
+
+test('a subagent whose own stop was never seen still appears in the receipt when the session stops', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+
+  session.finish()
+  ended(session.stop())
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const subagent = receipt.agents.find((a) => a.role === 'subagent')
+  assert.equal(subagent.agent_type, 'general-purpose')
+  assert.deepEqual(subagent.tools, { Bash: 1 })
+})
+
+test('stopping a second time updates the same receipt instead of writing a second file', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+  const first = box.readReceipt('receipts/shop/7.json')
+
+  session.main.say('finished').prompt('one more thing').bash('echo again', { result: 'again' }).flush(session.paths.main)
+  ended(session.stop('finished again'))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'], 'still exactly one receipt file')
+  const second = box.readReceipt('receipts/shop/7.json')
+  assert.deepEqual(second.session_ids, [SESSION])
+  assert.equal(second.agents.length, first.agents.length, 'the same agents, not duplicates of them')
+  assert.equal(first.counts.tool_calls, 3)
+  assert.equal(second.counts.tool_calls, 4, 'the second turn\'s Bash call is counted')
+  assert.equal(first.counts.user_prompts, 1)
+  assert.equal(second.counts.user_prompts, 2)
+
+  // Idempotent: a stop with nothing new leaves the receipt as it was.
+  ended(session.stop('finished again'))
+  const third = box.readReceipt('receipts/shop/7.json')
+  assert.deepEqual({ ...third, updated_at: null }, { ...second, updated_at: null })
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+})
+
+test('a session on a branch with no issue number is filed under the branch name, and the summary says no issue was found', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'chore/tidy-docs')
+  const session = shortSession(box, repo, 'chore/tidy-docs')
+
+  session.finish()
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/chore%2Ftidy-docs.json'])
+  const receipt = box.readReceipt('receipts/shop/chore%2Ftidy-docs.json')
+  assert.equal(receipt.issue, null)
+  assert.equal(receipt.task, 'chore/tidy-docs')
+  assert.equal(receipt.branch, 'chore/tidy-docs')
+
+  const shown = box.command(repo)
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /No issue number was found in the branch name/)
+  assert.match(shown.stdout, /chore\/tidy-docs/)
+})
+
+test('in a folder that is not a git repository the hook exits cleanly, writes nothing, and the turn still ends', (t) => {
+  const box = sandbox(t)
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const payloadFor = (cwd) => stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd })
+
+  // The same stop inside a repository does write a receipt, so the silence
+  // below is the hook declining, not the hook being absent.
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' }).prompt('hello').bash('echo hi', { result: 'hi' }).write(paths.main)
+  ended(box.hook(payloadFor(repo)))
+  assert.deepEqual(box.files(), ['receipts/shop/7.json'])
+
+  const other = sandbox(t)
+  const folder = other.folder('not-a-repo')
+  const otherPaths = transcriptPaths(join(other.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: folder, branch: 'HEAD' }).prompt('hello').bash('echo hi', { result: 'hi' }).write(otherPaths.main)
+  const run = other.hook(stopPayload({ sessionId: SESSION, transcriptPath: otherPaths.main, cwd: folder }))
+
+  ended(run)
+  assert.equal(run.stderr, '')
+  assert.deepEqual(other.files(), [], 'nothing at all is written under the harness home')
+  assert.equal(existsSync(other.harnessHome), false)
+})
+
+test('a malformed transcript line is skipped and counted, and the receipt is still written', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('run the probe')
+    .bash('echo one', { result: 'one' })
+    .raw('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"')
+    .raw('this line is not JSON at all')
+    .bash('echo two', { result: 'two' })
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.equal(main.malformed_lines, 2, 'both broken lines are counted')
+  assert.equal(receipt.counts.malformed_lines, 2)
+  assert.deepEqual(main.tools, { Bash: 2 }, 'the good lines on either side of the broken ones are still counted')
+})
+
+test('the receipt records the rules version, the context read, the test runs, the retries, the corrections and the two commits', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'fix/42-broken-total')
+  const rollback = box.git(repo, 'rev-parse', 'HEAD')
+  const accepted = box.commit(repo)
+  box.writeRules('# rules under test\n')
+  const rulesHash = createHash('sha256').update('# rules under test\n').digest('hex')
+  const loaded = '# rules as loaded\n'
+
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'fix/42-broken-total' })
+    .instructions([{ path: join(box.home, '.claude', 'CLAUDE.md'), type: 'User', content: loaded }])
+    .prompt('fix the total')
+    .read(join(repo, 'note.txt'))
+    .read(join(repo, 'note.txt'))
+    .read(join(box.home, 'elsewhere.txt'))
+    .bash('npm test', { ok: false, result: '1 failing' })
+    .bash('npm test', { ok: false, result: '1 failing' })
+    .bash('npm test', { result: 'all passing' })
+    .bash('echo not-a-test', { result: 'not-a-test' })
+    .rejectedTool('Bash', { command: 'git push', description: 'push' })
+    .prompt('do not push; say done')
+    .interrupt()
+    .costState()
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo, lastMessage: 'done' })))
+
+  const receipt = box.readReceipt('receipts/shop/42.json')
+  assert.equal(receipt.issue, 42)
+  assert.deepEqual(receipt.rules, { path: '~/.claude/CLAUDE.md', sha256: rulesHash })
+  assert.equal(receipt.accepted_commit, accepted)
+  assert.equal(receipt.rollback_commit, rollback)
+  assert.equal(receipt.rollback_basis, 'merge-base with main')
+  assert.equal(receipt.uncommitted_files, 0)
+
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.instructions, [{ path: '~/.claude/CLAUDE.md', type: 'User', loaded_sha256: createHash('sha256').update(loaded).digest('hex') }])
+  assert.deepEqual(main.files_read, { 'note.txt': 2, '~/elsewhere.txt': 1 }, 'files inside the repository are named relative to it')
+  assert.deepEqual(main.test_commands, [
+    { command: 'npm test', passed: false },
+    { command: 'npm test', passed: false },
+    { command: 'npm test', passed: true },
+  ])
+  assert.deepEqual(main.retries, [{ tool: 'Bash', input: 'npm test', attempts: 3, retries: 2 }])
+  assert.deepEqual(main.user_corrections, { interrupts: 2, rejected_tool_calls: 1, total: 2 }, 'a refused tool call and its interrupt marker are one correction, not two')
+  assert.equal(main.user_prompts, 2)
+
+  assert.deepEqual(receipt.counts, {
+    sessions: 1,
+    agents: 1,
+    subagents: 0,
+    tool_calls: 8,
+    files_read: 2,
+    test_commands: 3,
+    tests_passed: 1,
+    tests_failed: 2,
+    retries: 2,
+    user_prompts: 2,
+    user_corrections: 2,
+    qa_fixes: null,
+    review_findings: null,
+    rule_violations: null,
+    malformed_lines: 0,
+  })
+})
+
+test('a person reading the receipt finds no cost, money, budget or token figure in it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  session.main.costState()
+  session.finish()
+  ended(session.stop())
+
+  const text = readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8')
+  assert.ok(text.includes(MODEL), 'the receipt was written from the transcript that carries the cost lines')
+  assert.doesNotMatch(text, /cost|usd|price|budget|spend|token|billing/i)
+})
+
+test('two runs of the same task can be compared count for count', (t) => {
+  const run = (extraCall) => {
+    const box = sandbox(t)
+    const repo = box.repo('shop', 'feat/7-receipt-probe')
+    const session = shortSession(box, repo, 'feat/7-receipt-probe')
+    if (extraCall) session.main.bash('npm test', { ok: false, result: 'failing' })
+    session.finish()
+    ended(session.stop())
+    return box.readReceipt('receipts/shop/7.json').counts
+  }
+
+  const before = run(false)
+  const same = run(false)
+  const after = run(true)
+
+  assert.deepEqual(same, before, 'the same work gives the same counts')
+  const changed = Object.keys(after).filter((k) => after[k] !== before[k])
+  assert.deepEqual(changed, ['tool_calls', 'test_commands', 'tests_failed'], 'one extra failing test run moves exactly the counts it should')
+})
+
+test('when the hook cannot read its input the turn still ends and the error is logged under the harness home', (t) => {
+  const box = sandbox(t)
+  const run = box.hook('this is not the JSON Claude Code sends')
+
+  ended(run)
+  assert.deepEqual(box.files(), ['logs/errors.log'])
+  const [entry] = readFileSync(join(box.harnessHome, 'logs/errors.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(entry.hook, 'receipt')
+  assert.match(entry.error, /JSON/)
+})
+
+test('when the transcript named by the stop is missing the turn still ends, no receipt is invented, and the error is logged', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const run = box.hook(stopPayload({ sessionId: SESSION, transcriptPath: join(box.projects, 'project', 'gone.jsonl'), cwd: repo }))
+
+  ended(run)
+  assert.deepEqual(box.files(), ['logs/errors.log'])
+  assert.match(readFileSync(join(box.harnessHome, 'logs/errors.log'), 'utf8'), /transcript/)
+})
