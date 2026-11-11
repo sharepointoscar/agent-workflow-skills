@@ -85,7 +85,7 @@ test("Claude Code runs the retry hook before every Bash command, after it, faile
   assert.equal(bash('wired-session-2', 'ls /nonexistent', 'fails')?.hookSpecificOutput?.permissionDecision, 'deny', 'in the session nobody replied in, it is still stopped')
 })
 
-test('the README tells a person what the retry limit does, how to set it and where the counts are, in the words the hook uses', async () => {
+test('the README tells a person what the retry limit does, what the same error is, what a reply does, how to set the limit and where the counts are, in the words the hook uses', async () => {
   const { DEFAULT_LIMIT, attemptRefused } = await import('../lib/retry.mjs')
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
@@ -97,6 +97,10 @@ test('the README tells a person what the retry limit does, how to set it and whe
   const entry = { command: 'ls /nonexistent', failures: DEFAULT_LIMIT, last_error: 'Exit code 1 ls: /nonexistent: No such file or directory' }
   assert.ok(part.includes(attemptRefused({ entry, typed: 'ls /nonexistent', limit: DEFAULT_LIMIT })), 'the refusal is quoted exactly as an agent reads it')
   for (const needle of [`{ "retry": { "limit": ${DEFAULT_LIMIT} } }`, '"off"', '~/.claude/harness/config.json', '.claude/harness.json', '~/.claude/harness/retry/<session>.json', 'Ran as:']) {
+    assert.ok(part.includes(needle), `the part mentions ${needle}`)
+  }
+  // What the same error is, exactly, and what tells a person's reply from every other turn.
+  for (const needle of ['**The same error**', '64,000', '/var/folders', '`0x…`', '`pid`', '**A person replying**', 'promptSource', 'claude -p --resume']) {
     assert.ok(part.includes(needle), `the part mentions ${needle}`)
   }
 })
