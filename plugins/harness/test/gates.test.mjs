@@ -138,3 +138,28 @@ test('a person is asked before `gh pr merge` runs: the gate is named, declining 
   assert.equal(approved.ran.status, 0, approved.ran.stderr)
   assert.deepEqual(asked(box, 'gh'), ['pr merge 1'], 'approved: the merge is asked of gh, once')
 })
+
+/** Where a branch of the bare `origin` is, or `null` when origin has no such branch. */
+const onOrigin = (box, origin, branch) => {
+  const out = spawnSync('git', ['--git-dir', origin, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { env: box.env, encoding: 'utf8' })
+  return out.status === 0 ? out.stdout.trim() : null
+}
+
+test('a push straight to `main` is refused outright, with no prompt, and origin does not move', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'shop')
+  box.commit(repo) // main is now one commit ahead of origin, so the push would land something
+  const before = onOrigin(box, origin, 'main')
+  assert.notEqual(box.git(repo, 'rev-parse', 'main'), before)
+
+  const asked = attempt(box, repo, 'git push origin main', { approve: true })
+  assert.equal(asked.refused, true, 'the hook answers `deny`')
+  assert.equal(asked.held, false, 'refused, not held: there is no prompt to approve')
+  assert.match(asked.reason, /`push-default-branch`/, 'the reason names the gate')
+  assert.ok(asked.reason.includes('"Nothing is pushed straight to the default branch. Work reaches it through a pull request."'), `the reason quotes the gate: ${asked.reason}`)
+  assert.ok(asked.reason.includes('git push origin main'), 'the reason shows the command')
+  assert.match(asked.reason, /`main`/, 'the reason says which branch is the default')
+  assert.match(asked.reason, /Instead: .*pull request/s, 'the reason says what to do instead')
+  assert.equal(asked.ran, null, 'a refused command is never run, even with a person ready to approve')
+  assert.equal(onOrigin(box, origin, 'main'), before, "origin's main has not moved")
+})
