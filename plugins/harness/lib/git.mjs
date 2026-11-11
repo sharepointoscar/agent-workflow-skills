@@ -7,8 +7,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { shellWords, splitCommands } from './test-commands.mjs'
 
 const DEFAULT_WAIT_MS = 5000
 
@@ -99,13 +101,15 @@ export function repoContext(cwd) {
  *
  * The base is the remote's default branch when one is recorded, then `main` or
  * `master`, remote before local. The current branch is never its own base.
+ * `tip` is the commit the branch is at, for a branch that is not the one
+ * checked out.
  */
-export function rollbackPoint(cwd, branch) {
+export function rollbackPoint(cwd, branch, tip = 'HEAD') {
   const candidates = [git(cwd, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'), 'origin/main', 'origin/master', 'main', 'master']
   for (const base of new Set(candidates.filter(Boolean))) {
     if (base === branch) continue
     if (git(cwd, 'rev-parse', '--verify', '--quiet', `${base}^{commit}`) === null) continue
-    const sha = git(cwd, 'merge-base', 'HEAD', base)
+    const sha = git(cwd, 'merge-base', tip, base)
     if (sha) return { sha, basis: `merge-base with ${base}` }
   }
   return { sha: null, basis: 'no base branch found' }
@@ -116,4 +120,86 @@ export function uncommittedCount(cwd) {
   const out = git(cwd, 'status', '--porcelain')
   if (out === null) return null
   return out === '' ? 0 : out.split('\n').length
+}
+
+/** The commit the local branch `branch` is at, or `null` when the repository has no such branch. */
+export function branchTip(cwd, branch) {
+  return git(cwd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)
+}
+
+/** The top of the work tree that holds `path`, found by looking for `.git` on the way up, or `null`. Git is not run. */
+export function workTreeOf(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return null
+  let dir = path
+  try {
+    if (!statSync(dir).isDirectory()) dir = dirname(dir)
+  } catch {
+    return null // it is not there (any more): nothing can be said about it
+  }
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return dir
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+}
+
+/** What the shell may put in front of a command without changing which command it is. */
+const BEFORE_GIT = /^(?:[({!]\s*|(?:then|else|do|if|elif|while|until|time|command|exec|sudo|env|rtk\s+proxy|rtk)\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/
+
+/**
+ * The simple commands of a shell command line that ran in `cwd`, in order,
+ * each as its words and the directory it ran in as far as the line itself
+ * says: `cwd`, moved by any `cd` earlier in the line. The directory is `null`
+ * once the line stops spelling it out (`cd "$DIR"`).
+ */
+function steps(line, cwd) {
+  const found = []
+  let here = typeof cwd === 'string' && cwd ? cwd : null
+  for (const { text } of splitCommands(line)) {
+    const words = shellWords(text.replace(BEFORE_GIT, ''))
+    if (words[0] === 'cd' || words[0] === 'pushd') here = words.length === 2 ? from(here, words[1]) : null
+    found.push({ words, here })
+  }
+  return found
+}
+
+/** The directory `path` names when read from `base`, or `null` when that cannot be told. */
+function from(base, path) {
+  if (typeof path !== 'string' || !path || path === '-') return null
+  if (path === '~' || path.startsWith('~/')) return join(homedir(), path.slice(1))
+  if (path.startsWith('~')) return null
+  if (isAbsolute(path)) return path
+  return base === null ? null : resolve(base, path)
+}
+
+/**
+ * The git commands in a shell command line that ran in `cwd`, in order, as
+ * `{ dir, verb, args }`.
+ *
+ * `dir` is the directory the command ran in as far as the line itself says:
+ * `cwd`, moved by any `cd` earlier in the line and by git's own `-C`. It is
+ * `null` when the line does not spell the directory out (`cd "$DIR"`), and
+ * such a command is evidence of nothing. `verb` is the git command (`commit`,
+ * `checkout`) and `args` the words after it; a word the line does not spell
+ * out is `null`.
+ */
+export function gitCommands(line, cwd) {
+  const found = []
+  for (const { words, here } of steps(line, cwd)) {
+    if (words[0] !== 'git') continue
+    let dir = here
+    let i = 1
+    for (; i < words.length && typeof words[i] === 'string' && words[i].startsWith('-'); i++) {
+      if (words[i] === '-C') dir = from(dir, words[++i])
+      else if (words[i] === '-c' || words[i] === '--git-dir' || words[i] === '--work-tree' || words[i] === '--namespace') i++
+    }
+    if (typeof words[i] === 'string') found.push({ dir, verb: words[i], args: words.slice(i + 1) })
+  }
+  return found
+}
+
+/** The directories a shell command line that ran in `cwd` moved into with `cd`, in order, where the line spells them out. */
+export function cdTargets(line, cwd) {
+  return steps(line, cwd).filter(({ words, here }) => (words[0] === 'cd' || words[0] === 'pushd') && here !== null).map(({ here }) => here)
 }

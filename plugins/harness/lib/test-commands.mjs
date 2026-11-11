@@ -179,6 +179,50 @@ export function splitCommands(line) {
   return commands
 }
 
+/**
+ * The words of one simple command, with their quotes taken off. A word the
+ * line does not spell out, because it holds a `$` or a backtick outside single
+ * quotes, is given as `null`: what it stands for cannot be read from the line.
+ */
+export function shellWords(simple) {
+  const words = []
+  let word = null
+  let known = true
+  const end = () => {
+    if (word !== null) words.push(known ? word : null)
+    word = null
+    known = true
+  }
+  for (let i = 0; i < simple.length; i++) {
+    const char = simple[i]
+    if (/\s/.test(char)) {
+      end()
+      continue
+    }
+    word ??= ''
+    const stop = quotedEnd(simple, i)
+    if (char === "'") {
+      word += simple.slice(i + 1, stop - 1)
+      i = stop - 1
+    } else if (char === '"') {
+      const inside = simple.slice(i + 1, stop - 1)
+      if (/[$`]/.test(inside)) known = false
+      word += inside.replace(/\\(["\\$`])/g, (_, escaped) => escaped)
+      i = stop - 1
+    } else if (char === '$' || char === '`') {
+      known = false
+      if (stop !== null) i = stop - 1
+      else if (simple[i + 1] === '(') i = substitutionEnd(simple, i) - 1
+    } else if (char === '\\') {
+      word += simple[++i] ?? ''
+    } else {
+      word += char
+    }
+  }
+  end()
+  return words
+}
+
 /** The shell's own words in front of a command: a group that opens, or a part of an `if`, `while` or `for`. */
 const OPENING = /^(?:[({]\s*|(?:then|else|do)\s+)/
 /** The ones that make the exit status something other than the command's own. */

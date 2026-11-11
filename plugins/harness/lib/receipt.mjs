@@ -14,7 +14,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { cdTargets, gitCommands } from './git.mjs'
 import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
 import { fileSafe, repoFolders } from './task.mjs'
@@ -68,10 +69,17 @@ export function rulesVersion() {
  * agent's final message as the hook was handed it, which reaches the
  * transcript only after the hook has run.
  *
- * Returns `{ found, cwd, run }`. `found` is false when the transcript does not
- * exist. `cwd` is the last working directory the transcript records, which is
- * where the agent's work belongs. `run.files_read` still holds absolute paths:
- * pass the run to `localize()` once the repository is known.
+ * Returns `{ found, cwd, run, … }`. `found` is false when the transcript does
+ * not exist. `cwd` is the last working directory the transcript records, which
+ * is where the agent's work belongs when nothing says otherwise.
+ * `run.files_read` still holds absolute paths: pass the run to `localize()`
+ * once the repository is known.
+ *
+ * What says otherwise is returned beside the run, for the hook to file it by:
+ * `firstPrompt`, the text of the first prompt (a subagent's brief), whose
+ * first line may be a `HARNESS-TASK` line; `shell`, every Bash command that
+ * ran, with the directory it ran in and whether it failed; `touched`, the
+ * paths its tools were pointed at; `startCwd`, the first directory recorded.
  */
 export function buildRun({ transcriptPath, role, sessionId, agentId = null, agentType = null, effort = null, lastMessage = null }) {
   const models = []
@@ -87,6 +95,8 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   let attributedType = null
   let reported = null // the latest handoff line found in the transcript
   let cwd = null
+  let startCwd = null
+  let firstPrompt = null
   let unnumberedPrompts = 0
   let interrupts = 0
   let rejections = 0
@@ -107,6 +117,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const stats = readTranscript(transcriptPath, (entry) => {
     if (role === 'main' && entry.isSidechain === true) return
     if (typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd
+    startCwd ??= cwd
 
     if (entry.type === 'assistant') {
       if (looking) return
@@ -119,7 +130,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
         if (block?.type === 'text' && entry.message?.stop_reason !== 'tool_use') reported = parseHandoff(block.text) ?? reported
         if (block?.type !== 'tool_use' || typeof block.name !== 'string' || seenCalls.has(block.id)) continue
         seenCalls.add(block.id)
-        calls.push({ id: block.id, name: block.name, input: block.input ?? {} })
+        calls.push({ id: block.id, name: block.name, input: block.input ?? {}, cwd })
         // In auto mode a subagent delivers its report through this tool
         // instead of as text (Claude Code hooks reference; not seen live).
         if (block.name === 'SubagentHandback') reported = parseHandoff(block.input?.message) ?? reported
@@ -144,6 +155,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
         return
       }
       const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+      if (entry.isMeta !== true) firstPrompt ??= text
       if (text.startsWith(INTERRUPT_MARKER)) {
         if (looking) return
         interrupts += 1
@@ -185,7 +197,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       addOnce(requestedEfforts, entry.params?.output_config?.effort)
     }
   })
-  if (!stats.found) return { found: false, cwd: null, run: null }
+  if (!stats.found) return { found: false, cwd: null, startCwd: null, firstPrompt: null, shell: [], touched: [], run: null }
   settle()
 
   // Tools used: every call the agent made, including ones that failed or were refused.
@@ -200,10 +212,14 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   // Test commands and retries look only at calls that ran and have a result.
   const testCommands = []
   const attempts = new Map()
+  const shell = []
+  const touched = []
   for (const call of calls) {
+    for (const key of ['file_path', 'notebook_path', 'path']) if (typeof call.input[key] === 'string' && isAbsolute(call.input[key])) touched.push(call.input[key])
     if (refused.has(call.id) || !failed.has(call.id)) continue
     const didFail = failed.get(call.id)
     const command = call.name === 'Bash' && typeof call.input.command === 'string' ? call.input.command : null
+    if (command) shell.push({ command, cwd: call.cwd, failed: didFail })
     if (command) {
       // A test command has one of three results. All a transcript records is
       // whether the whole command line failed, so the result is `unknown`,
@@ -227,6 +243,10 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   return {
     found: true,
     cwd,
+    startCwd,
+    firstPrompt,
+    shell,
+    touched,
     run: {
       session_id: sessionId,
       agent_id: agentId,
@@ -250,6 +270,47 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   }
 }
 
+/**
+ * The text of the first prompt in the transcript at `transcriptPath` and the
+ * first directory it records, read from its first lines only. `text` is
+ * `null` when the transcript is missing or holds no prompt yet.
+ */
+export function firstPromptOf(transcriptPath) {
+  const first = { text: null, cwd: null }
+  readTranscript(transcriptPath, (entry) => {
+    if (entry.isSidechain === true) return
+    if (typeof entry.cwd === 'string' && entry.cwd) first.cwd ??= entry.cwd
+    if (entry.type !== 'user' || entry.isMeta === true) return
+    const content = entry.message?.content
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : [].concat(content ?? [])
+    if (blocks.some((b) => b?.type === 'tool_result')) return
+    first.text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+    return false
+  })
+  return first
+}
+
+/**
+ * The directories in which the run made a commit, oldest first: every
+ * `git commit` in a Bash command that did not fail, where the command line
+ * itself says which directory it ran in.
+ */
+export function commitDirs(built) {
+  return built.shell.filter((call) => !call.failed).flatMap((call) => gitCommands(call.command, call.cwd).filter((git) => git.verb === 'commit' && git.dir).map((git) => git.dir))
+}
+
+/**
+ * Every directory the run can be seen to have worked in, the most telling
+ * first: where it committed (the latest first), where it ran git, where it
+ * moved to with `cd`, the files its tools were pointed at, and the
+ * directories its transcript records.
+ */
+export function workedDirs(built) {
+  const ranGit = built.shell.flatMap((call) => gitCommands(call.command, call.cwd).map((git) => git.dir))
+  const movedTo = built.shell.flatMap((call) => cdTargets(call.command, call.cwd))
+  return [...new Set([...commitDirs(built).reverse(), ...ranGit.reverse(), ...movedTo.reverse(), ...built.touched.map((path) => dirname(path)), built.cwd, built.startCwd].filter(Boolean))]
+}
+
 /** Whether a run holds any work: a prompt from a person or a tool call. */
 export function didWork(run) {
   return run.user_prompts > 0 || Object.keys(run.tools).length > 0
@@ -262,7 +323,7 @@ export function didWork(run) {
 export function localize(run, repoRoot) {
   const named = {}
   for (const [path, count] of Object.entries(run.files_read)) {
-    const inside = isAbsolute(path) ? relative(repoRoot, path) : path
+    const inside = isAbsolute(path) && repoRoot ? relative(repoRoot, path) : path
     const outside = !inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)
     const name = outside ? tildify(path) : inside.split(sep).join('/')
     named[name] = (named[name] ?? 0) + count
@@ -330,6 +391,10 @@ export function countsOf(agents) {
  * place; any other entry is kept as it was. What only the hook is told (the
  * agent type, the effort, a handoff line not yet in the transcript) survives
  * a rebuild that was told nothing.
+ *
+ * `ctx.root` is `null` for work filed by a `HARNESS-TASK` line whose
+ * repository was not found on this machine. Nothing is known about a branch
+ * or a commit then, so what an earlier stop recorded about them is kept.
  */
 export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, now }) {
   const entries = new Map((isReceipt(existing) ? existing.agents : []).map((run) => [runKey(run), run]))
@@ -347,19 +412,20 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
   const tools = {}
   for (const agent of agents) for (const [name, count] of Object.entries(agent.tools)) tools[name] = (tools[name] ?? 0) + count
 
+  const known = ctx.root === null && isReceipt(existing) ? existing : null
   return {
     schema: SCHEMA,
     task: task.key,
     issue: task.issue,
-    repo: ctx.name,
-    remote: ctx.remote,
-    branch: ctx.branch,
+    repo: known ? known.repo : ctx.name,
+    remote: known ? known.remote : ctx.remote,
+    branch: known ? known.branch : ctx.branch,
     updated_at: now,
     rules,
-    accepted_commit: ctx.head,
-    rollback_commit: rollback.sha,
-    rollback_basis: rollback.basis,
-    uncommitted_files: uncommitted,
+    accepted_commit: known ? known.accepted_commit : ctx.head,
+    rollback_commit: known ? known.rollback_commit : rollback.sha,
+    rollback_basis: known ? known.rollback_basis : rollback.basis,
+    uncommitted_files: known ? known.uncommitted_files : uncommitted,
     session_ids: [...new Set(agents.map((a) => a.session_id))],
     counts: countsOf(agents),
     tools: sortKeys(tools),

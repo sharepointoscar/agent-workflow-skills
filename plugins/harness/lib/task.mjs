@@ -58,6 +58,45 @@ export function taskFor({ branch }) {
   return { key: issue === null ? branch : String(issue), issue, branch }
 }
 
+/** The two forms of the line that names a task, as they are shown to a person. */
+export const TASK_LINE_FORMS =
+  'HARNESS-TASK <owner>/<repo>#<issue>, or HARNESS-TASK <owner>/<repo>@<branch> for work with no issue (a repository with no remote is named by its folder alone: HARNESS-TASK <repo>#<issue>)'
+
+const NAME = '[A-Za-z0-9_][A-Za-z0-9._-]*'
+const TASK_LINE = new RegExp(`^HARNESS-TASK\\s+(${NAME}(?:/${NAME})?)(?:#([1-9]\\d{0,8})|@([^\\s-]\\S*))$`)
+const QUOTED_MAX = 200
+
+/**
+ * The task named by the `HARNESS-TASK` line of a prompt or brief.
+ *
+ * The line is the first line of the text that is not blank, and nothing
+ * further down is ever read: a brief may talk about the line without being
+ * filed by it. It has two forms.
+ *
+ *   HARNESS-TASK <owner>/<repo>#<issue>    the work belongs to that issue
+ *   HARNESS-TASK <owner>/<repo>@<branch>   work with no issue: filed as that
+ *                                          branch is, by its name or by the
+ *                                          issue its name holds
+ *
+ * `<owner>/<repo>` is the repository as its remote names it, in any letter
+ * case. A repository with no remote is named by its folder alone:
+ * `HARNESS-TASK <repo>#<issue>`. Backticks or asterisks around the line are
+ * ignored.
+ *
+ * Returns `{ repo, issue }` or `{ repo, branch }`; `null` when the first line
+ * is not a task line; `{ malformed }`, holding the line, when it starts with
+ * `HARNESS-TASK` and is in neither form.
+ */
+export function parseTaskLine(text) {
+  if (typeof text !== 'string') return null
+  const first = text.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
+  const line = first.replace(/^[`*]+|[`*]+$/g, '').trim()
+  if (!/^HARNESS-TASK(?:\s|$)/.test(line)) return null
+  const match = TASK_LINE.exec(line)
+  if (!match) return { malformed: line.length > QUOTED_MAX ? `${line.slice(0, QUOTED_MAX)}…` : line }
+  return match[2] ? { repo: match[1], issue: Number(match[2]) } : { repo: match[1], branch: match[3] }
+}
+
 /**
  * The longest file name made from a name. A file name may hold 255 bytes; this
  * leaves room for `.json` and for what the lock and the temporary file beside
