@@ -89,10 +89,25 @@ export class Repos {
     return this.#roots.get(dir)
   }
 
-  /** What the line has done so far to the repository at `root`. */
+  /**
+   * What the line has done so far to the repository at `root`: the `branch`
+   * it moved to, whether a command `disturbed` it in a way that is not
+   * followed, whether a command `cleaned` its tree of changes, and the
+   * branches it `stays` on instead if a move on the line fails.
+   */
   left(root) {
-    if (!this.#left.has(root)) this.#left.set(root, { branch: null, disturbed: false })
+    if (!this.#left.has(root)) this.#left.set(root, { branch: null, disturbed: false, cleaned: false, stays: new Set() })
     return this.#left.get(root)
+  }
+
+  /**
+   * A branch among `names` that the repository at `root` is left on if a
+   * `checkout` or `switch` earlier on the line fails, or `null`. The line is
+   * judged before it runs, and how its commands are joined is not read, so a
+   * command after a move that may fail may run where the line started.
+   */
+  staysOn(root, names) {
+    return [...this.left(root).stays].find((name) => names.has(name)) ?? null
   }
 
   /**
@@ -132,6 +147,31 @@ const MAKES_BRANCH = { checkout: ['-b', '--orphan'], switch: ['-c', '--create', 
 const REMAKES_BRANCH = { checkout: ['-B'], switch: ['-C', '--force-create'] }
 
 const refExists = (root, ref) => git(root, 'show-ref', '--verify', '--quiet', ref) !== null
+/** The commands of git after which the tree holds no changes to tracked files, or none that a move would trip on. */
+const CLEANS = new Set(['stash', 'commit', 'restore', 'reset'])
+const FORCES_THE_MOVE = /^(?:-f|--force|--discard-changes|-m|--merge)$/
+
+/** Whether the branch `name` is checked out in another worktree of the repository at `root`, where git refuses to check it out a second time. */
+function checkedOutElsewhere(root, name) {
+  let path = null
+  for (const line of (git(root, 'worktree', 'list', '--porcelain') ?? '').split('\n')) {
+    if (line.startsWith('worktree ')) path = line.slice('worktree '.length)
+    else if (line === `branch refs/heads/${name}` && path !== root) return true
+  }
+  return false
+}
+
+/**
+ * Whether a move to a branch that exists may fail and leave the repository
+ * where it was: the tree holds changes to tracked files, which git will not
+ * carry over a file that differs between the two branches, and nothing on
+ * the line forces the move or puts the changes away first.
+ */
+function mayNotMove(call, root, state) {
+  if (state.cleaned || call.args.some((arg) => FORCES_THE_MOVE.test(arg.text))) return false
+  if (call.args.some((arg) => [...MAKES_BRANCH[call.subcommand], ...REMAKES_BRANCH[call.subcommand]].includes(arg.text))) return false
+  return git(root, 'status', '--porcelain=v1', '--untracked-files=no') !== ''
+}
 const hasRemoteBranch = (root, name) => (git(root, 'for-each-ref', '--format=%(refname)', `refs/remotes/*/${name}`) ?? '') !== ''
 
 /**
@@ -148,8 +188,9 @@ function branchAfter(call, root) {
     const makes = MAKES_BRANCH[call.subcommand].includes(text)
     if (!makes && !REMAKES_BRANCH[call.subcommand].includes(text)) continue
     if (!name?.exact) return UNKNOWN
-    // Making a branch that already exists fails, and the commands after it find the repository where it was.
-    return makes && refExists(root, `refs/heads/${name.text}`) ? null : name.text
+    // Making a branch that already exists fails, and so does remaking one another worktree has checked out. The commands after it find the repository where it was.
+    if (makes ? refExists(root, `refs/heads/${name.text}`) : checkedOutElsewhere(root, name.text)) return null
+    return name.text
   }
   if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
 
@@ -159,7 +200,9 @@ function branchAfter(call, root) {
   if (named.length !== 1 || (dashes !== -1 && call.args.length > dashes + 1)) return named.some((arg) => !arg.exact) ? UNKNOWN : null
   const [to] = named
   if (!to.exact || to.text === '-') return UNKNOWN // `git switch -` goes back to wherever it was before
-  if (refExists(root, `refs/heads/${to.text}`) || hasRemoteBranch(root, to.text)) return to.text
+  // A branch another worktree has checked out is not checked out a second time, unless the line says to.
+  if (refExists(root, `refs/heads/${to.text}`)) return before.some((arg) => arg.text === '--ignore-other-worktrees') || !checkedOutElsewhere(root, to.text) ? to.text : null
+  if (hasRemoteBranch(root, to.text)) return to.text
   // `git checkout --track origin/main` makes a local `main`.
   const tracked = /^[^/]+\/(.+)$/.exec(to.text)?.[1]
   if (tracked && before.some((arg) => /^(?:-t|--track)(?:=|$)/.test(arg.text)) && refExists(root, `refs/remotes/${to.text}`)) return tracked
@@ -189,14 +232,18 @@ export function settle(call, repos) {
   const state = repos.left(root)
   try {
     if (subcommand === 'checkout' || subcommand === 'switch') {
+      const from = repos.branchAt(root)
       const branch = branchAfter(call, root)
-      if (branch !== null) state.branch = branch
+      if (branch === null) return
+      if (typeof from === 'string' && from !== branch && mayNotMove(call, root, state)) state.stays.add(from)
+      state.branch = branch
       return
     }
   } catch {
     state.branch = UNKNOWN
     return
   }
+  if (CLEANS.has(subcommand)) state.cleaned = true
   state.disturbed = true
   const named = call.args.filter((arg) => !arg.text.startsWith('-'))
   const renames = subcommand === 'branch' && call.args.some((arg) => /^(?:-[mMcC]|--move|--copy)$/.test(arg.text))
@@ -318,6 +365,12 @@ function landsOnDefault(call, push, repos) {
     return !REMOTE_NAME.test(remote) || here !== git(root, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${name}`)
   }
   const everyBranch = (remote, names) => [...names].find((name) => wouldMove(remote, name)) ?? null
+  /** `branch`, unless an earlier move on the line may fail and leave the repository on one of `names` instead: then nothing is known. */
+  const orStays = (branch, names) => {
+    const stays = names.has(branch) ? null : repos.staysOn(root, names)
+    if (stays !== null) throw new Unsure(`it pushes the branch the repository is on, and an earlier \`git checkout\` or \`git switch\` on the line may not succeed while the tree holds changes, which would leave the repository on \`${stays}\`, its default branch.`)
+    return branch
+  }
   const ownRefspec = (remote) => Boolean(root && REMOTE_NAME.test(remote) && git(root, ...call.config, 'config', '--get-all', `remote.${remote}.push`))
 
   if (push.refspecs.length) {
@@ -332,7 +385,7 @@ function landsOnDefault(call, push, repos) {
       const colon = spec.indexOf(':')
       let destination = colon === -1 ? spec : spec.slice(colon + 1)
       if (colon === -1 && !push.deletes) {
-        if (spec === 'HEAD' || spec === '@') destination = current()
+        if (spec === 'HEAD' || spec === '@') destination = orStays(current(), names)
         // With a push refspec set for the remote, a branch named alone goes where that setting sends it.
         else if (ownRefspec(remote)) throw new Unsure(`the remote \`${remote}\` has a push refspec of its own in git's settings, so where \`${spec}\` lands cannot be read from the line.`)
       }
@@ -372,9 +425,9 @@ function landsOnDefault(call, push, repos) {
   if (mode === 'upstream' || mode === 'tracking') {
     const upstream = setting(`branch.${branch}.merge`)
     const to = upstream ? branchOf(upstream) : null
-    return to !== null && names.has(to) ? to : null
+    return to !== null && names.has(to) ? to : orStays(null, names)
   }
-  return names.has(branch) ? branch : null
+  return names.has(branch) ? branch : orStays(null, names)
 }
 
 /** A push that would land on the default branch. */
@@ -447,7 +500,12 @@ function resetHard(call, repos) {
     if (root === null) return [] // not in a repository: there is no branch to rewind
     const branch = repos.branchAt(root)
     if (branch === UNKNOWN) throw new Unsure('an earlier command on the line moves the repository to a branch the line does not spell out, which may be the default branch.')
-    if (!defaultBranches(root).has(branch)) return []
+    const defaults = defaultBranches(root)
+    if (!defaults.has(branch)) {
+      const stays = repos.staysOn(root, defaults)
+      if (stays === null) return []
+      throw new Unsure(`an earlier \`git checkout\` or \`git switch\` on the line may not succeed while the tree holds changes, which would leave the repository on \`${stays}\`, its default branch, for this to rewind.`)
+    }
     if (maybe) throw new Unsure(`its mode is made when the line runs and may be \`--hard\`, and it runs on \`${branch}\`, the default branch of ${root}.`)
     return found('reset-hard-default-branch', call, `on \`${branch}\`, the default branch of ${root}`)
   })
