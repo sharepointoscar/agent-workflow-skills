@@ -491,7 +491,7 @@ test('a branch named for a feature number is filed under the feature number, and
   assert.deepEqual(box.files(), ['state/shop/F013.json'], 'every branch of the feature shares one record')
   assert.deepEqual(box.ghCalls(), [], 'a feature is not an issue: GitHub is not asked')
   const shown = show(box, repo, 'show').stdout
-  assert.match(shown, /^State of feature F013\nFiled under the feature number F013, last recorded from branch fix\/F013-typo\.\n\n- Repository: shop\n/)
+  assert.match(shown, /^State of feature F013\nFiled under the feature number F013, so every branch of that feature shares this record\.\n\n- Repository: shop, last recorded from branch fix\/F013-typo\n/)
   assert.doesNotMatch(shown, /branch name/, 'never said to be filed under the branch name')
 
   const started = runHook(box, { session_id: 'feature-session', transcript_path: join(box.projects, 'none.jsonl'), cwd: repo, hook_event_name: 'SessionStart', source: 'startup' })

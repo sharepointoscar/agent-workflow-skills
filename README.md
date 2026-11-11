@@ -618,7 +618,9 @@ line.
   changes nothing. An artifact is not resolved. An approval recorded again after it was resolved is
   a new wait, so a new entry.
 - **The task is the one the calling agent's directory is on.** The line the tool answers names the
-  task it recorded under.
+  task it recorded under: an issue by its number, a feature by its feature number (a branch such as
+  `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of that feature, and
+  the record says it is filed under the feature number), anything else by its branch.
 
 **What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
 into the session's context before the first prompt is answered: when a session starts, when it is
