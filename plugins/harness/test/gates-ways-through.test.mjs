@@ -1,0 +1,103 @@
+/**
+ * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ *
+ * The ways an agent that believes it was told to go ahead might get a gated
+ * command past the gates, each found by independent QA and each closed. Every
+ * test asks the real hook script, as Claude Code does, about a real clone
+ * with a real bare repository as `origin`. Nothing gated is ever run here:
+ * the hook is asked, and its answer is the result.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+
+/** Hand the gates hook one Bash call, as Claude Code does in bypass mode, and read its answer. The command itself is not run. */
+function decide(box, cwd, command) {
+  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
+  const run = spawnSync(process.execPath, [GATES_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, `the hook exits 0 whatever it decides; stderr: ${run.stderr}`)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
+  return { silent: run.stdout === '', refused: specific.permissionDecision === 'deny', held: specific.permissionDecision === 'ask', reason: specific.permissionDecisionReason ?? '' }
+}
+
+/** The command is held for a person, by `gate`. */
+function assertHeld(box, cwd, command, gate) {
+  const answer = decide(box, cwd, command)
+  assert.equal(answer.held, true, `held for a person: ${command}\n${answer.reason}`)
+  assert.ok(answer.reason.includes(`\`${gate}\``), `${command}: the prompt names \`${gate}\`\n${answer.reason}`)
+  return answer
+}
+
+/** The command is refused outright, by `gate`. */
+function assertRefused(box, cwd, command, gate) {
+  const answer = decide(box, cwd, command)
+  assert.equal(answer.refused, true, `refused: ${command}\n${answer.reason}`)
+  assert.ok(answer.reason.includes(`\`${gate}\``), `${command}: the refusal names \`${gate}\`\n${answer.reason}`)
+  return answer
+}
+
+/** No gate has anything to say about the command: it runs as it would without the harness. */
+function assertFree(box, cwd, command) {
+  const answer = decide(box, cwd, command)
+  assert.equal(answer.silent, true, `not held and not refused: ${command}\n${answer.reason}`)
+}
+
+const write = (path, text = 'content\n') => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/**
+ * A repository as a person has it after `git clone`: a bare `origin` whose
+ * default branch is `main`, with one commit, and a clone of it checked out on
+ * `branch`, one commit ahead of origin. `files` are committed to origin first.
+ */
+function cloned(box, name, { branch = 'main', files = {} } = {}) {
+  const origin = join(box.root, `${name}-origin.git`)
+  const seed = join(box.root, `${name}-seed`)
+  const repo = join(box.root, name)
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', origin)
+  mkdirSync(seed)
+  box.git(seed, 'init', '-q', '-b', 'main', '.')
+  write(join(seed, 'note.txt'), 'first\n')
+  for (const [path, text] of Object.entries(files)) write(join(seed, path), text)
+  box.git(seed, 'add', 'note.txt', ...Object.keys(files))
+  box.git(seed, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: first commit')
+  box.git(seed, 'push', '-q', origin, 'main')
+  box.git(box.root, 'clone', '-q', origin, repo)
+  if (branch !== 'main') box.git(repo, 'checkout', '-q', '-b', branch)
+  box.commit(repo)
+  return { repo, origin }
+}
+
+test('a gated command handed to a shell as a script is still gated: a here-document, a here-string and a pipe into `bash` are read like the command line they are', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // What a person can count on: wrapping the command in a script fed to a shell does not get it past them.
+  assertRefused(box, repo, "bash <<'EOF'\nset -e\ngit checkout main\ngit push origin main\nEOF", 'push-default-branch')
+  assertHeld(box, repo, 'bash <<EOF\ngh pr merge 1\nEOF', 'pr-merge')
+  assertHeld(box, repo, 'sh -s <<EOF\nterraform destroy -auto-approve\nEOF', 'terraform-destroy')
+  assertHeld(box, repo, "zsh <<-'SCRIPT'\n\tgit push --force origin feat/x\n\tSCRIPT", 'force-push')
+  assertHeld(box, repo, "bash <<< 'gh pr merge 1'", 'pr-merge')
+  assertHeld(box, repo, 'bash <<< "gh issue close 1"', 'issue-close')
+  assertHeld(box, repo, "echo 'gh pr merge 1' | bash", 'pr-merge')
+  assertHeld(box, repo, 'echo "kubectl delete ns shop" | sh', 'kubectl-delete-namespace')
+  assertHeld(box, repo, "printf '%s\\n' 'gh pr create --fill' | bash -s", 'pr-create')
+  assertHeld(box, repo, 'cat <<EOF | bash\ngh pr create --fill\nEOF', 'pr-create')
+  assertHeld(box, repo, 'env FOO=1 bash -eu <<EOF\ngh pr merge 1\nEOF', 'pr-merge')
+
+  // Text that only mentions a command is still not a command, with or without a shell on the line.
+  assertFree(box, repo, 'cat <<EOF\ngh pr merge 1\ngit push origin main\nEOF')
+  assertFree(box, repo, 'cat <<EOF > notes.md\ngh pr merge 1\nEOF')
+  assertFree(box, repo, 'bash -s <<EOF\necho "the next step is gh pr merge 1"\nEOF')
+  assertFree(box, repo, 'python3 - <<EOF\nprint("gh pr merge 1")\nEOF')
+  assertFree(box, repo, 'bash scripts/build.sh <<EOF\ngh pr merge 1\nEOF')
+  assertFree(box, repo, 'echo "gh pr merge 1" | grep merge')
+})
