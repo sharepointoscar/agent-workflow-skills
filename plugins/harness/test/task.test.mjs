@@ -24,9 +24,12 @@ test('a branch names an issue only where the number comes right after a work pre
     ['feat/7', 7],
     ['feat/7_receipt', 7],
     ['feat/7/second-part', 7],
+    // `wt/` is a work prefix too: the branch of a worktree names its issue (ruled 2026-11-11).
+    ['wt/7-fix', 7],
+    ['wt/7-receipt', 7],
     // A number anywhere else is not an issue.
     ['release/2026-11', null],
-    ['wt/7-receipt', null],
+    ['wt-7-fix', null],
     ['42-broken-total', null],
     ['team/12/tidy-up', null],
     ['fix/billing/12-tidy-up', null],
@@ -43,10 +46,10 @@ test('a branch names an issue only where the number comes right after a work pre
   for (const [branch, issue] of rows) assert.equal(issueFromBranch(branch), issue, branch)
 })
 
-test('the work prefixes are one list: the five that were ruled and the other conventional-commit types, each naming an issue the same way', async () => {
+test('the work prefixes are one list: the conventional-commit types and wt for the branch of a worktree, each naming an issue the same way', async () => {
   const { WORK_PREFIXES } = await import('../lib/task.mjs')
   assert.ok(Array.isArray(WORK_PREFIXES), 'the list is exported from the one place it is kept')
-  assert.deepEqual([...WORK_PREFIXES].sort(),['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test'])
+  assert.deepEqual([...WORK_PREFIXES].sort(), ['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test', 'wt'])
   for (const prefix of WORK_PREFIXES) {
     assert.equal(issueFromBranch(`${prefix}/5-something`), 5, `${prefix}/ is a work prefix`)
     assert.equal(issueFromBranch(`${prefix}-5-something`), null, `${prefix} without the slash is not`)

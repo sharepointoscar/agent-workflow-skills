@@ -989,10 +989,11 @@ test('a subagent with no HARNESS-TASK line is filed by the repository and branch
     ended(session.subagentStop())
     ended(session.stop())
 
-    assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/wt%2F7-fix.json', 'receipts/shop/3.json'], `${how}: filed under the branch the commit landed on, in its repository`)
-    const filed = box.readReceipt('receipts/acme/tools/wt%2F7-fix.json')
-    assert.deepEqual([filed.task, filed.issue, filed.repo, filed.branch], ['wt/7-fix', null, 'acme/tools', 'wt/7-fix'], how)
-    assert.deepEqual(rolesIn(box, 'receipts/acme/tools/wt%2F7-fix.json'), ['subagent'], how)
+    // The commit landed on `wt/7-fix`, and `wt/` is a work prefix (ruled 2026-11-11), so that is issue 7.
+    assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/3.json'], `${how}: filed under the issue of the branch the commit landed on, in its repository`)
+    const filed = box.readReceipt('receipts/acme/tools/7.json')
+    assert.deepEqual([filed.task, filed.issue, filed.repo, filed.branch], ['7', 7, 'acme/tools', 'wt/7-fix'], how)
+    assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'], how)
     assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'], how)
   }
 })
