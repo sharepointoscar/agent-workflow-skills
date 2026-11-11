@@ -697,7 +697,7 @@ test('deleting a Kubernetes namespace waits for a person: `kubectl delete namesp
     'kubectl delete pod/"$POD"',
     'kubectl delete pod ns',
     'kubectl delete configmap namespace',
-    'kubectl delete -f manifest.yaml',
+    'kubectl apply -f manifest.yaml',
     'kubectl rollout restart deployment/web -n shop',
     'kubectl config current-context',
     'echo "kubectl delete namespace shop"',
@@ -708,6 +708,11 @@ test('deleting a Kubernetes namespace waits for a person: `kubectl delete namesp
     assert.equal(ran.ran.status, 0, command)
   }
   assert.equal(asked(box, 'kubectl').length, free.length - 1, 'every ungated kubectl command ran')
+
+  // Ruled on after QA: a delete by file is held under a gate of its own, since the file may hold a namespace or anything else.
+  const byFile = decide(box, repo, 'kubectl delete -f manifest.yaml')
+  assert.equal(byFile.held, true, 'kubectl delete -f manifest.yaml')
+  assert.match(byFile.reason, /`kubectl-delete-file`/)
 
   const approved = attempt(box, repo, 'kubectl delete namespace shop', { approve: true })
   assert.equal(approved.ran.status, 0)
