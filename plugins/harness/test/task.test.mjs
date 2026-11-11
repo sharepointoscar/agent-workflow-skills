@@ -58,9 +58,10 @@ test('the work prefixes are one list: the conventional-commit types and wt for t
 })
 
 test('work is filed under the issue number, else the branch name', () => {
-  assert.deepEqual(taskFor({ branch: 'feat/7-receipt', head: 'a'.repeat(40) }), { key: '7', issue: 7, branch: 'feat/7-receipt' })
-  assert.deepEqual(taskFor({ branch: 'chore/tidy-docs', head: 'a'.repeat(40) }), { key: 'chore/tidy-docs', issue: null, branch: 'chore/tidy-docs' })
-  assert.deepEqual(taskFor({ branch: 'feat/9-first', head: null }), { key: '9', issue: 9, branch: 'feat/9-first' }, 'a branch with no commit yet still names its issue')
+  // Every task says whether it is a feature (ruled 2026-11-11): these three are not.
+  assert.deepEqual(taskFor({ branch: 'feat/7-receipt', head: 'a'.repeat(40) }), { key: '7', issue: 7, feature: null, branch: 'feat/7-receipt' })
+  assert.deepEqual(taskFor({ branch: 'chore/tidy-docs', head: 'a'.repeat(40) }), { key: 'chore/tidy-docs', issue: null, feature: null, branch: 'chore/tidy-docs' })
+  assert.deepEqual(taskFor({ branch: 'feat/9-first', head: null }), { key: '9', issue: 9, feature: null, branch: 'feat/9-first' }, 'a branch with no commit yet still names its issue')
 })
 
 test('a branch named for a feature number is filed under that number, as a feature and not as an issue', async () => {
