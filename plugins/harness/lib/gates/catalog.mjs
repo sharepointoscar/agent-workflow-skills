@@ -32,6 +32,14 @@ export const GATES = {
     mode: 'ask',
     text: 'A pull request is opened only when a person approves opening it.',
   },
+  'force-push': {
+    mode: 'ask',
+    text: 'A branch on a remote is overwritten only when a person approves it: a push with `--force`, `-f`, `--force-with-lease` or a `+refspec`.',
+  },
+  'reset-hard-default-branch': {
+    mode: 'ask',
+    text: '`git reset --hard` on the default branch runs only when a person approves it.',
+  },
   'push-default-branch': {
     mode: 'block',
     text: 'Nothing is pushed straight to the default branch. Work reaches it through a pull request.',

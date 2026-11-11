@@ -368,6 +368,36 @@ function pushToDefault(call, push, repos) {
   })
 }
 
+/** A push that overwrites what the remote has. Read off the words alone. */
+function forcePush(call, push) {
+  return push.force ? found('force-push', call) : []
+}
+
+/* git reset */
+
+/** `--hard`, under any beginning of the name that git takes for it. */
+const HARD = /^--h(?:a(?:r(?:d)?)?)?$/
+const OTHER_RESET_MODE = /^--(?:soft|mixed|keep|merge)$/
+
+/** A `git reset --hard` on the default branch. */
+function resetHard(call, repos) {
+  const hard = call.args.some((arg) => arg.exact && HARD.test(arg.text))
+  // With no mode spelled out, a word made when the line runs may be `--hard`.
+  const maybe = !hard && call.args.some((arg) => !arg.exact) && !call.args.some((arg) => arg.exact && OTHER_RESET_MODE.test(arg.text))
+  if (!hard && !maybe) return []
+
+  return judged('reset-hard-default-branch', call, () => {
+    if (!call.dirRead) throw new Unsure('the repository it runs in is not spelled out on the line, so the branch it would rewind cannot be read.')
+    const root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
+    if (root === null) return [] // not in a repository: there is no branch to rewind
+    const branch = repos.branchAt(root)
+    if (branch === UNKNOWN) throw new Unsure('an earlier command on the line moves the repository to a branch the line does not spell out, which may be the default branch.')
+    if (!defaultBranches(root).has(branch)) return []
+    if (maybe) throw new Unsure(`its mode is made when the line runs and may be \`--hard\`, and it runs on \`${branch}\`, the default branch of ${root}.`)
+    return found('reset-hard-default-branch', call, `on \`${branch}\`, the default branch of ${root}`)
+  })
+}
+
 /**
  * The findings of every git gate for one command, which is known to be a
  * `git` command. Never throws.
@@ -379,7 +409,10 @@ export function gitGates(command, repos) {
     // `git "$COMMAND" …`: it may be a push.
     findings.push(...unjudged('push-default-branch', call, "git's command is made when the line runs, so it cannot be told apart from a push to the default branch."))
   } else if (call.subcommand === 'push') {
-    findings.push(...pushToDefault(call, readPush(call.args), repos))
+    const push = readPush(call.args)
+    findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
+  } else if (call.subcommand === 'reset') {
+    findings.push(...resetHard(call, repos))
   }
   settle(call, repos)
   return findings
