@@ -332,7 +332,7 @@ function patternCovers(pattern, name) {
  * out from the line and the repository.
  */
 function landsOnDefault(call, push, repos) {
-  if (push.unread) throw new Unsure('part of the push is made when the line runs, so the branch it lands on cannot be read.')
+  const unread = () => new Unsure('part of the push is made when the line runs, so the branch it lands on cannot be read.')
   const root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
   const settled = call.dirRead && root !== null
   const setting = (...names) => (root ? git(root, ...call.config, 'config', '--get', ...names) : null) || null
@@ -377,6 +377,8 @@ function landsOnDefault(call, push, repos) {
     const remote = remoteOf(null)
     const names = protectedFor(remote)
     for (let i = 0; i < push.refspecs.length; i += 1) {
+      // What is typed in full is read whatever the rest turns out to be: a refspec that names the default branch lands there.
+      if (!push.refspecs[i].exact) continue
       const spec = push.refspecs[i].text.replace(/^\+/, '')
       if (spec === 'tag' && !push.deletes) {
         i += 1 // `tag <name>` pushes a tag
@@ -404,8 +406,10 @@ function landsOnDefault(call, push, repos) {
       const branch = branchOf(destination)
       if (branch !== null && names.has(branch)) return branch
     }
+    if (push.unread) throw unread()
     return null
   }
+  if (push.unread) throw unread()
 
   if (push.everything || push.matching) {
     const remote = remoteOf(null)
