@@ -167,3 +167,22 @@ test('a comparison that cannot be made says why: a home with no receipt for the 
   assert.equal(mixed.status, 0, mixed.stderr)
   assert.match(mixed.stdout, /\nA is the receipt of #7 in shop and B is the receipt of #9 in shop: these are not two runs of one task\.\n/)
 })
+
+test('two runs of a feature are compared under its feature number', (t) => {
+  // Ruling of 2026-11-11: `feat/F013-openapi-spec` names a Feature, filed as `F013.json`.
+  const { box, repo, homes } = twoRuns(t, 'feat/F013-openapi-spec')
+
+  const compared = box.command(repo, ['--compare', homes.before, homes.after, '--offline'])
+  assert.equal(compared.status, 0, compared.stderr)
+  assert.match(compared.stdout, /^Comparing two runs of feature F013\n/)
+  assert.deepEqual(row(compared.stdout, 'tool_calls'), ['2', '4', '+2'])
+
+  const missing = box.command(repo, ['F999', '--compare', homes.before, homes.after, '--offline'])
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /^No receipt for feature F999 in shop under /)
+
+  const other = twoRuns(t, 'feat/7-receipt-probe')
+  const mixed = box.command(repo, ['--compare', join(homes.before, 'receipts/shop/F013.json'), join(other.homes.after, 'receipts/shop/7.json'), '--offline'])
+  assert.equal(mixed.status, 0, mixed.stderr)
+  assert.match(mixed.stdout, /\nA is the receipt of feature F013 in shop and B is the receipt of #7 in shop: these are not two runs of one task\.\n/)
+})

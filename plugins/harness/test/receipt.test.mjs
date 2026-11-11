@@ -110,6 +110,45 @@ test('a session on a branch with no issue number is filed under the branch name,
   assert.match(shown.stdout, /chore\/tidy-docs/)
 })
 
+test('work on a branch named for a feature number is filed under the feature number, and the receipt and the summary say it is a feature, not an issue', (t) => {
+  // Ruling of 2026-11-11: `feat/F013-openapi-spec` is filed as `F013.json`,
+  // with `issue` null and a `feature` field of `F013`.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/F013-openapi-spec')
+  const session = shortSession(box, repo, 'feat/F013-openapi-spec')
+  session.finish()
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/F013.json'])
+  const receipt = box.readReceipt('receipts/shop/F013.json')
+  assert.deepEqual([receipt.task, receipt.issue, receipt.feature, receipt.branch], ['F013', null, 'F013', 'feat/F013-openapi-spec'])
+  assert.deepEqual(Object.keys(receipt).slice(0, 4), ['schema', 'task', 'issue', 'feature'], 'the feature sits beside the issue')
+
+  // A second branch named for the same feature adds to the same receipt.
+  box.git(repo, 'checkout', '-q', '-b', 'fix/F013-typo')
+  const later = shortSession(box, repo, 'fix/F013-typo', { sessionId: OTHER_SESSION })
+  later.finish()
+  ended(later.stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/F013.json'])
+  assert.deepEqual(box.readReceipt('receipts/shop/F013.json').session_ids, [SESSION, OTHER_SESSION])
+
+  const shown = box.command(repo, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  const [first, second] = shown.stdout.split('\n')
+  assert.equal(first, 'Change receipt for feature F013')
+  assert.match(second, /F013 is a feature number, not an issue/, 'the summary says what kind of number it is')
+  assert.doesNotMatch(shown.stdout, /#F013|No issue number was found/)
+
+  // Every receipt has the field: a branch named for an issue, or for neither, carries no feature.
+  for (const [branch, file] of [['feat/7-receipt-probe', 'receipts/shop/7.json'], ['chore/tidy-docs', 'receipts/shop/chore%2Ftidy-docs.json']]) {
+    box.git(repo, 'checkout', '-q', '-b', branch)
+    const other = shortSession(box, repo, branch, { sessionId: THIRD_SESSION })
+    other.finish()
+    ended(other.stop())
+    assert.equal(box.readReceipt(file).feature, null, branch)
+  }
+})
+
 test('in a folder that is not a git repository the hook exits cleanly, writes nothing, and the turn still ends', (t) => {
   const box = sandbox(t)
   const paths = transcriptPaths(join(box.projects, 'project'), SESSION)

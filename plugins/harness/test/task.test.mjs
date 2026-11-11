@@ -63,6 +63,38 @@ test('work is filed under the issue number, else the branch name', () => {
   assert.deepEqual(taskFor({ branch: 'feat/9-first', head: null }), { key: '9', issue: 9, branch: 'feat/9-first' }, 'a branch with no commit yet still names its issue')
 })
 
+test('a branch named for a feature number is filed under that number, as a feature and not as an issue', async () => {
+  // Ruling of 2026-11-11: `feat/F013-openapi-spec` names a Feature, not an
+  // issue. It is filed under the key `F013`, with no issue.
+  const { featureFromBranch } = await import('../lib/task.mjs')
+  assert.equal(typeof featureFromBranch, 'function')
+  const rows = [
+    // An F and digits, right after a work prefix.
+    ['feat/F013-openapi-spec', 'F013'],
+    ['fix/F013-typo', 'F013'],
+    ['wt/F2', 'F2'],
+    ['docs/F013_notes', 'F013'],
+    ['feat/F013/second-part', 'F013'],
+    // Anything else names no feature.
+    ['feat/FND-web-stack', null],
+    ['feat/f013-openapi-spec', null],
+    ['feat/F013a-openapi', null],
+    ['feat/F-13', null],
+    ['feat/F', null],
+    ['F013-openapi-spec', null],
+    ['feature/F013-openapi-spec', null],
+    ['release/F013', null],
+    ['feat/openapi-F013', null],
+    ['feat/7-receipt', null],
+    ['main', null],
+  ]
+  for (const [branch, feature] of rows) assert.equal(featureFromBranch(branch), feature, branch)
+
+  assert.deepEqual(taskFor({ branch: 'feat/F013-openapi-spec', head: null }), { key: 'F013', issue: null, feature: 'F013', branch: 'feat/F013-openapi-spec' })
+  assert.equal(issueFromBranch('feat/F013-openapi-spec'), null, 'a feature number is not an issue number')
+  assert.equal(taskFor({ branch: 'feat/FND-web-stack', head: null }).key, 'feat/FND-web-stack', 'a branch that names neither is still filed under its name')
+})
+
 test('a task name becomes one file name that cannot collide with another task or leave its folder', () => {
   assert.equal(fileSafe('7'), '7')
   assert.equal(fileSafe('chore/tidy-docs'), 'chore%2Ftidy-docs')

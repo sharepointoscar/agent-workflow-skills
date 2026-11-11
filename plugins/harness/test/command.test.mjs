@@ -192,6 +192,26 @@ test('--post on a branch that names no issue refuses, and posts nothing', (t) =>
   assert.deepEqual(box.ghCalls(), [])
 })
 
+test('a person can ask for the receipt of a feature by its feature number, and is told a feature has no issue to post to', (t) => {
+  // Ruling of 2026-11-11: `feat/F013-openapi-spec` names a Feature, filed as `F013.json`.
+  const { box, repo } = withReceipt(t, 'feat/F013-openapi-spec')
+  box.git(repo, 'checkout', '-q', 'main')
+  box.fakeGh({ issue: ISSUE })
+
+  const byNumber = box.command(repo, ['F013', '--offline'])
+  assert.equal(byNumber.status, 0, byNumber.stderr)
+  assert.match(byNumber.stdout, /^Change receipt for feature F013\n/)
+
+  const missing = box.command(repo, ['F999', '--offline'])
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /^No receipt yet for feature F999 in shop\. /)
+
+  const posted = box.command(repo, ['F013', '--post'])
+  assert.equal(posted.status, 1)
+  assert.match(posted.stderr, /the feature number F013, which has no issue number, so there is no issue to post it to/)
+  assert.deepEqual(box.ghCalls(), [], 'GitHub is not asked anything about a feature number')
+})
+
 test('when GitHub refuses the comment the person is told it was not posted', (t) => {
   const { box, repo } = withReceipt(t)
   box.fakeGh({ issue: ISSUE, failComment: true })
