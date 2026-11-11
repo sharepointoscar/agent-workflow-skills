@@ -10,6 +10,7 @@
 import { commands } from './commands.mjs'
 import { Repos, gitGates } from './git.mjs'
 import { githubGates } from './github.mjs'
+import { kubectlGates, terraformGates } from './infra.mjs'
 
 /**
  * The findings of every gate for `line`, started in `cwd`.
@@ -26,6 +27,8 @@ export function findingsFor(line, cwd) {
   for (const command of commands(line, cwd)) {
     if (command.program === 'git') findings.push(...gitGates(command, repos))
     else if (command.program === 'gh') findings.push(...githubGates(command))
+    else if (command.program === 'terraform') findings.push(...terraformGates(command))
+    else if (command.program === 'kubectl') findings.push(...kubectlGates(command))
   }
   return findings
 }

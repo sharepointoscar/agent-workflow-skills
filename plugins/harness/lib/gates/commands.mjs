@@ -180,6 +180,29 @@ function moved(place, args, program) {
   return step(place, to)
 }
 
+/**
+ * What is typed of a word before its first variable or substitution, with the
+ * quoting removed: `-var-file=` for `-var-file="$ENV.tfvars"`, nothing for
+ * `"$FLAGS"`. All of the word when it is typed in full.
+ */
+export function typedStart(word) {
+  if (word.exact) return word.text
+  const cut = word.raw.search(/[$`]|[<>]\(/)
+  return (cut === -1 ? '' : word.raw.slice(0, cut)).replace(/["'\\]/g, '')
+}
+
+/**
+ * Whether `word` may be one of `candidates` once the line runs. A word typed
+ * in full is one of them or is not. A word made in part when the line runs is
+ * known only as far as it is typed, and may be any candidate that begins that
+ * way. An unquoted variable that holds several words is not accounted for.
+ */
+export function mayBe(word, candidates) {
+  if (word.exact) return candidates.includes(word.text)
+  const typed = typedStart(word)
+  return candidates.some((candidate) => candidate.startsWith(typed))
+}
+
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
 /** Words as typed, one space between them, with long words and long commands cut short. */

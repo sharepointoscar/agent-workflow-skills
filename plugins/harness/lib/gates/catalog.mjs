@@ -40,6 +40,18 @@ export const GATES = {
     mode: 'ask',
     text: '`git reset --hard` on the default branch runs only when a person approves it.',
   },
+  'terraform-destroy': {
+    mode: 'ask',
+    text: 'Infrastructure is destroyed only when a person approves it: `terraform destroy` and `terraform apply -destroy`.',
+  },
+  'terraform-state-rm': {
+    mode: 'ask',
+    text: '`terraform state rm` runs only when a person approves it: Terraform forgets a resource that still exists.',
+  },
+  'kubectl-delete-namespace': {
+    mode: 'ask',
+    text: 'A Kubernetes namespace is deleted only when a person approves it: everything in it is deleted with it.',
+  },
   'push-default-branch': {
     mode: 'block',
     text: 'Nothing is pushed straight to the default branch. Work reaches it through a pull request.',
