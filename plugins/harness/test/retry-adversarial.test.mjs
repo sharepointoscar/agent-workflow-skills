@@ -433,6 +433,40 @@ test('a retry hook handed nothing it can read, or a harness home it cannot write
   }
 })
 
+test('a record that has grown to several megabytes neither holds the hook up nor loses a stop: the stopped command is still refused, other commands are still counted, and megabytes of text that is no record at all are started again from zero', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const agent = session(box, repo)
+  const file = join(box.harnessHome, 'retry', `${SESSION}.json`)
+  const timed = (what, act) => {
+    const from = Date.now()
+    const result = act()
+    assert.ok(Date.now() - from < 5000, `${what} took ${Date.now() - from} ms`)
+    return result
+  }
+
+  agent.failed('ls /nonexistent', 3)
+  // The record as the hook wrote it, with ninety-eight more commands whose errors were never cut short: nothing the hook writes, but a file it may find.
+  const record = agent.record()
+  const [stopped] = Object.values(record.commands)
+  for (let n = 0; n < 98; n += 1) record.commands[String(n).padStart(32, 'a')] = { ...stopped, command: `make target-${n}`, last_error: `Exit code 2 ${'x'.repeat(60_000)}` }
+  writeFileSync(file, JSON.stringify(record))
+  assert.ok(statSync(file).size > 5_000_000, `the record is ${statSync(file).size} bytes`)
+
+  timed('refusing the stopped command', () => agent.refused('ls /nonexistent', 'the stopped command is still refused'))
+  timed('counting another command', () => agent.failed('npm test', 3))
+  timed('refusing the other command', () => agent.refused('npm test', 'and another command is counted and stopped as before'))
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+
+  // Megabytes that are no record.
+  writeFileSync(file, 'x'.repeat(6_000_000))
+  assert.equal(timed('asking with a record that cannot be read', () => agent.ask('ls /nonexistent')), null, 'a record that cannot be read is started again, so the command runs')
+  assert.ok(statSync(file).size < 10_000, `and the record is small again: ${statSync(file).size} bytes`)
+  assert.equal(logged(box).length, 1, 'the damage is in the error log, once')
+  agent.failed('ls /nonexistent', 3)
+  agent.refused('ls /nonexistent', 'three new failures stop the command again')
+})
+
 test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
