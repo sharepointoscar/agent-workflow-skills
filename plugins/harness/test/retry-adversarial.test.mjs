@@ -718,6 +718,7 @@ test('the README tells a person what the backstop is, how to set it and what its
     'The harness cannot write in its home, ~/.claude/harness (EACCES), so the retry limit counts no failures in this session, and nothing goes into the harness error log, which is kept there too. Commands still run. Make the folder writable, or set HARNESS_HOME to one that is.',
     'once in each session',
     'claude-harness-told-',
+    '**"PreToolUse:Bash says:" in front of a message about the harness home.**',
     'a UUID is read as an id',
     '12 or more hexadecimal digits',
     'two request ids',
