@@ -52,6 +52,14 @@ function fail(message, code = 1) {
   process.exit(code)
 }
 
+/**
+ * What was given, named by its start when it is long. A refusal is read by
+ * the agent that ran the command, so it never repeats back all of something
+ * long.
+ */
+const NAMED_MAX = 80
+const named = (text) => (text.length > NAMED_MAX ? `${text.slice(0, NAMED_MAX - 1)}…` : text)
+
 /** What was asked, as one line: the command line's words, or standard input when `--args-stdin` asks for that. */
 function readRequest(given) {
   if (given[0] !== ARGS_STDIN) return oneLine(given.join(' '))
@@ -118,7 +126,7 @@ if (word === STEP || Object.hasOwn(KINDS, word)) {
 } else {
   const flags = word === 'show' ? words.slice(1) : words
   const unknown = flags.filter((flag) => !SHOW_FLAGS.has(flag))
-  if (unknown.length) fail(`${unknown[0].startsWith('-') ? `unknown option: ${unknown.join(', ')}` : `"${unknown[0]}" is not something this command does.`}\n\n${USAGE}`, 2)
+  if (unknown.length) fail(`${unknown[0].startsWith('-') ? `unknown option: ${named(unknown.join(', '))}` : `"${named(unknown[0])}" is not something this command does.`}\n\n${USAGE}`, 2)
   if (flags.includes('--help') || flags.includes('-h')) process.stdout.write(USAGE)
   else show(new Set(flags))
 }
