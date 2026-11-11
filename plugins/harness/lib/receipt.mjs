@@ -291,8 +291,9 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
     for (const call of calls) {
       if (!has(call.at)) continue
       tools[call.name] = (tools[call.name] ?? 0) + 1
-      // Files read as context: the files the Read tool was pointed at.
-      if (call.name === 'Read' && typeof call.input.file_path === 'string') filesRead[call.input.file_path] = (filesRead[call.input.file_path] ?? 0) + 1
+      // Files read as context: the files the Read tool was pointed at. A Read
+      // the person refused never ran, so its file was not read.
+      if (call.name === 'Read' && typeof call.input.file_path === 'string' && !refused.has(call.id)) filesRead[call.input.file_path] = (filesRead[call.input.file_path] ?? 0) + 1
     }
     const testCommands = []
     const attempts = new Map()
