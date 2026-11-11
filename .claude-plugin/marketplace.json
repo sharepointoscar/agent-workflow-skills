@@ -11,6 +11,10 @@
       "source": "./plugins/devopsoscar"
     },
     {
+      "name": "harness",
+      "source": "./plugins/harness"
+    },
+    {
       "name": "agents-engineering",
       "source": "./plugins/agents-engineering",
       "description": "Build the thing: backend and frontend architects, AI and data engineers, DevOps, mobile, rapid prototyping, security engineering, and the small single-purpose agents for architecture, codegen, CI, docs and repo scanning.",
