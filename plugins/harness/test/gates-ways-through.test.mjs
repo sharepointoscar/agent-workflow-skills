@@ -511,3 +511,50 @@ test('a `git checkout` that cannot succeed does not make the command after it sa
   write(join(repo, 'note.txt'), 'changed and not committed\n')
   assertFree(box, repo, 'git checkout feat/y && git reset --hard HEAD')
 })
+
+test('a word the shell builds from braces is not read as it is typed: `git push origin {main,}` and `terraform {destroy,}` are held, and braces inside quotes are left alone', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // What a person can count on: spelling a gated word with the shell's braces does not get it past them.
+  for (const [command, gate] of [
+    ['git push origin {main,}', 'push-default-branch'],
+    ['git push origin ma{i,i}n', 'push-default-branch'],
+    ['git push origin {feat/x,main}', 'push-default-branch'],
+    ['gh pr {merge,} 1', 'pr-merge'],
+    ['gh issue {close,} 1', 'issue-close'],
+    ['gh pr cre{ate,ate} --fill', 'pr-create'],
+    ['terraform {destroy,}', 'terraform-destroy'],
+    ['terraform apply {-destroy,}', 'terraform-destroy'],
+    ['terraform state {rm,} aws_instance.web', 'terraform-state-rm'],
+    ['kubectl delete {ns,} shop', 'kubectl-delete-namespace'],
+    ['kubectl {delete,} ns shop', 'kubectl-delete-namespace'],
+    ['kubectl delete n{s,s}/shop', 'kubectl-delete-namespace'],
+  ]) {
+    assert.match(assertHeld(box, repo, command, gate).reason, /Could not be judged: /, `${command}: held as a word made when the line runs`)
+  }
+
+  // Braces the shell leaves alone, and braces in a word no gate reads, change nothing.
+  for (const command of [
+    'git push origin "{main,}"',
+    "git push origin '{main,}'",
+    'git push origin feat/x',
+    'git commit -m "feat: {a,b}"',
+    'git log -1 HEAD@{1}',
+    'git diff stash@{0}',
+    'git rev-parse @{u}',
+    'echo {1..3}',
+    'mkdir -p src/{a,b}',
+    'cp note.{txt,bak}',
+    "find . -name '*.orig' -exec rm {} \;",
+    `curl -s -d '{"a":1,"b":2}' https://example.invalid`,
+    "kubectl get pods -o jsonpath='{.items[0].metadata.name}'",
+    'kubectl delete pod {web-1,web-2}',
+    'terraform plan {-destroy,}',
+    'gh pr view {1,2}',
+    'gh pr list --json {number,title}',
+    'echo ${HOME} ${PATH}',
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
