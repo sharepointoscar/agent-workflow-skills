@@ -340,21 +340,63 @@ test('a settings file that is wrong does not switch a rule off: the command is s
   assert.equal(decide(box, repo, 'git add .').silent, true, 'a rule that is off stays silent, whatever else is wrong with the file')
 })
 
-test('when git does not answer, nothing is refused and the reason is written down', (t) => {
+test('when git does not answer, a rule that needs no git still refuses, and one that needs git refuses and says git could not be asked', (t) => {
+  // Ruling 13 changed this test: it said that nothing is refused when git does not answer.
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
   box.slowGit(400)
   const impatient = { HARNESS_GIT_TIMEOUT_MS: '50' }
 
+  for (const [command, rule] of [['git add .', 'git-add-all'], ['git add -A', 'git-add-all'], ['gh pr merge 12 --squash', 'pr-squash-or-rebase']]) {
+    const asked = decide(box, repo, command, {}, impatient)
+    assert.equal(asked.refused, true, `${command}: the rule needs no git, so it never lets go`)
+    assert.ok(asked.reason.includes(`\`${rule}\``), asked.reason)
+    assert.doesNotMatch(asked.reason, /could not be asked/, 'the rule was judged in full')
+  }
+
   const commit = decide(box, repo, 'git commit -m x', {}, impatient)
-  assert.equal(commit.refused, false, 'the branch could not be read, so the commit is not refused')
-  assert.equal(commit.silent, true)
+  assert.equal(commit.refused, true, 'the branch could not be read, so the commit is refused rather than let through')
+  assert.match(commit.reason, /`commit-on-main`/)
+  assert.match(commit.reason, /Found: git commit -m x \(git could not be asked/, commit.reason)
+  assert.match(commit.reason, /did not answer/, 'the reason says what git did')
+  assert.match(commit.reason, /ask again once git answers/i, 'and what to do')
+
+  for (const command of ['git add a.txt', 'git status', 'gh pr merge 12 --merge']) {
+    assert.equal(decide(box, repo, command, {}, impatient).silent, true, `${command}: nothing about it needs git, and nothing about it is refused`)
+  }
   const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   assert.ok(log.some((entry) => entry.hook === 'rules-tool' && /did not answer/.test(entry.error)), 'the log says git did not answer')
+})
 
-  const add = decide(box, repo, 'git add .', {}, impatient)
-  assert.equal(add.refused, false, "the repository's settings could not be found, so the hook fails open rather than guess")
-  assert.equal(add.silent, true)
+test("when git does not answer, the repository's own settings are still found, so a rule it switched back on stays on", (t) => {
+  // Ruling 13: the settings file of a repository is found by looking for its `.git`, when git cannot be asked where the repository starts.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  set(repoSettings(repo), { rules: { 'git-add-all': 'block' } })
+  mkdirSync(join(repo, 'src', 'lib'), { recursive: true })
+  box.slowGit(400)
+
+  for (const cwd of [repo, join(repo, 'src', 'lib')]) {
+    const asked = decide(box, cwd, 'git add .', {}, { HARNESS_GIT_TIMEOUT_MS: '50' })
+    assert.equal(asked.refused, true, `from ${cwd}`)
+    assert.match(asked.reason, /`git-add-all`/)
+  }
+})
+
+test('a hook whose git answers slowly stops asking before Claude Code would stop the hook, and says so', (t) => {
+  // Ruling 13: every git call has a time limit, and so do all of them together, so the hook answers before it is cancelled.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  box.slowGit(300) // each answer comes, but late
+
+  const started = Date.now()
+  const commit = decide(box, repo, 'git commit -m x', {}, { HARNESS_GIT_TIMEOUT_MS: '5000', HARNESS_GIT_BUDGET_MS: '500' })
+  const took = Date.now() - started
+  assert.equal(commit.refused, true)
+  assert.match(commit.reason, /git could not be asked/, `once the time for git is spent, the next question is not asked: ${commit.reason}`)
+  assert.ok(took < 3000, `the hook answered in ${took} ms`)
 })
 
 test('a line that only mentions a banned command runs: an echo, a commit message, a here-document, a comment', (t) => {

@@ -167,15 +167,30 @@ test('the end-of-turn rule set to `off` lets the turn end; set to `warn` it ends
   assert.match(broken.reason, /tell the person/i)
 })
 
-test('when git does not answer at the end of a turn, the turn ends and the reason is written down', (t) => {
+test('when git does not answer at the end of a turn, the turn ends and the person is told what could not be checked', (t) => {
+  // Ruling 13 changed this test: the turn still ends, and now the person is told instead of the log alone.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
   write(join(repo, 'new.txt'))
   box.slowGit(400)
+  const impatient = { HARNESS_GIT_TIMEOUT_MS: '50' }
 
-  assert.equal(endTurn(box, repo, { env: { HARNESS_GIT_TIMEOUT_MS: '50' } }).silent, true, 'a hook that cannot check never holds the turn')
+  const ended = endTurn(box, repo, { env: impatient })
+  assert.equal(ended.sentBack, false, 'a rule that cannot be checked never holds the turn')
+  assert.match(ended.toldPerson, /`uncommitted-files`/, 'the person is told which rule could not be checked')
+  assert.match(ended.toldPerson, /git could not be asked/, ended.toldPerson)
+  assert.ok(ended.toldPerson.includes(repo), 'and where')
   const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   assert.ok(log.some((entry) => entry.hook === 'rules-stop' && /did not answer/.test(entry.error)), 'the log says git did not answer')
+
+  // A rule that needs no git is still held: the agent is sent back for a bare number, and the person still learns what was not checked.
+  const bare = endTurn(box, repo, { message: 'fixed #12', env: impatient })
+  assert.equal(bare.sentBack, true)
+  assert.match(bare.reason, /`bare-issue-number`/)
+  assert.match(bare.toldPerson, /`uncommitted-files`.*git could not be asked/s)
+
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  assert.equal(endTurn(box, repo, { env: impatient }).silent, true, 'a rule that is off is not reported as unchecked')
 })
 
 test('a turn whose last message says "fixed #12" is sent back once with that text; "fixed #12 · Title" ends', (t) => {
