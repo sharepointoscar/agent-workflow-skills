@@ -138,3 +138,25 @@ test('a new session starts at zero: a command another session was stopped on run
 
   assert.equal(earlier.bash('ls /nonexistent').refused, true, 'and the earlier session is still stopped')
 })
+
+test('a command that succeeds starts its count again: after a success it takes three new failures to be stopped', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+
+  failing(session, 'ls made-later', 2)
+  assert.equal(session.bash('mkdir made-later').ran.status, 0)
+  const worked = session.bash('ls made-later')
+  assert.equal(worked.refused, false)
+  assert.equal(worked.ran.status, 0, 'the command succeeds once the folder is there')
+  assert.equal(session.bash('rmdir made-later').ran.status, 0)
+
+  // Without the reset the count would stand at two, and the second of these would be refused.
+  failing(session, 'ls made-later', 3)
+  const next = session.bash('ls made-later')
+  assert.equal(next.refused, true, 'three failures after the success stop it again')
+  assert.match(next.reason, /3 identical attempts at this command have failed/, `the count restarted, so it says three and not five: ${next.reason}`)
+
+  assert.equal(session.bash('true').ran.status, 0, 'another command succeeds')
+  assert.equal(session.bash('ls made-later').refused, true, "and that is not this command's success: it stays stopped")
+})
