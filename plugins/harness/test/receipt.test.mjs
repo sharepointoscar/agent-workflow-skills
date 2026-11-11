@@ -856,13 +856,21 @@ test('the result of a test run is known only when the exit status of the whole c
     ['! npm test', /inverted or tested/],
     ['if npm test; then echo ok; fi', /inverted or tested/],
     ['npm test; npm run test:e2e', /more than one test run/],
-    // Counted as a test run, as before, because the line holds the runner's name after a separator. It is not a command of the line.
-    ['git commit -m "fix; npm test passes"', /not a command of the line/],
-    ["git commit -F - <<'EOF'\nfix the total\nnpm test passes now\nEOF", /not a command of the line/],
-    ['echo "$(date); npm test"', /not a command of the line/],
+    // A run inside a command substitution is a test run, and the line's exit status is not its own.
+    ['OUT=$(npm test 2>&1); echo "$OUT" | tail -n 3', /command substitution/],
+    ['echo "$(npm test)"', /command substitution/],
+    ['x=$(pytest -q); npm test', /command substitution/],
   ]
   for (const command of known) assert.equal(unknownResultReason(command), null, `known: ${command}`)
   for (const [command, why] of unknown) assert.match(unknownResultReason(command) ?? 'known', why, `unknown: ${command}`)
+
+  // Ruling of 2026-11-11: a runner named only inside a quoted string or a
+  // heredoc body is not a test command. These three were test runs with an
+  // unknown result; they are no test runs at all, so no result is asked for.
+  const { testRunner } = await import('../lib/test-commands.mjs')
+  for (const command of ['git commit -m "fix; npm test passes"', "git commit -F - <<'EOF'\nfix the total\nnpm test passes now\nEOF", 'echo "$(date); npm test"']) {
+    assert.equal(testRunner(command), null, `not a test command: ${command}`)
+  }
 })
 
 test('only a test runner the command line itself runs is a test command: one named inside a quoted string, a heredoc body or a comment is not', async () => {
