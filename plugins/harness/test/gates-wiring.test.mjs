@@ -1,0 +1,89 @@
+/**
+ * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ *
+ * That Claude Code is told to run the gates hook, and that what it is told to
+ * run works as written: each registered command is started exactly as
+ * `hooks/hooks.json` spells it, with only the plugin root filled in. Also
+ * what the person sees when the gates and the mechanical rules both have
+ * something to say about one command.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const ROOT = '${CLAUDE_PLUGIN_ROOT}'
+
+/** The handlers `hooks/hooks.json` registers for `script`, each with its event and matcher. */
+function registered(script) {
+  const { hooks } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8'))
+  const found = []
+  for (const [event, groups] of Object.entries(hooks)) {
+    for (const group of groups) {
+      for (const handler of group.hooks) {
+        if ((handler.args ?? []).includes(`${ROOT}/hooks/${script}`)) found.push({ event, matcher: group.matcher ?? null, ...handler })
+      }
+    }
+  }
+  return found
+}
+
+/** Start a handler the way Claude Code does and return its decision and reason. */
+function start(handler, box, payload) {
+  const args = handler.args.map((arg) => arg.replace(ROOT, PLUGIN_ROOT))
+  const done = spawnSync(handler.command, args, { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: payload.cwd })
+  assert.equal(done.status, 0, done.stderr)
+  const specific = done.stdout ? JSON.parse(done.stdout).hookSpecificOutput : null
+  return { decision: specific?.permissionDecision ?? null, reason: specific?.permissionDecisionReason ?? null }
+}
+
+/** Whether Claude Code runs a handler for `tool`: its matcher is a pattern the tool's whole name must fit. */
+const runsFor = (handler, tool) => new RegExp(`^(?:${handler.matcher})$`).test(tool)
+
+const bash = (cwd, command) => ({ session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, permission_mode: 'bypassPermissions' })
+
+test('Claude Code asks the gates hook before every Bash command, and the hook as registered holds `gh pr merge` and refuses a push to `main`', (t) => {
+  const [handler, ...more] = registered('gates.mjs')
+  assert.ok(handler, 'the gates hook is registered')
+  assert.equal(more.length, 0, 'once')
+  assert.equal(handler.event, 'PreToolUse', 'before the call, which is the only place a command can still be stopped')
+  assert.equal(runsFor(handler, 'Bash'), true, 'for Bash commands')
+  assert.equal(handler.type, 'command')
+  assert.equal(handler.command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+  assert.notEqual(handler.async, true, 'a hook that is not waited for cannot hold anything')
+  assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 10, 'it is given time for git to answer')
+
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  const held = start(handler, box, bash(repo, 'gh pr merge 1'))
+  assert.equal(held.decision, 'ask')
+  assert.match(held.reason, /`pr-merge`/)
+  const refused = start(handler, box, bash(repo, 'git push origin main'))
+  assert.equal(refused.decision, 'deny')
+  assert.match(refused.reason, /`push-default-branch`/)
+})
+
+test('when a mechanical rule refuses a command a gate would only ask about, the refusal is what Claude Code is handed, alongside the ask', (t) => {
+  const [gates] = registered('gates.mjs')
+  const [rules] = registered('rules-tool.mjs')
+  assert.ok(gates && rules, 'both hooks are registered, each in a group of its own, so both answer the same Bash command')
+
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/11-gates')
+  const command = 'gh pr merge 1 --squash'
+  const fromRules = start(rules, box, bash(repo, command))
+  const fromGates = start(gates, box, bash(repo, command))
+
+  // Claude Code takes `deny` before `ask` when hooks disagree, so the person sees a refusal and no prompt.
+  assert.equal(fromRules.decision, 'deny', 'the rule about how a pull request is merged refuses the squash')
+  assert.match(fromRules.reason, /`pr-squash-or-rebase`/)
+  assert.equal(fromGates.decision, 'ask', 'the gate asks about the merge itself, and never softens the refusal to a prompt')
+  assert.match(fromGates.reason, /`pr-merge`/)
+
+  // With the method the rule allows, only the gate has something to say, and the person is asked.
+  assert.equal(start(rules, box, bash(repo, 'gh pr merge 1 --merge')).decision, null)
+  assert.equal(start(gates, box, bash(repo, 'gh pr merge 1 --merge')).decision, 'ask')
+})
