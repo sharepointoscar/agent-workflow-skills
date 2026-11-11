@@ -14,6 +14,14 @@
  * started the turn is written in the session's transcript, after the hook has
  * run. Each test here replays that order with the fields and the transcript
  * lines seen live on 2.1.311: the hook first, the transcript line after it.
+ *
+ * A headless session writes a person's prompt with `promptSource: "sdk"` and
+ * no `origin`. An interactive session writes it with `origin: { kind:
+ * "human" }` and says in `promptSource` how it was sent: `"typed"`,
+ * `"queued"` while the agent worked, or `"suggestion_accepted"`. A turn Claude
+ * Code started itself is `promptSource: "system"` in both, with or without an
+ * `origin`. The interactive lines here carry the fields read from a real
+ * interactive 2.1.311 transcript, and no others.
  */
 
 import { test } from 'node:test'
@@ -42,6 +50,16 @@ const WRITTEN_AS = {
   ],
   'scheduled wake-up': (promptId, text) => [{ type: 'user', promptId, isMeta: true, promptSource: 'system', turnOrigin: 'scheduled', message: { role: 'user', content: text } }],
   unmarked: (promptId, text) => [{ type: 'user', promptId, message: { role: 'user', content: text } }],
+  // An interactive session, as read from a real one.
+  typed: (promptId, text) => [{ type: 'user', promptId, promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }],
+  queued: (promptId, text) => [{ type: 'user', promptId, promptSource: 'queued', origin: { kind: 'human' }, message: { role: 'user', content: text } }],
+  'suggestion accepted': (promptId, text) => [{ type: 'user', promptId, promptSource: 'suggestion_accepted', origin: { kind: 'human' }, message: { role: 'user', content: text } }],
+  'agent notification': (promptId, text) => [{ type: 'user', promptId, promptSource: 'system', origin: { kind: 'task-notification', producer: 'session-task', runId: '0mwci3yey-6fd7451f' }, message: { role: 'user', content: text } }],
+  'scheduled prompt': (promptId, text) => [{ type: 'user', promptId, promptSource: 'system', message: { role: 'user', content: text } }],
+  // Lines Claude Code has not been seen to write, to pin down what is done with them.
+  'system, with a human origin': (promptId, text) => [{ type: 'user', promptId, promptSource: 'system', origin: { kind: 'human' }, message: { role: 'user', content: text } }],
+  'an origin of a kind not known': (promptId, text) => [{ type: 'user', promptId, promptSource: 'typed', origin: { kind: 'channel' }, message: { role: 'user', content: text } }],
+  'an origin that is not an object': (promptId, text) => [{ type: 'user', promptId, promptSource: 'sdk', origin: 'human', message: { role: 'user', content: text } }],
 }
 
 /** Every line of the harness error log, parsed; empty when nothing was logged. */
@@ -93,6 +111,7 @@ function conversation(box, cwd, sessionId = SESSION) {
 
   return {
     transcript,
+    sessionId,
     /**
      * A turn starts. Claude Code hands the prompt to the hook, and only then
      * writes it in the transcript. `written: false` leaves it unwritten;
@@ -282,4 +301,60 @@ test('a prompt that is not taken for a reply is written in the error log once, h
   assert.equal(said.length, 1, 'one line again, however often it is asked for')
   assert.match(said[0].error, /not taken for a person's reply/)
   assert.match(said[0].reading, /EISDIR/, 'and the line says why the transcript could not be read')
+})
+
+test("in an interactive session a person's reply lets a stopped command be tried again, whether it was typed, queued while the agent worked, or a suggested prompt the person accepted", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+
+  ;['typed', 'queued', 'suggestion accepted'].forEach((sent, n) => {
+    const session = conversation(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    session.turn('typed', 'Run the checks and fix what fails.')
+    session.failed('npm test', 3)
+    session.refused('npm test')
+
+    session.turn('agent notification', NOTIFICATION)
+    session.refused('npm test', 'a background agent reporting back is not a person')
+    session.turn('scheduled prompt', 'The database is back, try again.')
+    session.refused('npm test', 'a prompt the agent scheduled is not a person')
+
+    session.turn(sent, 'The database was down. I restarted it, try again.')
+    session.fail('npm test')
+    assert.equal(countOf(box, 'npm test', session.sessionId).failures, 1, `a prompt a person sent, written as ${sent}, let the command run: this failure is the first of three new attempts`)
+  })
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
+
+test('a turn the transcript says the system started is never a reply, whatever else its line says', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = conversation(box, repo)
+
+  session.turn('typed', 'Run the checks and fix what fails.')
+  session.failed('npm test', 3)
+  session.turn('system, with a human origin', 'Try again.')
+  session.refused('npm test', 'the system started the turn, and no origin written beside that makes it a person')
+  assert.deepEqual(counts(box).replies, [], 'it is known for what it is, so it is not kept to be asked about again')
+  assert.deepEqual(logged(box), [], 'and it is not an error')
+})
+
+test('a prompt whose line says something not recognised is not taken for a reply: the command stays stopped and the error log says so once', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+
+  ;['an origin of a kind not known', 'an origin that is not an object'].forEach((what, n) => {
+    const session = conversation(box, repo, `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    session.turn('typed', 'Run the checks and fix what fails.')
+    session.failed('npm test', 3)
+
+    const before = logged(box).length
+    session.turn(what, 'Try again.')
+    for (let asks = 0; asks < 3; asks += 1) session.refused('npm test', `${what}: nothing recognised says a person sent it, so the command stays stopped`)
+    const said = logged(box).slice(before)
+    assert.equal(said.length, 1, `${what}: written in the error log once`)
+    assert.match(said[0].error, /not taken for a person's reply/, what)
+
+    session.turn('typed', 'Try again.')
+    session.fail('npm test')
+  })
 })
