@@ -5,7 +5,8 @@
  * mistake. A gate set to `ask` makes Claude Code prompt the person, in any
  * permission mode, bypass included; with nobody there to answer, the command
  * does not run. A gate set to `block` refuses the command, and there is
- * nothing to approve. The gates and their modes are in `lib/gates/catalog.mjs`.
+ * nothing to approve. The gates and the modes they ship with are in
+ * `lib/gates/catalog.mjs`; who may change a mode is in `lib/gates/settings.mjs`.
  *
  * It reads the command line and nothing else: see `lib/gates/commands.mjs`
  * for what it can and cannot see. A command no gate is about gets no answer
@@ -22,6 +23,7 @@
 import { logError } from '../lib/home.mjs'
 import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { findingsFor } from '../lib/gates/judge.mjs'
+import { Settings } from '../lib/gates/settings.mjs'
 import { commandHeld, commandRefused, decide } from '../lib/gates/verdict.mjs'
 
 guard('gates', (input) => {
@@ -32,7 +34,7 @@ guard('gates', (input) => {
   if (!findings.length) return pass()
 
   try {
-    const verdict = decide(findings)
+    const verdict = decide(findings, new Settings())
     if (verdict.refused.length) return denyToolCall(commandRefused(verdict))
     if (verdict.held.length) return askToolCall(commandHeld(verdict))
     return pass()
