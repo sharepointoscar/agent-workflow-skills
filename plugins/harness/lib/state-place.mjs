@@ -18,6 +18,7 @@
 
 import { join } from 'node:path'
 import { repoContext, workTreeOf } from './git.mjs'
+import { foldersHolding, harnessHome } from './home.mjs'
 import { firstPromptOf } from './receipt.mjs'
 import { NoTask, TASK_LINE_FORMS, issueFromBranch, parseTaskLine, taskFor } from './task.mjs'
 import { readTranscript, subagentsDir } from './transcript.mjs'
@@ -96,12 +97,28 @@ function byLine(line, dirs) {
     head: null,
   }
   if (line.issue !== undefined) {
-    const ctx = same.find((each) => issueFromBranch(each.branch) === line.issue) ?? same[0] ?? unfound
+    const ctx = same.find((each) => issueFromBranch(each.branch) === line.issue) ?? same[0] ?? withHost(unfound)
     return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch }, line }
   }
   const task = taskFor({ branch: line.branch })
-  const checkedOut = same.find((each) => each.branch === line.branch) ?? (same[0] ? { ...same[0], branch: line.branch } : unfound)
+  const checkedOut = same.find((each) => each.branch === line.branch) ?? (same[0] ? { ...same[0], branch: line.branch } : withHost(unfound))
   return { ctx: checkedOut, task, line }
+}
+
+/**
+ * The repository a line names with no host, and of which no checkout was
+ * found, under the host the harness home already holds it under: the one host
+ * folder of the state that holds that owner and name, when exactly one does,
+ * as the receipt looks for its own (`withHost()` in `hooks/receipt.mjs`).
+ * One task is then one state file. With none, or more than one, no host is
+ * guessed: it is filed by owner and name alone. `lookedUp` says the host was
+ * found this way.
+ */
+function withHost(ctx) {
+  if (ctx.host !== null || ctx.remote === null) return ctx
+  const held = foldersHolding(harnessHome(), 'state', ctx.remote).filter((folder) => folder.host !== null)
+  if (held.length !== 1) return ctx
+  return { ...ctx, name: held[0].name, host: held[0].host, remote: held[0].remote, lookedUp: true }
 }
 
 /** The sentence said when nothing names a task, for an agent `outside` any repository or on a `detached` HEAD. */

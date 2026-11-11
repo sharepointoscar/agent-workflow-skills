@@ -58,9 +58,10 @@ function bounded(text, max) {
  */
 export function lookUpIssue(ctx, number, now = new Date().toISOString()) {
   let found
+  // With no checkout, GitHub is asked by the repository's full name, and never on a host nobody named.
   if (ctx.root) found = issueInfo(ctx.root, number)
-  else if (ctx.remote) found = issueInfoByName(ctx.host ? `${ctx.host}/${ctx.remote}` : ctx.remote, number)
-  else found = { title: null, useCase: null, error: 'no checkout of the repository was found to ask GitHub from' }
+  else if (ctx.remote && ctx.host) found = issueInfoByName(`${ctx.host}/${ctx.remote}`, number)
+  else found = { title: null, useCase: null, error: 'the HARNESS-TASK line names no host and no checkout of the repository was found, so GitHub was not asked' }
   const title = bounded(found.title, TITLE_MAX)
   return { title, use_case: title ? bounded(found.useCase, USE_CASE_MAX) : null, error: title ? null : (found.error ?? 'the issue has no title'), looked_up_at: now }
 }

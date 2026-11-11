@@ -552,7 +552,8 @@ sessions; GitHub stays the tracker. Nothing here replaces an issue, and a state 
 usage figure.
 
 **The issue's title and use case are stored with the state.** At the first record for a task that
-is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout, and
+is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout (by
+name with `--repo` when a `HARNESS-TASK` line names a repository with no checkout, below), and
 waits for it at most 10 seconds. The use case is the first paragraph under the issue's `## Use case`
 heading, the same one a receipt shows. Both are kept on one line, without the characters that do not
 show (below), the title to 300 characters and the use case to 600. When `gh` cannot answer, the entry
@@ -625,6 +626,13 @@ line.
   (a branch such as `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of
   that feature, and the record says it is filed under the feature number), anything else by its
   branch.
+- **One task is one state file, wherever the agent works.** A line is filed under the checkout of
+  the repository it names among the agent's directories, so under that checkout's host. With no such
+  checkout, a line that names a host is filed under it; one that names none is filed under the one
+  host folder of the state that already holds that owner and name (`foldersHolding()`, the
+  receipt's lookup), and, when no host folder or more than one holds it, under owner and name alone:
+  no host is guessed. The issue's title is then asked of GitHub by name, `gh issue view <n> --repo
+  <host>/<owner>/<repo>`, and not at all when no host is known; the state says why it is not known.
 - **On a detached HEAD the state is filed only for a `HARNESS-TASK` line.** Without one, the tool
   records nothing and says why in one sentence, and so does a line that starts with `HARNESS-TASK`
   in neither form, naming the forms. The server reads the line from the transcripts: a subagent's
