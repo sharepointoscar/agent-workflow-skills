@@ -432,10 +432,18 @@ test('the README tells a person where a receipt is kept, the line that names a t
   const start = readme.indexOf('## The harness plugin')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1))
   for (const needle of [
-    '~/.claude/harness/receipts/<owner>/<repo>/<task>.json',
+    // Rulings of 2026-11-11: the host is part of the key, a line may name it,
+    // `wt/` is a work prefix, a feature number is filed as a feature, and a
+    // subagent's commits come before the line it inherits from its session.
+    '~/.claude/harness/receipts/<host>/<owner>/<repo>/<task>.json',
     'HARNESS-TASK <owner>/<repo>#<issue>',
     'HARNESS-TASK <owner>/<repo>@<branch>',
     'HARNESS-TASK <repo>#<issue>',
+    'HARNESS-TASK <host>/<owner>/<repo>#<issue>',
+    'host not known',
+    '`wt/`',
+    '`F013.json`',
+    'command position',
     '<!-- harness:receipt -->',
     '/harness:receipt --compare',
     'tests_unknown',
@@ -446,4 +454,7 @@ test('the README tells a person where a receipt is kept, the line that names a t
   }
   assert.ok(!section.includes('detached-<'), 'and no longer says a detached HEAD is filed under its commit')
   assert.ok(!section.includes('asking twice posts twice'), 'or that posting twice leaves two comments')
+  assert.ok(!section.includes('wt/7-receipt'), 'or that a wt/ branch is filed under its name')
+  const order = ['The `HARNESS-TASK` line that opens its own prompt or brief', 'its last `git commit` landed in', 'the line that opens the\n   session\'s first prompt', 'The directory it worked in'].map((step) => section.indexOf(step))
+  assert.ok(order.every((at) => at !== -1) && order.every((at, i) => i === 0 || at > order[i - 1]), `the order that names a subagent's task is the ruled one: ${order}`)
 })
