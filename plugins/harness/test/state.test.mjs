@@ -114,3 +114,23 @@ test('setting the step again replaces the current step, and setting the same ste
   assert.match(again.stdout, /^Already recorded for issue #10 in shop: nothing changed\.\n$/)
   assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before)
 })
+
+test('the state is filed under the same task as the receipt, so every branch named for one issue shares one record', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'Recorded from the feature branch')
+
+  box.git(repo, 'checkout', '-q', '-b', 'wt/10-state')
+  record(box, repo, 'decision', 'Recorded from the worktree branch')
+
+  assert.deepEqual(box.files(), ['state/shop/10.json'], 'one file, where the receipt of the same task is receipts/shop/10.json')
+  const stored = readState(box, 'shop', '10')
+  assert.deepEqual(texts(stored.decisions), ['Recorded from the feature branch', 'Recorded from the worktree branch'])
+  assert.equal(stored.branch, 'wt/10-state', 'the branch is the one last recorded from')
+
+  // A branch named for no issue is its own task, under its own name.
+  box.git(repo, 'checkout', '-q', '-b', 'chore/tidy-docs')
+  assert.match(record(box, repo, 'step', 'Tidying').stdout, /^Step set for branch chore\/tidy-docs in shop\.\n$/)
+  assert.deepEqual(box.files(), ['state/shop/10.json', 'state/shop/chore%2Ftidy-docs.json'])
+  assert.match(record(box, repo, 'show').stdout, /^State of branch chore\/tidy-docs\nNo issue number was found in the branch name/)
+})
