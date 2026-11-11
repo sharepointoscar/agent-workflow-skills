@@ -94,3 +94,20 @@ test('an agent that names the file it is adding is let through without a word, a
   assert.equal(asked.ran.status, 0, asked.ran.stderr)
   assert.deepEqual(staged(box, repo), ['path/to/file'], 'the named file is staged and the other is not')
 })
+
+test('a path that only starts with a dot is not the bare dot: `git add .gitignore` and `git add ./src/a.py` run', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, '.gitignore'), 'node_modules\n')
+  write(join(repo, 'src', 'a.py'))
+  write(join(repo, '.github', 'workflows', 'ci.yml'))
+  write(join(repo, 'left-alone.txt'))
+
+  for (const command of ['git add .gitignore', 'git add ./src/a.py', 'git add .github/workflows/ci.yml']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  }
+  assert.deepEqual(staged(box, repo), ['.github/workflows/ci.yml', '.gitignore', 'src/a.py'])
+})
