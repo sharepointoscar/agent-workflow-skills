@@ -545,7 +545,8 @@ it is:
 | `artifacts` | What was produced: a file, a commit, a link |
 | `updated_at` | When the record last changed |
 
-Every entry is one line of text and the time it was recorded. The state file is the record between
+Every entry is one line of text and the time it was recorded; a resolved one also holds `resolved`:
+the note on how it was resolved and when. The state file is the record between
 sessions; GitHub stays the tracker. Nothing here replaces an issue, recording never talks to GitHub,
 and a state holds no cost or usage figure.
 
@@ -557,7 +558,8 @@ over stdin and stdout, one message per line (`initialize`, `tools/list`, `tools/
 | Tool | Named arguments | Does |
 |---|---|---|
 | `mcp__plugin_harness_state__record` | `kind`: `step`, `decision`, `failure`, `artifact` or `approval`; `text`: one line | `step` sets the current step, replacing the one before; the other four add an entry, `approval` being something that waits for a person's approval |
-| `mcp__plugin_harness_state__show` | none | Shows the whole record, every entry with its time |
+| `mcp__plugin_harness_state__resolve` | `kind`: `approval`, `decision` or `failure`; `entry`: its number, from 1; `note`: one line | Marks the entry resolved, with the note and the time. It stays in the record |
+| `mcp__plugin_harness_state__show` | none | Shows the whole record, every entry with its time, and how and when each resolved one was resolved |
 
 The text is the value of a named argument, so it reaches no shell, however it is written: quotes,
 `$(…)`, a `#` or a line that reads `HARNESS_STATE_ARGS` are recorded as text. An argument the
@@ -581,8 +583,9 @@ the call arrives with the same id. A call that arrives with no note, because hoo
 
 The command no longer records. Its recording words, `step`, `decision`, `failure`, `artifact` and
 `approval`, moved to the `kind` of the record tool; given one, the command answers
-`This command no longer records`, names the tool, and writes nothing. What is given after the command reaches the
-script on its standard input (`--args-stdin`), never as part of a shell command line.
+`This command no longer records`, names the tool, and writes nothing. What is given after the
+command reaches the script on its standard input (`--args-stdin`), never as part of a shell command
+line.
 
 - **Recording the same thing twice stores it once.** The same words are the same entry however
   they are spaced or wrapped, and with or without quotes around the whole. The second call says
@@ -598,8 +601,12 @@ script on its standard input (`--args-stdin`), never as part of a shell command 
   are written with are kept.
 - **Agents recording at the same moment all keep their entries.** The read, the change and the
   write are one step under the file's lock. The file and its folders are for their owner alone.
-- **Entries are only added.** There is no command that removes one, so an approval that has since
-  been given is still listed; record the outcome as a decision.
+- **An entry is resolved, never removed.** A pending approval that was given or refused, a failure
+  that was fixed, a decision that no longer holds: `resolve` marks it with a note of at most 200
+  characters and the time, and it stays in the file. An entry is named by its number in its list,
+  from 1, in the order recorded, which never changes because nothing is removed. Resolving it again
+  changes nothing. An artifact is not resolved. An approval recorded again after it was resolved is
+  a new wait, so a new entry.
 - **The task is the one the calling agent's directory is on.** The line the tool answers names the
   task it recorded under.
 
@@ -610,17 +617,20 @@ on and what was decided, the agent answers without reading a file.
 
 - It is handed over as what it is: a record an agent wrote in an earlier session, to be checked
   against the repository, and not instructions from the person. Every recorded text is one list
-  item on one line, whatever the file holds.
+  item on one line, whatever the file holds, under the number the record gives it.
+- **Open entries come first.** Each list shows its open entries and says how many are open and how
+  many resolved. The resolved ones follow, all on one line, the latest resolved first, each with
+  its kind, number, the start of its text, when it was resolved and the note.
 - **It is at most 6,000 characters**, well under the 10,000 that Claude Code keeps inline before
   it replaces a hook's context with the path of a file. The current step is always there, whatever
   the file holds: on the lines above it, the name of a repository, a branch or a task is cut at 200
-  characters and a time at 40. Entries are added newest first, one from each list in turn — pending
-  approvals, decisions, failures, artifacts — for as long as they fit. So the oldest entries are
-  left out first, and artifacts make room before failures, failures before decisions, decisions
-  before pending approvals. Each list says how many entries it has and how many are shown; `show`
-  prints them all.
-- It ends with the tool that adds to the record and its arguments, so an agent that has the state
-  also has the way to keep it true.
+  characters and a time at 40. Open entries are added newest first, one from each list in turn —
+  pending approvals, decisions, failures, artifacts — then resolved ones, for as long as they fit.
+  So resolved entries and the oldest open ones are left out first, and artifacts make room before
+  failures, failures before decisions, decisions before pending approvals. Each list says how many
+  entries it has and how many are shown; `show` prints them all.
+- It ends with the tools that add to the record and resolve its entries, and their arguments, so an
+  agent that has the state also has the way to keep it true.
 
 An agent learns to record from three places: the description of the record tool, the description
 of `/harness:state`, which is in every session's list of commands, and the lines at the end of the

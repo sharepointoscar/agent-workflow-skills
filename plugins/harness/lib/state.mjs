@@ -36,11 +36,21 @@ export const CONTEXT_MAX = 6000
  * person first, then what was decided, what failed, what was produced.
  */
 export const KINDS = {
-  approval: { list: 'pending_approvals', recorded: 'Pending approval recorded', heading: "Waiting for a person's approval" },
-  decision: { list: 'decisions', recorded: 'Decision recorded', heading: 'Decisions' },
-  failure: { list: 'failures', recorded: 'Failure recorded', heading: 'Failures' },
-  artifact: { list: 'artifacts', recorded: 'Artifact recorded', heading: 'Artifacts' },
+  approval: { list: 'pending_approvals', recorded: 'Pending approval recorded', heading: "Waiting for a person's approval", one: 'pending approval', many: 'pending approvals', resolvable: true },
+  decision: { list: 'decisions', recorded: 'Decision recorded', heading: 'Decisions', one: 'decision', many: 'decisions', resolvable: true },
+  failure: { list: 'failures', recorded: 'Failure recorded', heading: 'Failures', one: 'failure', many: 'failures', resolvable: true },
+  artifact: { list: 'artifacts', recorded: 'Artifact recorded', heading: 'Artifacts', one: 'artifact', many: 'artifacts', resolvable: false },
 }
+
+/**
+ * The kinds of entry that can be marked resolved: a pending approval that was
+ * given or refused, a failure that was fixed, a decision that no longer holds.
+ * An artifact is not resolved: it was produced, and that stays true.
+ */
+export const RESOLVABLE = Object.keys(KINDS).filter((kind) => KINDS[kind].resolvable)
+
+/** The longest note on how an entry was resolved, in characters. A longer one is refused, never cut. */
+export const NOTE_MAX = 200
 
 /** The word that sets the current step. */
 export const STEP = 'step'
@@ -54,10 +64,13 @@ export const STEP = 'step'
 export const TOOL_PREFIX = 'mcp__plugin_harness_state__'
 export const RECORD_TOOL = `${TOOL_PREFIX}record`
 export const SHOW_TOOL = `${TOOL_PREFIX}show`
+export const RESOLVE_TOOL = `${TOOL_PREFIX}resolve`
 
 const SECTIONS = Object.values(KINDS)
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isEntry = (value) => isRecord(value) && typeof value.text === 'string' && typeof value.recorded_at === 'string'
+const isResolution = (value) => isRecord(value) && typeof value.note === 'string' && typeof value.resolved_at === 'string'
+/** An entry: its text and when it was recorded, and, once it is resolved, the note and the time of that. */
+const isEntry = (value) => isRecord(value) && typeof value.text === 'string' && typeof value.recorded_at === 'string' && (value.resolved === undefined || isResolution(value.resolved))
 const isStep = (value) => value === null || (isRecord(value) && typeof value.text === 'string' && typeof value.set_at === 'string')
 
 /**
@@ -192,8 +205,10 @@ function emptyState(ctx, task) {
  * replaces the current step, or a key of `KINDS`, which adds an entry.
  *
  * Recording is idempotent. A step that is already the current step and an
- * entry already in its list change nothing, and then the file is not written
- * at all, so its updated time still says when the record last changed.
+ * entry already open in its list change nothing, and then the file is not
+ * written at all, so its updated time still says when the record last
+ * changed. An entry that was resolved is not open: recorded again, as an
+ * approval asked for a second time, it is a new entry.
  *
  * The read, the change and the write happen under the file's lock, so two
  * agents recording at once both find their entries afterwards.
@@ -225,13 +240,56 @@ export function record(file, { ctx, task }, { kind, text }, now = new Date().toI
       if (changed) state.current_step = { text: line, set_at: now }
     } else {
       const entries = state[KINDS[kind].list]
-      changed = !entries.some((entry) => oneLine(entry.text) === line)
+      changed = !entries.some((entry) => !entry.resolved && oneLine(entry.text) === line)
       if (changed) entries.push({ text: line, recorded_at: now })
     }
     if (!changed) return { state, changed, setAside }
     const written = { ...state, branch: ctx.branch, updated_at: now }
     writeJsonAtomic(file, written)
     return { state: written, changed, setAside }
+  })
+}
+
+/**
+ * The note on how an entry was resolved, as one line. Throws `RefusedInput`
+ * when there is none or it is too long.
+ */
+export function checkNote(note) {
+  const line = unquoted(oneLine(note))
+  if (!line) throw new RefusedInput('No note was given on how it was resolved, so nothing was resolved.')
+  if (line.length > NOTE_MAX) throw new RefusedInput(`The note is at most ${NOTE_MAX} characters and this one is ${line.length}. Say it shorter; nothing was resolved.`)
+  return line
+}
+
+/**
+ * Mark entry number `entry` (from 1, in the order recorded) of the list of
+ * `kind` resolved, with `note` and the time. The entry stays in its list.
+ *
+ * Resolving is idempotent: an entry already resolved keeps the note and the
+ * time it was resolved with, and the file is not written.
+ *
+ * Returns `{ state, changed, found, count, entry }`: `found` is `false` when
+ * the list has no such entry, and `count` is then how many it has. A task
+ * with no state file has none, and no file is started for it. Throws
+ * `UnreadableState` for a file that cannot be read: nothing in it can be
+ * resolved, and it is left as it is.
+ */
+export function resolveEntry(file, { ctx }, { kind, entry, note }, now = new Date().toISOString()) {
+  if (!KINDS[kind]?.resolvable) throw new RefusedInput(`Only ${RESOLVABLE.map((each) => `a ${KINDS[each].one}`).join(', ').replace(/, (?=[^,]*$)/, ' or ')} is resolved, and "${kind}" is none of them.`)
+  const text = checkNote(note)
+  const { list } = KINDS[kind]
+  const missing = (state) => ({ state, changed: false, found: false, count: state?.[list].length ?? 0, entry: null })
+  const before = readState(file)
+  if (!before || entry > before[list].length) return missing(before)
+  return withLock(file, () => {
+    const state = readState(file)
+    if (!state || entry > state[list].length) return missing(state)
+    const target = state[list][entry - 1]
+    if (target.resolved) return { state, changed: false, found: true, count: state[list].length, entry: target }
+    target.resolved = { note: text, resolved_at: now }
+    const written = { ...state, branch: ctx.branch, updated_at: now }
+    writeJsonAtomic(file, written)
+    return { state: written, changed: true, found: true, count: state[list].length, entry: target }
   })
 }
 
@@ -249,7 +307,7 @@ function howToRecord() {
   return [
     "To keep this record true as the work goes on, record each of these when it happens: the step you start, a decision the next session must not undo, a failure it should know about, an artifact you produce, and anything you stop on to wait for a person's approval.",
     '',
-    `Record with the \`${RECORD_TOOL}\` tool: \`kind\` is \`${STEP}\`, which replaces the current step, or one of ${Object.keys(KINDS).map((kind) => `\`${kind}\``).join(', ')}, which add an entry (\`approval\` is for something waiting for a person's approval); \`text\` is one line of at most ${TEXT_MAX} characters. Recording the same entry twice stores it once. The \`${SHOW_TOOL}\` tool shows the whole record.`,
+    `Record with the \`${RECORD_TOOL}\` tool: \`kind\` is \`${STEP}\`, which replaces the current step, or one of ${Object.keys(KINDS).map((kind) => `\`${kind}\``).join(', ')}, which add an entry (\`approval\` is for something waiting for a person's approval); \`text\` is one line of at most ${TEXT_MAX} characters. Recording the same entry twice stores it once. When an approval is given or refused, a failure is fixed or a decision no longer holds, mark it resolved with the \`${RESOLVE_TOOL}\` tool: \`kind\` is ${RESOLVABLE.map((kind) => `\`${kind}\``).join(', ').replace(/, (?=[^,]*$)/, ' or ')}, \`entry\` is its number above, and \`note\` says how, in one line of at most ${NOTE_MAX} characters; it stays in the record. The \`${SHOW_TOOL}\` tool shows the whole record.`,
   ]
 }
 
@@ -269,13 +327,44 @@ const TIME_SHOWN_MAX = 40
 const shownName = (text) => clip(oneLine(text), NAME_SHOWN_MAX)
 const shownTime = (text) => clip(oneLine(text), TIME_SHOWN_MAX)
 
-/** One list of the record as the lines a session reads: its `shown` newest entries, oldest first. */
+/** The open entries of a list, each with the number the record gives it: its place in the list, from 1. */
+const openIn = (state, list) => state[list].map((entry, i) => ({ entry, number: i + 1 })).filter(({ entry }) => !entry.resolved)
+
+/** Every resolved entry of the record, with its kind and number, the latest resolved first. */
+function resolvedIn(state) {
+  const all = SECTIONS.flatMap(({ list, one }) => state[list].map((entry, i) => ({ entry, number: i + 1, one })).filter(({ entry }) => entry.resolved))
+  const at = (item) => oneLine(item.entry.resolved.resolved_at)
+  return all.sort((a, b) => (at(a) < at(b) ? 1 : at(a) > at(b) ? -1 : 0))
+}
+
+/**
+ * One list of the record as the lines a session reads: its `shown` newest
+ * open entries, oldest first, each under the number the record gives it,
+ * which is how the resolve tool names it.
+ */
 function sectionLines(state, { list, heading }, shown) {
   const entries = state[list]
   if (!entries.length) return [`${heading} (0): none recorded.`]
-  if (!shown) return [`${heading} (${entries.length}): none shown, for lack of room.`]
-  const count = shown < entries.length ? `${entries.length}, the ${shown} newest shown` : `${entries.length}`
-  return [`${heading} (${count}):`, ...entries.slice(-shown).map((entry) => `- ${clip(oneLine(entry.text))}`)]
+  const open = openIn(state, list)
+  const resolved = entries.length - open.length
+  const count = resolved ? `${open.length} open, ${resolved} resolved` : `${open.length}`
+  if (!open.length) return [`${heading} (${count}): none open.`]
+  if (!shown) return [`${heading} (${count}): none shown, for lack of room.`]
+  const label = shown < open.length ? `${count}, the ${shown} newest${resolved ? ' open' : ''} shown` : count
+  return [`${heading} (${label}):`, ...open.slice(-shown).map(({ entry, number }) => `${number}. ${clip(oneLine(entry.text))}`)]
+}
+
+/** How much of a resolved entry's text the one line of resolved entries quotes. */
+const RESOLVED_TEXT_MAX = 120
+
+/** The resolved entries as the one line a session reads, the `shown` latest resolved first; nothing when none is resolved. */
+function resolvedLines(state, shown) {
+  const all = resolvedIn(state)
+  if (!all.length) return []
+  if (!shown) return ['', `Resolved (${all.length}): none shown, for lack of room.`]
+  const label = shown < all.length ? `${all.length}, the ${shown} latest shown` : `${all.length}`
+  const items = all.slice(0, shown).map(({ entry, number, one }) => `${one} ${number} "${clip(oneLine(entry.text), RESOLVED_TEXT_MAX)}", resolved ${shownTime(entry.resolved.resolved_at)}: ${clip(oneLine(entry.resolved.note), NOTE_MAX)}`)
+  return ['', `Resolved (${label}), the newest first: ${items.join('; ')}`]
 }
 
 /**
@@ -285,15 +374,21 @@ function sectionLines(state, { list, heading }, shown) {
  * and not instructions from the person. Every recorded text is one list item
  * on one line, whatever the file holds.
  *
+ * The open entries come first, each list in turn, and the resolved entries
+ * after them, all on one line.
+ *
  * The text is never longer than `max` characters. The step is always there,
  * whatever the file holds: the names and times on the lines above it are cut
- * short. Entries are added newest first, one from each list in turn (pending
- * approvals, decisions, failures, artifacts), for as long as they fit. So
- * what is left out first is the oldest entries, and between lists of the same
- * depth the artifacts go before the failures, the failures before the
- * decisions and the decisions before the pending approvals. Each list says
- * how many entries it has and how many are shown.
+ * short. Open entries are added newest first, one from each list in turn
+ * (pending approvals, decisions, failures, artifacts), then resolved ones,
+ * for as long as they fit. So what is left out first is the resolved entries
+ * and the oldest open ones, and between lists of the same depth the artifacts
+ * go before the failures, the failures before the decisions and the decisions
+ * before the pending approvals. Each list says how many entries it has and
+ * how many are shown.
  */
+const RESOLVED = 'resolved'
+
 export function renderContext(state, { max = CONTEXT_MAX } = {}) {
   const step = state.current_step
   const branch = state.branch ? shownName(state.branch) : null
@@ -308,15 +403,17 @@ export function renderContext(state, { max = CONTEXT_MAX } = {}) {
       '',
       step ? `Current step (set ${shownTime(step.set_at)}): ${clip(oneLine(step.text))}` : 'Current step: none recorded.',
       ...SECTIONS.flatMap((section) => ['', ...sectionLines(state, section, shown[section.list])]),
+      ...resolvedLines(state, shown[RESOLVED]),
       '',
       ...howToRecord(),
     ].join('\n')
 
-  const shown = Object.fromEntries(SECTIONS.map(({ list }) => [list, 0]))
-  const open = new Set(SECTIONS.map(({ list }) => list))
+  const room = { ...Object.fromEntries(SECTIONS.map(({ list }) => [list, openIn(state, list).length])), [RESOLVED]: resolvedIn(state).length }
+  const shown = Object.fromEntries(Object.keys(room).map((list) => [list, 0]))
+  const open = new Set(Object.keys(room))
   while (open.size) {
     for (const list of [...open]) {
-      if (shown[list] === state[list].length) {
+      if (shown[list] === room[list]) {
         open.delete(list)
         continue
       }
@@ -375,11 +472,15 @@ export function renderState(state, issue = null, { notLookedUp = "The issue's ti
     '',
     `- Repository: ${oneLine(state.repo)}${state.branch ? `, last recorded from branch ${oneLine(state.branch)}` : ''}`,
     `- Current step: ${step ? `${oneLine(step.text)} (set ${oneLine(step.set_at)})` : 'none recorded'}`,
-    ...SECTIONS.flatMap(({ list, heading }) =>
-      state[list].length
-        ? [`- ${heading}: ${state[list].length}`, ...state[list].map((entry, i) => `    ${i + 1}. ${oneLine(entry.text)} (${oneLine(entry.recorded_at)})`)]
-        : [`- ${heading}: none recorded`],
-    ),
+    ...SECTIONS.flatMap(({ list, heading }) => {
+      const entries = state[list]
+      if (!entries.length) return [`- ${heading}: none recorded`]
+      const resolved = entries.filter((entry) => entry.resolved).length
+      return [
+        `- ${heading}: ${entries.length}${resolved ? `, ${resolved} of them resolved` : ''}`,
+        ...entries.map((entry, i) => `    ${i + 1}. ${oneLine(entry.text)} (${oneLine(entry.recorded_at)})${entry.resolved ? `, resolved ${oneLine(entry.resolved.resolved_at)}: ${oneLine(entry.resolved.note)}` : ''}`),
+      ]
+    }),
     `- Last updated ${oneLine(state.updated_at)}`,
   ]
   return `${lines.join('\n')}\n`

@@ -1,6 +1,6 @@
 /**
  * The tools of the state server: what an agent calls to add to the state of
- * its task and to read it.
+ * its task, to mark an entry of it resolved, and to read it.
  *
  * Every argument is named and checked here before anything is read or
  * written, and an argument the tool cannot use is answered with what to send
@@ -14,11 +14,16 @@
 
 import { harnessHome, logError } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
-import { KINDS, RECORD_TOOL, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, readState, record, renderState, statePath, taskLabel } from './state.mjs'
+import { KINDS, NOTE_MAX, RECORD_TOOL, RESOLVABLE, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, readState, record, renderState, resolveEntry, statePath, taskLabel } from './state.mjs'
 import { takeTicket } from './state-tickets.mjs'
 
 /** The kinds an agent records, in the order the tool offers them: the step, then the four lists. */
 const RECORD_KINDS = [STEP, 'decision', 'failure', 'artifact', 'approval']
+
+/** `a`, `a and b`, `a, b and c`. */
+const listed = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)
+/** `a`, `a or b`, `a, b or c`. */
+const either = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} or ${words.at(-1)}`)
 
 /** The tools as `tools/list` gives them. */
 export const STATE_TOOLS = [
@@ -40,21 +45,42 @@ export const STATE_TOOLS = [
     },
   },
   {
+    name: 'resolve',
+    description: `Mark an entry of this task's record resolved: a pending approval that was given or refused, a failure that was fixed, a decision that no longer holds. Give its kind, the number the record gives it, and a short note on how it was resolved. The entry stays in the record with the note and the time, and the next session is told it was resolved instead of being asked to act on it.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: RESOLVABLE, description: "approval: something that was waiting for a person's approval. decision: a decision that no longer holds. failure: something that failed and was fixed." },
+        entry: { type: 'integer', minimum: 1, description: 'The number the record gives the entry: a session is handed each entry under its number, and the show tool lists them by number.' },
+        note: { type: 'string', description: `How it was resolved: one line of at most ${NOTE_MAX} characters.` },
+      },
+      required: ['kind', 'entry', 'note'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'show',
-    description: 'Show the whole recorded state of this task: the current step, and every pending approval, decision, failure and artifact with the time it was recorded. A session is handed the newest of them when it starts; this shows all of them.',
+    description: 'Show the whole recorded state of this task: the current step, and every pending approval, decision, failure and artifact with the time it was recorded, and how and when each resolved one was resolved. A session is handed the newest of them when it starts; this shows all of them.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ]
 
 /** What a call that did nothing says it did not do, by tool. */
-const OUTCOME = { record: 'nothing was recorded', show: 'there is nothing to show' }
+const OUTCOME = { record: 'nothing was recorded', resolve: 'nothing was resolved', show: 'there is nothing to show' }
+
+/** What each tool needs, in the order it is checked, and what to say of each when it is missing. */
+const NEEDS = {
+  record: { kind: `one of ${RECORD_KINDS.join(', ')}`, text: `the step or the entry, one line of at most ${TEXT_MAX} characters` },
+  resolve: { kind: `one of ${RESOLVABLE.join(', ')}`, entry: 'the number the record gives the entry', note: `how it was resolved, one line of at most ${NOTE_MAX} characters` },
+  show: {},
+}
 
 /** What was given, named by its start when it is long: a refusal never repeats back all of something long. */
 const NAMED_MAX = 80
 const named = (text) => (text.length > NAMED_MAX ? `${text.slice(0, NAMED_MAX - 1)}…` : text)
 
 /** The kind of a JSON value, in words. */
-const typeOf = (value) => (value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : `a ${typeof value}`)
+const typeOf = (value) => (value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : typeof value === 'string' ? 'text' : `a ${typeof value}`)
 
 const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -66,16 +92,25 @@ function checkArguments(tool, args) {
   const schema = STATE_TOOLS.find((each) => each.name === tool).inputSchema
   const takes = Object.keys(schema.properties)
   const outcome = sentence(OUTCOME[tool])
-  const takesWhat = takes.length ? `It takes ${takes.join(' and ')}.` : 'It takes no arguments.'
+  const takesWhat = takes.length ? `It takes ${listed(takes)}.` : 'It takes no arguments.'
   if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refusal(`The ${tool} tool takes named arguments, and this call gave ${typeOf(args)}. ${takesWhat} ${outcome}.`)
   const unknown = Object.keys(args).filter((key) => !takes.includes(key))
   if (unknown.length) throw new Refusal(`The ${tool} tool takes no \`${named(unknown[0])}\`. ${takesWhat} ${outcome}.`)
-  if (tool !== 'record') return args
-  if (!Object.hasOwn(args, 'kind')) throw new Refusal(`The record tool needs \`kind\`: one of ${RECORD_KINDS.join(', ')}. ${outcome}.`)
-  if (typeof args.kind !== 'string') throw new Refusal(`\`kind\` is text, and this is ${typeOf(args.kind)}. ${outcome}.`)
-  if (!RECORD_KINDS.includes(args.kind)) throw new Refusal(`\`kind\` is one of ${RECORD_KINDS.join(', ')}, and "${named(args.kind)}" is none of them. ${outcome}.`)
-  if (!Object.hasOwn(args, 'text')) throw new Refusal(`The record tool needs \`text\`: the step or the entry, one line of at most ${TEXT_MAX} characters. ${outcome}.`)
-  if (typeof args.text !== 'string') throw new Refusal(`\`text\` is text, and this is ${typeOf(args.text)}. ${outcome}.`)
+
+  for (const [name, what] of Object.entries(NEEDS[tool])) {
+    if (!Object.hasOwn(args, name)) throw new Refusal(`The ${tool} tool needs \`${name}\`: ${what}. ${outcome}.`)
+    const value = args[name]
+    const property = schema.properties[name]
+    if (property.type === 'integer') {
+      if (!Number.isInteger(value) || value < property.minimum) throw new Refusal(`\`${name}\` is a whole number from ${property.minimum}, ${what}, and this is ${typeof value === 'number' ? value : typeOf(value)}. ${outcome}.`)
+      continue
+    }
+    if (typeof value !== 'string') throw new Refusal(`\`${name}\` is text, and this is ${typeOf(value)}. ${outcome}.`)
+    if (property.enum && !property.enum.includes(value)) {
+      const only = tool === 'resolve' ? `: only ${either(RESOLVABLE.map((kind) => `a ${KINDS[kind].one}`))} is resolved` : ''
+      throw new Refusal(`\`${name}\` is one of ${property.enum.join(', ')}, and "${named(value)}" is none of them${only}. ${outcome}.`)
+    }
+  }
   return args
 }
 
@@ -87,11 +122,15 @@ function callerOf(tool, ticket) {
   )
 }
 
+/** The task of the calling agent, how it is named, and the file of its state. */
+function whereFor(caller, tool) {
+  const { ctx, task } = placeOf(caller.cwd, OUTCOME[tool])
+  return { ctx, task, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), file: statePath(harnessHome(), ctx.name, task.key) }
+}
+
 /** Set the step or add an entry, and say in one line what happened. */
 function recordFor(caller, { kind, text }) {
-  const { ctx, task } = placeOf(caller.cwd, OUTCOME.record)
-  const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
-  const file = statePath(harnessHome(), ctx.name, task.key)
+  const { ctx, task, label, file } = whereFor(caller, 'record')
   let done
   try {
     done = record(file, { ctx, task }, { kind, text })
@@ -109,11 +148,26 @@ function recordFor(caller, { kind, text }) {
   return { text: lines.join('\n'), isError: false }
 }
 
+/** Mark an entry resolved, and say in one line what happened. */
+function resolveFor(caller, { kind, entry, note }) {
+  const { ctx, task, label, file } = whereFor(caller, 'resolve')
+  let done
+  try {
+    done = resolveEntry(file, { ctx, task }, { kind, entry, note })
+  } catch (error) {
+    if (error instanceof RefusedInput) throw new Refusal(error.message)
+    if (error instanceof UnreadableState) throw new Refusal(`The state file of ${label} in ${ctx.name} could not be read: ${error.message}, so nothing was resolved. Tell the person; the file is ${file}`)
+    throw error
+  }
+  const { one, many } = KINDS[kind]
+  if (!done.found) throw new Refusal(`${sentence(label)} in ${ctx.name} has ${done.count ? `${done.count} ${done.count === 1 ? one : many}` : `no ${many}`}, so there is no ${one} ${entry}. Nothing was resolved.`)
+  if (!done.changed) return { text: `${sentence(one)} ${entry} of ${label} in ${ctx.name} was already resolved (${done.entry.resolved.resolved_at}): nothing changed.`, isError: false }
+  return { text: `${sentence(one)} ${entry} resolved for ${label} in ${ctx.name}.`, isError: false }
+}
+
 /** The whole record as a person reads it. GitHub is not asked. */
 function showFor(caller) {
-  const { ctx, task } = placeOf(caller.cwd, OUTCOME.show)
-  const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
-  const file = statePath(harnessHome(), ctx.name, task.key)
+  const { ctx, label, file } = whereFor(caller, 'show')
   let state
   try {
     state = readState(file)
@@ -125,14 +179,15 @@ function showFor(caller) {
   return { text: renderState(state, null, { notLookedUp: null }).trimEnd(), isError: false }
 }
 
+const CARRY_OUT = { record: recordFor, resolve: resolveFor, show: showFor }
+
 /** Carry out one call of a state tool: `{ text, isError }`. */
 export function callStateTool(tool, args, meta) {
   // The ticket is taken first, so it is used up whatever becomes of the call.
   const ticket = takeTicket(harnessHome(), meta['claudecode/toolUseId'])
   try {
     const checked = checkArguments(tool, args)
-    const caller = callerOf(tool, ticket)
-    return tool === 'record' ? recordFor(caller, checked) : showFor(caller)
+    return CARRY_OUT[tool](callerOf(tool, ticket), checked)
   } catch (error) {
     if (error instanceof Refusal || error instanceof NoPlace) return { text: error.message, isError: true }
     throw error
