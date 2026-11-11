@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -125,4 +125,23 @@ test('a session whose state file is corrupt still starts, and the agent is told 
     assert.equal(readFileSync(file, 'utf8'), damaged, 'the hook leaves the damaged file exactly as it found it')
   }
   assert.ok(box.files().includes('logs/errors.log'), 'the failure is in the error log too')
+})
+
+test('a resumed session and a session whose context was just compacted are handed the state again, as it stands now', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'step', 'Writing the tests')
+  const atStart = contextOf(startSession(box, repo, 'startup'))
+  assert.match(atStart, /^Current step \(set [^)]+\): Writing the tests$/m)
+
+  // The work goes on after the session started.
+  record(box, repo, 'step', 'Making the tests pass')
+  record(box, repo, 'failure', 'The first run of the suite timed out')
+
+  for (const source of ['resume', 'compact', 'clear', 'fork']) {
+    const context = contextOf(startSession(box, repo, source))
+    assert.ok(context, `${source}: the state is put into the context`)
+    assert.match(context, /^Current step \(set [^)]+\): Making the tests pass$/m, `${source}: the step as it stands now, not as it was when the session first started`)
+    assert.match(context, /^Failures \(1\):\n- The first run of the suite timed out$/m, `${source}: and what failed since`)
+  }
 })
