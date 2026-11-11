@@ -68,3 +68,101 @@ test('a turn that ends with a modified file is sent back once with the file list
   const after = endTurn(box, repo)
   assert.equal(after.silent, true, 'with everything committed the turn ends and nothing is said')
 })
+
+test('a clean repository, a folder outside git and files git ignores do not hold a turn open', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  assert.equal(endTurn(box, repo).silent, true, 'a clean repository')
+  assert.equal(endTurn(box, box.folder('notes')).silent, true, 'a folder that is not a repository has nothing to commit')
+  assert.equal(endTurn(box, join(box.root, 'gone')).silent, true, 'a directory that no longer exists')
+
+  write(join(repo, '.gitignore'), 'build/\n*.log\n')
+  commitAll(box, repo, '.gitignore')
+  write(join(repo, 'build', 'out.js'))
+  write(join(repo, 'debug.log'))
+  assert.equal(endTurn(box, repo).silent, true, 'ignored files are not uncommitted files')
+})
+
+test('every kind of uncommitted change is listed, from any directory of the repository, and a long list is cut short with a count', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  // Each file has text of its own, so git pairs up nothing but the one real rename.
+  write(join(repo, 'old name.txt'), 'the file that is renamed\n')
+  write(join(repo, 'doomed.txt'), 'the file that is deleted\n')
+  write(join(repo, 'src', 'lib', 'a.js'), 'the file that is modified\n')
+  commitAll(box, repo, 'old name.txt', 'doomed.txt', 'src/lib/a.js')
+
+  box.git(repo, 'mv', 'old name.txt', 'new name.txt') // renamed, staged
+  box.git(repo, 'rm', '-q', 'doomed.txt') // deleted, staged
+  write(join(repo, 'src', 'lib', 'a.js'), 'changed\n') // modified, not staged
+  write(join(repo, 'staged.txt'), 'the file that is added\n')
+  box.git(repo, 'add', 'staged.txt') // added, staged
+  write(join(repo, 'docs', 'new.md'), 'the file in a new folder\n') // a new folder
+
+  const { sentBack, reason } = endTurn(box, join(repo, 'src', 'lib'))
+  assert.equal(sentBack, true, 'the repository is found from a directory deep inside it')
+  assert.match(reason, /^R {2}new name\.txt \(was old name\.txt\)$/m)
+  assert.match(reason, /^D {2}doomed\.txt$/m)
+  assert.match(reason, /^ M src\/lib\/a\.js$/m, 'paths are given from the top of the repository')
+  assert.match(reason, /^A {2}staged\.txt$/m)
+  assert.match(reason, /^\?\? docs\/$/m, 'a new folder is one line, as git shows it')
+  assert.match(reason, /5 uncommitted files/)
+
+  for (let n = 0; n < 60; n += 1) write(join(repo, `extra-${String(n).padStart(2, '0')}.txt`))
+  const long = endTurn(box, repo).reason
+  assert.match(long, /65 uncommitted files/)
+  assert.match(long, /and 35 more/, 'the first thirty are listed and the rest are counted')
+  assert.equal(long.split('\n').filter((line) => /extra-\d\d\.txt$/.test(line)).length, 30 - 5, 'thirty lines of files in all: the five above, then twenty-five of these')
+})
+
+test('a subagent that stops with uncommitted files is sent back the same way, once; an agent Claude Code runs for itself is not', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'new.txt'))
+
+  const session = endTurn(box, repo)
+  const subagent = endTurn(box, repo, { subagent: 'general-purpose' })
+  assert.equal(subagent.sentBack, true)
+  assert.equal(subagent.reason, session.reason, 'a subagent reads what the session would')
+  assert.equal(endTurn(box, repo, { subagent: 'general-purpose', again: true }).silent, true, 'and is sent back once')
+
+  // Prompt suggestions and side questions are agents of Claude Code's own; they stop with no agent type.
+  assert.equal(endTurn(box, repo, { subagent: '' }).silent, true)
+})
+
+const personSettings = (box) => join(box.harnessHome, 'config.json')
+const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
+const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
+
+test('the end-of-turn rule set to `off` lets the turn end; set to `warn` it ends and the person is shown what was left', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'new.txt'))
+
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  assert.equal(endTurn(box, repo).silent, true, 'off: the turn ends and nothing is said')
+
+  set(personSettings(box), { rules: { 'uncommitted-files': 'warn' } })
+  const warned = endTurn(box, repo)
+  assert.equal(warned.sentBack, false, 'warn: the turn ends')
+  assert.match(warned.toldPerson, /`uncommitted-files`/)
+  assert.match(warned.toldPerson, /^\?\? new\.txt$/m, 'the person is shown the file')
+  assert.match(warned.toldPerson, /set to warn/)
+
+  set(personSettings(box), '{ "rules": { "uncommitted-files": "off" }')
+  const broken = endTurn(box, repo)
+  assert.equal(broken.sentBack, true, 'a settings file that cannot be read does not switch the rule off')
+  assert.match(broken.reason, /is not valid JSON/)
+  assert.match(broken.reason, /tell the person/i)
+})
+
+test('when git does not answer at the end of a turn, the turn ends and the reason is written down', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'new.txt'))
+  box.slowGit(400)
+
+  assert.equal(endTurn(box, repo, { env: { HARNESS_GIT_TIMEOUT_MS: '50' } }).silent, true, 'a hook that cannot check never holds the turn')
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'rules-stop' && /did not answer/.test(entry.error)), 'the log says git did not answer')
+})
