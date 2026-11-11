@@ -2005,3 +2005,35 @@ test('a subagent whose HARNESS-TASK line names a branch no repository can have d
     assert.deepEqual(parseTaskLine(`HARNESS-TASK acme/tools@${branch}`), { repo: 'acme/tools', branch }, `${branch} is a name a branch can have`)
   }
 })
+
+test('a test command a person refused to let run is no test run, and running it once it is allowed is no retry: the receipt counts only tests that ran', (t) => {
+  // Ruling of 2026-11-11: a refused tool call is a tool call and a correction.
+  // It never ran, so it has no result of its own: the error a transcript
+  // records for it is the refusal, not a failing test.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  // As Claude Code 2.1.311 writes a call that its settings refuse with nobody to ask (seen live, headless): no interrupt follows.
+  const bySettings = { ok: false, result: '', toolUseResult: 'Error: This command requires approval', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'bashMiss:no-rule-match' } } }
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('run the tests')
+    .rejectedTool('Bash', { command: 'npm test', description: 'run the tests' })
+    .prompt('go on, run them')
+    .bash('npm test', { result: 'all passing' })
+    .bash('node --test 2>&1 | tail -3', bySettings)
+    .bash('node --test', bySettings)
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.test_commands, [{ command: 'npm test', runner: 'npm test', result: 'passed' }], 'the one test run is the one that ran')
+  assert.deepEqual([receipt.counts.test_commands, receipt.counts.tests_passed, receipt.counts.tests_failed, receipt.counts.tests_unknown], [1, 1, 0, 0], 'no refused command is a failed test run, or one with an unknown result')
+  assert.deepEqual(main.retries, [], 'the command that ran was not tried twice: the first was refused')
+  assert.equal(receipt.counts.retries, 0)
+  assert.deepEqual(main.tools, { Bash: 4 }, 'all four are calls the agent made')
+  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 3, total: 3 }, 'and each refusal is a correction')
+  const summary = box.command(repo, ['--offline']).stdout
+  assert.match(summary, /^- Tests: 1 run, 1 passed/m, summary)
+})
