@@ -296,3 +296,27 @@ test('a person is told plainly when a task has no state yet, or when they are no
   }
   assert.deepEqual(box.files(), [])
 })
+
+test('recording into a state file that can no longer be read keeps the damaged file aside and starts a new record', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'A decision recorded before the file was damaged')
+  const file = stateFile(box, 'shop', '10')
+  const damaged = readFileSync(file, 'utf8').slice(0, -4)
+  writeFileSync(file, damaged)
+
+  const unreadable = state(box, repo, 'show', '--offline')
+  assert.equal(unreadable.status, 1)
+  assert.match(unreadable.stderr, /^The state file of issue #10 in shop could not be read: it is not valid JSON\. /)
+  assert.equal(readFileSync(file, 'utf8'), damaged, 'reading leaves the damaged file as it is')
+
+  const recorded = record(box, repo, 'decision', 'A decision recorded after the file was damaged')
+
+  const aside = readdirSync(join(box.harnessHome, 'state', 'shop')).filter((name) => name.startsWith('10.json.damaged-'))
+  assert.equal(aside.length, 1, 'the damaged file is kept beside the new one')
+  assert.equal(readFileSync(join(box.harnessHome, 'state', 'shop', aside[0]), 'utf8'), damaged, 'with every byte it had')
+  assert.ok(recorded.stdout.includes(`It was kept as ${join(box.harnessHome, 'state', 'shop', aside[0])} and a new record was started.`), 'and the agent is told where')
+  assert.match(recorded.stdout, /Decision recorded for issue #10 in shop\.\n$/)
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['A decision recorded after the file was damaged'])
+  assert.match(readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8'), /was set aside/)
+})
