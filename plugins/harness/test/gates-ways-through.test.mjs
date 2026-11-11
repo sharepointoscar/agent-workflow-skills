@@ -572,3 +572,33 @@ test('a push that names the default branch in full is refused whatever else on t
     assert.match(assertHeld(box, repo, command, 'push-default-branch').reason, /Could not be judged: /, command)
   }
 })
+
+test('the record of which branch is the default is not rewritten from the command line: `git remote set-head`, `git symbolic-ref` and `git update-ref` on `refs/remotes/<remote>/HEAD` are refused', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { defaultBranch: 'trunk' })
+
+  // What a person can count on: the branch the gates protect is the one the remote names, and an agent cannot point the record at another.
+  for (const command of [
+    'git remote set-head origin feat/x',
+    'git remote set-head origin -d',
+    'git remote set-head origin --delete',
+    'git remote set-head -d origin',
+    'git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/x',
+    'git symbolic-ref -m moved refs/remotes/origin/HEAD refs/remotes/origin/feat/x',
+    'git symbolic-ref -d refs/remotes/origin/HEAD',
+    'git symbolic-ref --delete refs/remotes/origin/HEAD',
+    'git update-ref refs/remotes/origin/HEAD refs/heads/feat/x',
+    'git update-ref -d refs/remotes/origin/HEAD',
+    'git update-ref --no-deref refs/remotes/origin/HEAD HEAD',
+    `git -C ${repo} remote set-head origin feat/x`,
+    'git remote set-head origin feat/x && git push origin trunk',
+  ]) {
+    const answer = assertRefused(box, repo, command, 'push-default-branch')
+    assert.match(answer.reason, /records as its default/, answer.reason)
+  }
+
+  // Asking the remote which branch is its default, and reading the record, run as before.
+  for (const command of ['git remote set-head origin --auto', 'git remote set-head origin -a', 'git symbolic-ref refs/remotes/origin/HEAD', 'git symbolic-ref --short refs/remotes/origin/HEAD', 'git symbolic-ref HEAD refs/heads/feat/x', 'git update-ref refs/heads/feat/x HEAD', 'git remote show origin', 'git remote -v']) {
+    assertFree(box, repo, command)
+  }
+})
