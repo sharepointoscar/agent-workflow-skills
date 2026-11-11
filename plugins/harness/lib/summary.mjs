@@ -76,7 +76,7 @@ export function renderSummary(receipt, issue = null) {
     `- Agents: ${mainText}; ${subagentText}`,
     `- Tools: ${plural(counts.tool_calls, 'call')}${tools.length ? ` (${tools.join(', ')})` : ''}`,
     `- Context: ${plural(counts.files_read, 'file')} read, ${plural(instructionFiles.length, 'instruction file')} loaded`,
-    `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed (${runners.join(', ')})` : 'none run'}`,
+    `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed${counts.tests_unknown ? `, ${counts.tests_unknown} result unknown` : ''} (${runners.join(', ')})` : 'none run'}`,
     `- Retries: ${counts.retries}`,
     `- Handoffs: ${handoffText(receipt, subagents)}`,
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,

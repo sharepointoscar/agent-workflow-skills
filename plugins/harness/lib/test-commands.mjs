@@ -42,6 +42,16 @@ const unwrap = (command) => {
   return rest
 }
 
+/** The runner a simple command starts, as its label, or `null`. */
+function runnerOf(simple) {
+  const rest = unwrap(simple)
+  for (const { pattern, label } of RUNNERS) {
+    const match = pattern.exec(rest)
+    if (match) return label(match)
+  }
+  return null
+}
+
 /**
  * The test runner a shell command starts, as a short label such as `npm test`
  * or `node --test`, or `null` when the command runs no known test runner.
@@ -49,15 +59,175 @@ const unwrap = (command) => {
  * The command is split at `&&`, `||`, `;`, `|` and newlines, so
  * `cd api && npm test` is a test run. The split does not understand quoting;
  * a runner's name inside a quoted string after one of those separators is
- * taken for a run.
+ * taken for a run. That is what counts as a test command, and it is left as it
+ * was built; `unknownResultReason()` reads the line properly to say whether
+ * the run's result can be told.
  */
 export function testRunner(command) {
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    const simple = unwrap(part)
-    for (const { pattern, label } of RUNNERS) {
-      const match = pattern.exec(simple)
-      if (match) return label(match)
+    const runner = runnerOf(part)
+    if (runner) return runner
+  }
+  return null
+}
+
+/** Where the quoted text that starts at `text[i]` ends (the index after it), or `null` when no quote starts there. */
+function quotedEnd(text, i) {
+  const quote = text[i]
+  if (quote !== "'" && quote !== '"' && quote !== '`') return null
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === '\\' && quote !== "'") j++
+    else if (text[j] === quote) return j + 1
+  }
+  return text.length
+}
+
+/** Where the `$( … )` that starts at `text[i]` ends, counting the parentheses and skipping what is quoted inside. */
+function substitutionEnd(text, i) {
+  let depth = 0
+  for (let j = i + 1; j < text.length; j++) {
+    const quoted = quotedEnd(text, j)
+    if (quoted !== null) j = quoted - 1
+    else if (text[j] === '\\') j++
+    else if (text[j] === '(') depth++
+    else if (text[j] === ')' && --depth === 0) return j + 1
+  }
+  return text.length
+}
+
+/**
+ * A shell command line as its simple commands, in order: `{ text, then }`,
+ * where `then` is what joins the command to the next one (`&&`, `||`, `;`,
+ * `|`, `&` for a command put in the background) or `null` after the last.
+ *
+ * Unlike a plain split this reads the line the way a shell does: nothing
+ * inside quotes, a `$( … )` or backticks is a separator, the body of a heredoc
+ * is not a command, a `#` that starts a word starts a comment, and the `&` of
+ * a redirection (`2>&1`, `&>`) is not the background operator.
+ */
+export function splitCommands(line) {
+  const commands = []
+  const heredocs = [] // the end words of the heredocs opened on the current line
+  let text = ''
+  const end = (then) => {
+    if (text.trim()) commands.push({ text: text.trim(), then })
+    text = ''
+  }
+  for (let i = 0; i < line.length; ) {
+    const quoted = quotedEnd(line, i)
+    if (quoted !== null) {
+      text += line.slice(i, quoted)
+      i = quoted
+      continue
+    }
+    const char = line[i]
+    const two = line.slice(i, i + 2)
+    const before = text.at(-1) ?? ' '
+    if (char === '\\') {
+      text += two
+      i += 2
+    } else if (two === '$(') {
+      const stop = substitutionEnd(line, i)
+      text += line.slice(i, stop)
+      i = stop
+    } else if (char === '#' && /\s/.test(before)) {
+      while (i < line.length && line[i] !== '\n') i++
+    } else if (line.startsWith('<<<', i)) {
+      text += '<<<' // a here-string: one word of input, with no body on the lines below
+      i += 3
+    } else if (two === '<<') {
+      const opened = /^<<(-?)\s*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()]+))/.exec(line.slice(i))
+      if (opened) heredocs.push({ word: opened[2] ?? opened[3] ?? opened[4], tabs: opened[1] === '-' })
+      text += opened ? opened[0] : two
+      i += opened ? opened[0].length : 2
+    } else if (char === '\n') {
+      end('\n')
+      i++
+      // The lines up to each heredoc's end word are its body, not commands.
+      for (const { word, tabs } of heredocs.splice(0)) {
+        for (;;) {
+          const stop = line.indexOf('\n', i)
+          const body = line.slice(i, stop === -1 ? line.length : stop)
+          i = stop === -1 ? line.length : stop + 1
+          if ((tabs ? body.replace(/^\t+/, '') : body) === word || stop === -1) break
+        }
+      }
+    } else if (two === '&&' || two === '||') {
+      end(two)
+      i += 2
+    } else if (two === '|&') {
+      end('|')
+      i += 2
+    } else if (char === '|' && before !== '>') {
+      end('|')
+      i++
+    } else if (char === ';') {
+      end(';')
+      i += two === ';;' ? 2 : 1
+    } else if (char === '&' && before !== '>' && before !== '<' && line[i + 1] !== '>') {
+      end('&')
+      i++
+    } else {
+      text += char
+      i++
     }
   }
+  end(null)
+  // A new line joins two commands the way `;` does, and after the last command neither joins anything.
+  for (const command of commands) if (command.then === '\n') command.then = ';'
+  if (commands.length && commands.at(-1).then === ';') commands.at(-1).then = null
+  return commands
+}
+
+/** The shell's own words in front of a command: a group that opens, or a part of an `if`, `while` or `for`. */
+const OPENING = /^(?:[({]\s*|(?:then|else|do)\s+)/
+/** The ones that make the exit status something other than the command's own. */
+const TESTING = /^(?:!\s*|(?:if|elif|while|until)\s+)/
+
+/**
+ * Why the result of the test run in `command` cannot be told from whether the
+ * whole command line failed, which is all a transcript records; or `null` when
+ * it can, because the line's exit status is the test runner's own.
+ *
+ * The result is known when the last command of the line is a test runner that
+ * is not piped onward, not put in the background, not inverted or tested by
+ * the shell, and not reached through `||`; and every other test run in the
+ * line is joined to what follows it by `&&`. Commands before it that are not
+ * test runs do not matter: `cd api && npm test` and `npm run lint; npm test`
+ * are known.
+ *
+ * Everything else is unknown, and is never counted as passed or failed:
+ * `npm test | tail`, `npm test || true`, `npm test; echo $?`,
+ * `npm test && npm run build`, `npm test &`, `lint || npm test`, `! npm test`,
+ * `npm test; npm run e2e`. So is a runner's name that the line only holds
+ * inside a quoted string, a heredoc or a `$( … )`, which `testRunner()` still
+ * counts as a test command. A line that restores the status itself, with
+ * `set -o pipefail` or `exit ${PIPESTATUS[0]}`, is not read for that and stays
+ * unknown.
+ */
+export function unknownResultReason(command) {
+  const commands = splitCommands(command).map(({ text, then }) => {
+    let rest = text
+    let tested = false
+    for (let stripped = true; stripped; ) {
+      const testing = TESTING.exec(rest)
+      const opening = testing ?? OPENING.exec(rest)
+      stripped = opening !== null
+      if (stripped) rest = rest.slice(opening[0].length)
+      tested ||= testing !== null
+    }
+    return { runner: runnerOf(rest.replace(/[\s)}]+$/, '')), then, tested }
+  })
+  const runs = commands.flatMap((c, index) => (c.runner ? [index] : []))
+  if (!runs.length) return 'the test runner is not a command of the line itself: its name is inside a quoted string, a heredoc or a substitution'
+  for (const index of runs) {
+    const run = commands[index]
+    if (run.then === '|') return "its output is piped into another command, so the exit status is that command's"
+    if (run.then === '&') return 'it is run in the background, so the command line does not wait for its result'
+    if (run.tested) return 'its result is inverted or tested by the shell (!, if, while, until)'
+    if (index > 0 && commands[index - 1].then === '||') return 'it runs only when the command before it fails'
+  }
+  if (runs.at(-1) !== commands.length - 1) return "another command runs after it, so the exit status is not the test run's own"
+  if (runs.slice(0, -1).some((index) => commands[index].then !== '&&')) return 'more than one test run in the line and not all joined by &&, so the result of an earlier one is lost'
   return null
 }

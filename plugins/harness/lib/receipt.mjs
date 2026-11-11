@@ -18,7 +18,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
 import { fileSafe, repoFolders } from './task.mjs'
-import { testRunner } from './test-commands.mjs'
+import { testRunner, unknownResultReason } from './test-commands.mjs'
 import { readTranscript } from './transcript.mjs'
 
 export const SCHEMA = 'harness-receipt/1'
@@ -205,8 +205,12 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
     const didFail = failed.get(call.id)
     const command = call.name === 'Bash' && typeof call.input.command === 'string' ? call.input.command : null
     if (command) {
+      // A test command has one of three results. All a transcript records is
+      // whether the whole command line failed, so the result is `unknown`,
+      // with the reason, wherever that is not the test runner's own result.
       const runner = testRunner(command)
-      if (runner) testCommands.push({ command: clip(command), runner, passed: !didFail })
+      const why = runner ? unknownResultReason(command) : null
+      if (runner) testCommands.push(why ? { command: clip(command), runner, result: 'unknown', why } : { command: clip(command), runner, result: didFail ? 'failed' : 'passed' })
     }
     // A retry is a call identical to the agent's previous attempt at the same
     // thing, made after that attempt failed. Bash calls are compared by their
@@ -269,12 +273,16 @@ export function localize(run, repoRoot) {
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+/** What a test command's `result` can be. */
+const TEST_RESULTS = ['passed', 'failed', 'unknown']
+
 /** Whether `run` holds everything the totals and the summary are computed from. */
 const isRun = (run) =>
   isRecord(run) &&
   typeof run.session_id === 'string' &&
   typeof run.role === 'string' &&
   ['models', 'effort', 'instructions', 'test_commands', 'retries'].every((key) => Array.isArray(run[key])) &&
+  run.test_commands.every((test) => isRecord(test) && TEST_RESULTS.includes(test.result)) &&
   ['tools', 'files_read', 'user_corrections'].every((key) => isRecord(run[key])) &&
   ['user_prompts', 'malformed_lines'].every((key) => typeof run[key] === 'number') &&
   typeof run.user_corrections.total === 'number'
@@ -304,8 +312,9 @@ export function countsOf(agents) {
     tool_calls: total(agents, (a) => Object.values(a.tools).reduce((x, y) => x + y, 0)),
     files_read: new Set(agents.flatMap((a) => Object.keys(a.files_read))).size,
     test_commands: tests.length,
-    tests_passed: tests.filter((t) => t.passed).length,
-    tests_failed: tests.filter((t) => !t.passed).length,
+    tests_passed: tests.filter((t) => t.result === 'passed').length,
+    tests_failed: tests.filter((t) => t.result === 'failed').length,
+    tests_unknown: tests.filter((t) => t.result === 'unknown').length,
     retries: total(agents, (a) => a.retries.reduce((x, r) => x + r.retries, 0)),
     user_prompts: total(agents, (a) => a.user_prompts),
     user_corrections: total(agents, (a) => a.user_corrections.total),
