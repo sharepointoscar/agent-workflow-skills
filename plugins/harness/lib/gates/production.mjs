@@ -28,8 +28,10 @@
  * is looked up where the line stood before, and held if it is listed: the
  * branch it would deploy from is not known until the line has run.
  *
- * "Level" is judged against the upstream as it was last fetched: the gate
- * does not fetch. "Everything committed" is judged on the tree as it is
+ * "Level" is judged against the default branch as the remote holds it and as
+ * it was last fetched (`refs/remotes/origin/<default>`): the gate does not
+ * fetch. The upstream the local branch is set to track is not what counts: it
+ * is a setting, and pointing it at another branch moves nothing on the remote. "Everything committed" is judged on the tree as it is
  * before the line runs: a tracked file that is changed, staged or removed
  * counts, and so does a new file the repository does not ignore, because a
  * build takes its files from the disk and not from the branch. An ignored
@@ -43,7 +45,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { git } from '../git.mjs'
 import { mayBe } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
-import { UNKNOWN, defaultBranches } from './git.mjs'
+import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
 
 const GATE = 'production-deploy'
 /** How many uncommitted files a refusal names. The rest are counted. */
@@ -122,12 +124,16 @@ function obstacle(root, repos) {
   const defaults = defaultBranches(root)
   if (!defaults.has(branch)) return `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on its default branch ${quoted(defaults)}`
 
-  const upstream = git(root, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{upstream}`) || (git(root, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`) !== null ? `origin/${branch}` : null)
-  if (!upstream) return `\`${branch}\` has no upstream to be level with`
-  const counts = git(root, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...${upstream}`)
-  const [ahead, behind] = (counts ?? '').split(/\s+/).map(Number)
-  if (!Number.isInteger(ahead) || !Number.isInteger(behind)) throw new Unsure(`git could not say how far \`${branch}\` is from \`${upstream}\`.`)
-  if (ahead || behind) return `\`${branch}\` is not level with \`${upstream}\`: ${behind} behind, ${ahead} ahead`
+  // Level with the default branch as a remote holds it, not with whatever the branch is set to track.
+  const copies = copiesOnRemotes(root, branch)
+  if (!copies.length) return `\`${branch}\` has no upstream to be level with`
+  for (const copy of copies) {
+    const upstream = copy.slice('refs/remotes/'.length)
+    const counts = git(root, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...${copy}`)
+    const [ahead, behind] = (counts ?? '').split(/\s+/).map(Number)
+    if (!Number.isInteger(ahead) || !Number.isInteger(behind)) throw new Unsure(`git could not say how far \`${branch}\` is from \`${upstream}\`.`)
+    if (ahead || behind) return `\`${branch}\` is not level with \`${upstream}\`: ${behind} behind, ${ahead} ahead`
+  }
 
   const files = uncommitted(root)
   if (!files.length) return null

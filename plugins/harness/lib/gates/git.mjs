@@ -169,6 +169,22 @@ function recordedDefaults(root) {
   return recorded
 }
 
+/**
+ * The refs that hold what the remotes of the repository at `root` have as
+ * its default branch `branch`: the ones a branch has to be level with to be
+ * level with the default. That is `origin`'s copy when `origin` records the
+ * branch as its default, otherwise the copy of every remote that does, and
+ * with no record at all, the copy of every remote that has the branch. The
+ * upstream a branch is set to track is not asked: it is a setting anyone can
+ * change, and says nothing of what the default branch holds.
+ */
+export function copiesOnRemotes(root, branch) {
+  const recorded = recordedDefaults(root)
+  const holders = recorded.get('origin') === branch ? ['origin'] : [...recorded].filter(([, name]) => name === branch).map(([remote]) => remote)
+  if (holders.length) return holders.map((remote) => `refs/remotes/${remote}/${branch}`)
+  return (git(root, 'for-each-ref', '--format=%(refname)', `refs/remotes/*/${branch}`) ?? '').split('\n').filter(Boolean)
+}
+
 const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
 
 /* What a line leaves behind. */
