@@ -443,9 +443,13 @@ export function noteReply({ sessionId, promptId, transcript }) {
  * `origin`, and for a scheduled wake-up). A prompt is a person's when a line
  * of it names any other source and no line of it names the system. A prompt
  * with no line that names a source is not known, and is nobody's reply.
+ *
+ * Returns `{ senders, unread }`; `unread` maps each transcript that could
+ * not be read to the reason.
  */
 function whoSent(replies) {
   const senders = new Map()
+  const unread = new Map()
   const wanted = new Map() // transcript path → the prompt ids to look for in it
   for (const reply of replies) wanted.set(reply.transcript, (wanted.get(reply.transcript) ?? new Set()).add(reply.prompt_id))
   for (const [transcript, ids] of wanted) {
@@ -456,35 +460,46 @@ function whoSent(replies) {
         else if (typeof entry.promptSource === 'string' && !senders.has(entry.promptId)) senders.set(entry.promptId, 'person')
       })
     } catch (error) {
-      logError('retry', error, { transcript, note: "the transcript could not be read, so no prompt in it is taken for a person's reply" })
+      unread.set(transcript, brief(error?.message ?? error, SHOWN_ERROR))
     }
   }
-  return senders
+  return { senders, unread }
 }
 
 /**
  * Ask the transcript about every prompt on the list. A person's moves the
  * time a person last replied forward and leaves the list; a turn Claude Code
  * started itself just leaves it; one the transcript does not speak of stays,
- * to be asked about again, and with `complain` is written in the error log.
+ * to be asked about again, and with `complain` is written in the error log,
+ * once: an agent that was stopped may ask for its command any number of
+ * times, and the log must not grow with each.
  */
 function settleReplies(sessionId, complain = false) {
   const pending = look(countsFile(sessionId))?.replies ?? []
   if (!pending.length) return
-  const senders = whoSent(pending)
+  const { senders, unread } = whoSent(pending)
+  const unknown = []
   change(sessionId, (counts) => {
-    const before = counts.replies.length
+    let changed = false
     counts.replies = counts.replies.filter((reply) => {
       const sender = senders.get(reply.prompt_id)
-      if (sender === undefined) return true
+      if (sender === undefined) {
+        if (complain && reply.logged !== true) {
+          reply.logged = true
+          unknown.push(reply)
+          changed = true
+        }
+        return true
+      }
       if (sender === 'person' && !(counts.person_replied_at >= reply.at)) counts.person_replied_at = reply.at
+      changed = true
       return false
     })
-    return counts.replies.length !== before
+    return changed
   })
-  if (!complain) return
-  for (const reply of pending) {
-    if (!senders.has(reply.prompt_id)) logError('retry', new Error(`Claude Code's transcript does not say a person sent prompt ${reply.prompt_id}, so it is not taken for a person's reply`), { transcript: reply.transcript })
+  for (const reply of unknown) {
+    const reading = unread.get(reply.transcript)
+    logError('retry', new Error(`Claude Code's transcript does not say a person sent prompt ${reply.prompt_id}, so it is not taken for a person's reply`), { transcript: reply.transcript, ...(reading ? { reading } : {}) })
   }
 }
 
