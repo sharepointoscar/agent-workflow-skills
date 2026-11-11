@@ -14,8 +14,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
@@ -72,6 +72,14 @@ function claude(box, cwd, { sessionId = SESSION, agentId = null, rewrite = (comm
     },
   }
 }
+
+/** Write a settings file: the person-wide one in the harness home, or a repository's own. */
+const settings = (path, content) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content))
+}
+const personFile = (box) => join(box.harnessHome, 'config.json')
+const repoFile = (repo) => join(repo, '.claude', 'harness.json')
 
 /** Ask for `command` `times` times and require that each attempt ran and failed. */
 function failing(session, command, times, options) {
@@ -224,4 +232,127 @@ test('the same command line in another directory is another command, with a coun
   const fourth = session.bash('ls missing', { in: web })
   assert.equal(fourth.refused, true, 'and stopped in the other directory only after three failures there')
   assert.match(fourth.reason, /3 identical attempts at this command have failed/)
+})
+
+test('a person sets the limit in one line of their settings, and raising it lets a stopped command run again', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  settings(personFile(box), { retry: { limit: 5 } })
+
+  failing(session, 'ls /nonexistent', 5)
+  const sixth = session.bash('ls /nonexistent')
+  assert.equal(sixth.refused, true, 'five failures are allowed, and the sixth attempt is refused')
+  assert.match(sixth.reason, /5 identical attempts at this command have failed in this session, and the limit is 5/)
+
+  settings(personFile(box), { retry: { limit: 6 } })
+  failing(session, 'ls /nonexistent', 1)
+  assert.match(session.bash('ls /nonexistent').reason, /6 identical attempts .* the limit is 6/, 'the settings are read each time, so the new limit holds at once')
+
+  settings(personFile(box), { retry: { limit: 2 } })
+  const lowered = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000003' })
+  failing(lowered, 'ls /nonexistent', 2)
+  assert.match(lowered.bash('ls /nonexistent').reason, /2 identical attempts .* the limit is 2/, 'a person may lower it as well')
+})
+
+test('a repository can lower the limit for itself, and can never raise it or switch it off', (t) => {
+  const box = sandbox(t)
+  const strict = box.repo('strict', 'feat/9-retry')
+  const loose = box.repo('loose', 'feat/9-retry')
+  const plain = box.repo('plain', 'feat/9-retry')
+  settings(repoFile(strict), { retry: { limit: 1 } })
+  settings(repoFile(loose), { retry: { limit: 10 } })
+
+  const inStrict = claude(box, strict)
+  failing(inStrict, 'ls /nonexistent', 1)
+  const second = inStrict.bash('ls /nonexistent')
+  assert.equal(second.refused, true, 'the repository asked for one, and one it is')
+  assert.match(second.reason, /1 identical attempt at this command has failed in this session, and the limit is 1/)
+  assert.doesNotMatch(second.reason, /Tell the person/, 'a setting that was used is nothing to report')
+
+  const inLoose = claude(box, loose)
+  failing(inLoose, 'ls /nonexistent', 3)
+  const fourth = inLoose.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'the repository asked for ten and gets three')
+  assert.match(fourth.reason, /3 identical attempts .* the limit is 3/)
+  assert.ok(fourth.reason.includes(`${repoFile(loose)} sets "retry.limit" to 10. A repository's settings can lower the limit, and never raise it or switch it off, so the limit stays at 3.`), `the reason says which setting was not used and why: ${fourth.reason}`)
+  assert.match(fourth.reason, /Tell the person\./, 'and asks the agent to pass that on')
+
+  settings(repoFile(loose), { retry: { limit: 'off' } })
+  const off = inLoose.bash('ls /nonexistent')
+  assert.equal(off.refused, true, 'a repository cannot switch the limit off')
+  assert.ok(off.reason.includes('sets "retry.limit" to "off". A repository\'s settings can lower the limit'))
+
+  failing(claude(box, plain), 'ls /nonexistent', 3)
+  assert.match(claude(box, plain).bash('ls /nonexistent').reason, /the limit is 3/, "another repository does not see either file")
+
+  // Measured against what the person set, not against the default.
+  settings(personFile(box), { retry: { limit: 5 } })
+  settings(repoFile(loose), { retry: { limit: 4 } })
+  failing(inLoose, 'ls /nonexistent', 1)
+  assert.match(inLoose.bash('ls /nonexistent').reason, /4 identical attempts .* the limit is 4/, 'four is lower than the five the person set')
+  settings(repoFile(loose), { retry: { limit: 6 } })
+  failing(inLoose, 'ls /nonexistent', 1)
+  const capped = inLoose.bash('ls /nonexistent')
+  assert.match(capped.reason, /5 identical attempts .* the limit is 5/, 'six is higher, so five holds')
+  assert.match(capped.reason, /so the limit stays at 5\./)
+})
+
+test('a person can switch the limit off for themselves, and a repository can still set one of its own', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const careful = box.repo('careful', 'feat/9-retry')
+  settings(personFile(box), { retry: { limit: 'off' } })
+  settings(repoFile(careful), { retry: { limit: 2 } })
+
+  failing(claude(box, repo), 'ls /nonexistent', 6)
+
+  const inCareful = claude(box, careful)
+  failing(inCareful, 'ls /nonexistent', 2)
+  assert.match(inCareful.bash('ls /nonexistent').reason, /2 identical attempts .* the limit is 2/, 'a repository may be stricter than the person')
+})
+
+test('a limit that cannot be used never loosens anything: the limit that held before still holds, and the refusal says what is wrong', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  failing(session, 'ls /nonexistent', 3)
+
+  const person = personFile(box)
+  for (const value of [0, -1, 2.5, 1e21, 'three', '5', null, true, [4]]) {
+    settings(person, { retry: { limit: value } })
+    const asked = session.bash('ls /nonexistent')
+    assert.equal(asked.refused, true, `${JSON.stringify(value)} is not a limit, so three holds`)
+    assert.ok(asked.reason.includes(`${person} sets "retry.limit" to ${JSON.stringify(value)}, which is neither a whole number of 1 or more nor "off", so it was ignored.`), asked.reason)
+    assert.match(asked.reason, /never raises the limit or switches it off\. Tell the person\. Settings are read from /)
+    assert.ok(asked.reason.includes(`${person} and ${repoFile(repo)}`), 'the reason names the files settings are read from')
+  }
+
+  for (const value of ['off', 9, null, []]) {
+    settings(person, { retry: value })
+    const asked = session.bash('ls /nonexistent')
+    assert.equal(asked.refused, true, `"retry": ${JSON.stringify(value)}`)
+    assert.ok(asked.reason.includes(`"retry" in ${person} must be an object such as { "limit": 3 }, so it was ignored.`), asked.reason)
+  }
+
+  settings(person, { retry: { limt: 9 } })
+  const mistyped = session.bash('ls /nonexistent')
+  assert.equal(mistyped.refused, true, 'a mistyped key sets nothing')
+  assert.ok(mistyped.reason.includes(`${person} has "retry.limt", which is not a setting, so it does nothing. The only one is "retry.limit".`), mistyped.reason)
+
+  settings(person, '{ "retry": { "limit": "off" }')
+  const broken = session.bash('ls /nonexistent')
+  assert.equal(broken.refused, true, 'a settings file that is not JSON switches nothing off')
+  assert.match(broken.reason, /is not valid JSON/)
+
+  // In a repository's file too, and there the person's own limit is what holds.
+  settings(person, { retry: { limit: 4 } })
+  settings(repoFile(repo), { retry: { limit: 0 } })
+  failing(session, 'ls /nonexistent', 1)
+  const fifth = session.bash('ls /nonexistent')
+  assert.match(fifth.reason, /4 identical attempts .* the limit is 4/)
+  assert.ok(fifth.reason.includes(`${repoFile(repo)} sets "retry.limit" to 0, which is neither a whole number of 1 or more nor "off", so it was ignored.`), fifth.reason)
+
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.limt"')), 'what was wrong is in the error log as well')
 })
