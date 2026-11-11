@@ -53,22 +53,21 @@ function runnerOf(simple) {
 }
 
 /**
- * The test runner a shell command starts, as a short label such as `npm test`
- * or `node --test`, or `null` when the command runs no known test runner.
+ * The test runner a shell command line runs, as a short label such as
+ * `npm test` or `node --test`, or `null` when it runs no known test runner.
  *
- * The command is split at `&&`, `||`, `;`, `|` and newlines, so
- * `cd api && npm test` is a test run. The split does not understand quoting;
- * a runner's name inside a quoted string after one of those separators is
- * taken for a run. That is what counts as a test command, and it is left as it
- * was built; `unknownResultReason()` reads the line properly to say whether
- * the run's result can be told.
+ * Only a runner in command position counts: one that starts a simple command
+ * of the line, as in `cd api && npm test`, `(cd api && npm test)` or
+ * `! npm test`, or one that starts a simple command inside a `$( … )` or
+ * backticks, which the shell runs too. A runner that is only named is not a
+ * test command: inside a quoted string (a commit message), in the body of a
+ * heredoc, or after the `#` of a comment.
+ *
+ * What is read is the command line and nothing behind it: not what a script,
+ * a Makefile target or `bash -c '…'` goes on to run.
  */
 export function testRunner(command) {
-  for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    const runner = runnerOf(part)
-    if (runner) return runner
-  }
-  return null
+  return commandsOf(command).find((simple) => simple.runner)?.runner ?? runnerInside(command)
 }
 
 /** Where the quoted text that starts at `text[i]` ends (the index after it), or `null` when no quote starts there. */
@@ -229,6 +228,59 @@ const OPENING = /^(?:[({]\s*|(?:then|else|do)\s+)/
 const TESTING = /^(?:!\s*|(?:if|elif|while|until)\s+)/
 
 /**
+ * The simple commands of a line, in order, each as the test runner it starts
+ * (or `null`), what joins it to the next command, and whether the shell
+ * inverts or tests its result.
+ */
+function commandsOf(line) {
+  return splitCommands(line).map(({ text, then }) => {
+    let rest = text
+    let tested = false
+    for (let stripped = true; stripped; ) {
+      const testing = TESTING.exec(rest)
+      const opening = testing ?? OPENING.exec(rest)
+      stripped = opening !== null
+      if (stripped) rest = rest.slice(opening[0].length)
+      tested ||= testing !== null
+    }
+    return { runner: runnerOf(rest.replace(/[\s)}]+$/, '')), then, tested }
+  })
+}
+
+/**
+ * The command lines inside the `$( … )` and the backticks of one simple
+ * command, outermost only. Inside single quotes nothing is substituted, so
+ * nothing there is one; inside double quotes it is.
+ */
+function substituted(simple) {
+  const inside = []
+  let inDouble = false
+  for (let i = 0; i < simple.length; i++) {
+    const char = simple[i]
+    if (char === '\\') i++
+    else if (char === '"') inDouble = !inDouble
+    else if (char === "'" && !inDouble) i = quotedEnd(simple, i) - 1
+    else if (char === '`' || (char === '$' && simple[i + 1] === '(')) {
+      const stop = char === '`' ? quotedEnd(simple, i) : substitutionEnd(simple, i)
+      inside.push(simple.slice(i + (char === '`' ? 1 : 2), stop - 1))
+      i = stop - 1
+    }
+  }
+  return inside
+}
+
+/** The test runner that runs inside a `$( … )` or backticks of the line, at any depth, or `null`. */
+function runnerInside(line) {
+  for (const { text } of splitCommands(line)) {
+    for (const inner of substituted(text)) {
+      const runner = testRunner(inner)
+      if (runner) return runner
+    }
+  }
+  return null
+}
+
+/**
  * Why the result of the test run in `command` cannot be told from whether the
  * whole command line failed, which is all a transcript records; or `null` when
  * it can, because the line's exit status is the test runner's own.
@@ -243,27 +295,17 @@ const TESTING = /^(?:!\s*|(?:if|elif|while|until)\s+)/
  * Everything else is unknown, and is never counted as passed or failed:
  * `npm test | tail`, `npm test || true`, `npm test; echo $?`,
  * `npm test && npm run build`, `npm test &`, `lint || npm test`, `! npm test`,
- * `npm test; npm run e2e`. So is a runner's name that the line only holds
- * inside a quoted string, a heredoc or a `$( … )`, which `testRunner()` still
- * counts as a test command. A line that restores the status itself, with
+ * `npm test; npm run e2e`. So is any line with a test run inside a `$( … )`
+ * or backticks, `OUT=$(npm test)`: what the line does with it cannot be read
+ * off its exit status. A line that restores the status itself, with
  * `set -o pipefail` or `exit ${PIPESTATUS[0]}`, is not read for that and stays
  * unknown.
  */
 export function unknownResultReason(command) {
-  const commands = splitCommands(command).map(({ text, then }) => {
-    let rest = text
-    let tested = false
-    for (let stripped = true; stripped; ) {
-      const testing = TESTING.exec(rest)
-      const opening = testing ?? OPENING.exec(rest)
-      stripped = opening !== null
-      if (stripped) rest = rest.slice(opening[0].length)
-      tested ||= testing !== null
-    }
-    return { runner: runnerOf(rest.replace(/[\s)}]+$/, '')), then, tested }
-  })
+  if (runnerInside(command)) return 'a test runner runs inside a command substitution, $( … ) or backticks, so its result is not the exit status of the line'
+  const commands = commandsOf(command)
   const runs = commands.flatMap((c, index) => (c.runner ? [index] : []))
-  if (!runs.length) return 'the test runner is not a command of the line itself: its name is inside a quoted string, a heredoc or a substitution'
+  if (!runs.length) return 'no command of the line is a test runner'
   for (const index of runs) {
     const run = commands[index]
     if (run.then === '|') return "its output is piped into another command, so the exit status is that command's"
