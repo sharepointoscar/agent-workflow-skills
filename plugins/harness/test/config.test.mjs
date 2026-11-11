@@ -26,7 +26,10 @@ function settings(box, cwd) {
   const script = `
     import { loadConfig, readConfig } from ${JSON.stringify(CONFIG)}
     const read = readConfig(process.argv[1])
-    console.log(JSON.stringify({ ...read, loaded: loadConfig(process.argv[1]) }))
+    // What printing as JSON would lose: whether the settings inherit anything a file put there.
+    const plain = (value) => value === undefined || Object.getPrototypeOf(value) === Object.prototype
+    const inherits = { config: read.config.polluted ?? null, rules: read.config.rules?.polluted ?? null, plain: plain(read.config) && plain(read.config.rules) }
+    console.log(JSON.stringify({ ...read, loaded: loadConfig(process.argv[1]), inherits }))
   `
   const done = spawnSync(process.execPath, ['--input-type=module', '-e', script, cwd], { env: box.env, encoding: 'utf8', cwd: box.root })
   assert.equal(done.status, 0, done.stderr)
@@ -150,4 +153,6 @@ test('a key named __proto__ in a settings file is not a way to change what every
   assert.deepEqual(read.config, { rules: { 'git-add-all': 'off' } })
   assert.equal(read.config.polluted, undefined)
   assert.equal(read.config.rules.polluted, undefined)
+  // Asked in the process that read the file: what an object inherits is not printed as JSON, so the lines above cannot see it.
+  assert.deepEqual(read.inherits, { config: null, rules: null, plain: true }, 'the settings inherit nothing the file put there')
 })
