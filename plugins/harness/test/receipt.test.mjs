@@ -865,6 +865,68 @@ test('the result of a test run is known only when the exit status of the whole c
   for (const [command, why] of unknown) assert.match(unknownResultReason(command) ?? 'known', why, `unknown: ${command}`)
 })
 
+test('only a test runner the command line itself runs is a test command: one named inside a quoted string, a heredoc body or a comment is not', async () => {
+  // Ruling of 2026-11-11: a test runner named only inside a quoted string or
+  // a heredoc body is not a test command; only a runner in command position counts.
+  const { testRunner } = await import('../lib/test-commands.mjs')
+  const runs = [
+    ['npm test', 'npm test'],
+    ['cd api && npm test', 'npm test'],
+    ['FOO=1 npx vitest run', 'vitest'],
+    ['npm run lint; node --test test/a.test.mjs', 'node --test'],
+    ['npm test 2>&1 | tail -n 4', 'npm test'],
+    ['echo "a; b" && pytest -q', 'pytest'],
+    // In command position behind the shell's own words.
+    ['(cd api && npm test)', 'npm test'],
+    ['! npm test', 'npm test'],
+    ['if npm test; then echo ok; fi', 'npm test'],
+    // A command substitution runs what is inside it, so a runner in command position there does run.
+    ['OUT=$(npm test 2>&1); echo "$OUT" | tail -n 3', 'npm test'],
+    ['echo "result: $(cd api && pytest -q)"', 'pytest'],
+    ['echo `go test ./...`', 'go test'],
+  ]
+  const mentions = [
+    'git commit -m "fix; npm test passes"',
+    'git commit -m "fix: the total && npm test passes"',
+    "git commit -F - <<'EOF'\nfix the total\nnpm test passes now\nEOF",
+    'git commit -m "$(cat <<\'EOF\'\nfix: the total\n\nnpm test passes now\nEOF\n)"',
+    'cat > notes.txt <<EOF\nfirst\npytest -q\nEOF',
+    'echo "$(date); npm test"',
+    "echo 'next; pytest -q'",
+    "grep -rn 'x | jest --ci' src",
+    'echo done # ; npm test',
+    "echo '$(npm test)'",
+  ]
+  for (const [command, runner] of runs) assert.equal(testRunner(command), runner, `runs a test runner: ${command}`)
+  for (const command of mentions) assert.equal(testRunner(command), null, `only mentions one: ${command}`)
+})
+
+test('a commit message or a heredoc that mentions a test runner is not counted as a test run, and a run inside $( … ) is counted with its result unknown', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'fix/42-broken-total')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'fix/42-broken-total' })
+    .prompt('fix the total')
+    .bash('npm test', { result: 'all passing' })
+    .bash('git commit -q -m "fix: the total; npm test passes now"', { result: '' })
+    .bash("git commit -q --amend -F - <<'EOF'\nfix: the total\n\nnpm test passes now\nEOF", { result: '' })
+    .bash('echo "next: lint && npm test"', { result: 'next: lint && npm test' })
+    .bash('OUT=$(npm test 2>&1); echo "$OUT" | tail -n 3', { result: 'all passing' })
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo, lastMessage: 'done' })))
+
+  const receipt = box.readReceipt('receipts/shop/42.json')
+  const runs = receipt.agents[0].test_commands
+  assert.deepEqual(runs.map((run) => [run.command, run.result]), [
+    ['npm test', 'passed'],
+    ['OUT=$(npm test 2>&1); echo "$OUT" | tail -n 3', 'unknown'],
+  ])
+  assert.match(runs[1].why, /command substitution/)
+  const { tool_calls: calls, test_commands: all, tests_passed: passed, tests_failed: failed, tests_unknown: unknown } = receipt.counts
+  assert.deepEqual({ calls, all, passed, failed, unknown }, { calls: 5, all: 2, passed: 1, failed: 0, unknown: 1 }, 'the three lines that only mention a runner are tool calls and nothing more')
+})
+
 /** Every line of the error log under the harness home, oldest first. */
 const logged = (box) => {
   const file = join(box.harnessHome, 'logs', 'errors.log')
