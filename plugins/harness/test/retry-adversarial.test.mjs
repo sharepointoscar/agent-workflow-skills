@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -389,6 +389,48 @@ test('a loop whose error names something new each time that cannot be told from 
     agent.failed('make deploy', 3, { error: error(values[0]) })
     agent.refused('make deploy', `${what}: the same value three times in a row is the same failure`)
   })
+})
+
+test('a retry hook handed nothing it can read, or a harness home it cannot write in, never holds a command up and never lets a stopped one through: the call goes ahead, and a command already stopped stays refused when the home turns read-only', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const run = (input, env = box.env) => spawnSync(process.execPath, [RETRY_HOOK], { input, env, encoding: 'utf8', cwd: repo })
+  const event = (name, command, more) => JSON.stringify({ session_id: SESSION, transcript_path: join(box.projects, 'project', `${SESSION}.jsonl`), cwd: repo, hook_event_name: name, tool_name: 'Bash', tool_input: { command }, tool_use_id: `toolu_${name}_${command.length}`, ...more })
+
+  // What reaches the hook when Claude Code, or whatever stands in for it, hands it nothing of use.
+  const junk = { 'nothing at all': '', 'the word null': 'null', 'a number': '42', 'half an event': event('PreToolUse', 'ls /nonexistent').slice(0, 80) }
+  for (const [what, input] of Object.entries(junk)) {
+    const done = run(input)
+    assert.equal(done.status, 0, `${what}: the hook exits 0`)
+    assert.equal(done.stdout, '', `${what}: and refuses nothing`)
+  }
+  assert.equal(logged(box).length, Object.keys(junk).length, 'each is written in the error log, once')
+
+  // A command is stopped, and then the harness home can no longer be written in.
+  const agent = session(box, repo)
+  agent.failed('ls /nonexistent', 3)
+  agent.refused('ls /nonexistent', 'three failures stop the command')
+  const folders = [join(box.harnessHome, 'retry'), join(box.harnessHome, 'logs'), box.harnessHome]
+  for (const folder of folders) chmodSync(folder, 0o555)
+  try {
+    agent.refused('ls /nonexistent', 'the stopped command stays refused: reading the record needs no writing')
+    for (const name of ['PreToolUse', 'PostToolUseFailure', 'PostToolUse']) {
+      const done = run(event(name, 'npm test', name === 'PostToolUseFailure' ? { error: 'Exit code 1' } : {}))
+      assert.equal(done.status, 0, `${name} for another command: the hook exits 0 although it can write nothing`)
+      assert.equal(done.stdout, '', `${name} for another command: and holds nothing up`)
+    }
+  } finally {
+    for (const folder of folders) chmodSync(folder, 0o755) // or the sandbox could not be removed
+  }
+
+  // A harness home that is no folder at all.
+  const file = join(box.harnessHome, '..', 'not-a-folder')
+  writeFileSync(file, 'a file where the harness home should be\n')
+  for (const name of ['PreToolUse', 'PostToolUseFailure']) {
+    const done = run(event(name, 'ls /nonexistent', { error: 'Exit code 1' }), { ...box.env, HARNESS_HOME: file })
+    assert.equal(done.status, 0, `${name} with a file for a home: the hook exits 0`)
+    assert.equal(done.stdout, '', `${name} with a file for a home: and holds nothing up`)
+  }
 })
 
 test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {
