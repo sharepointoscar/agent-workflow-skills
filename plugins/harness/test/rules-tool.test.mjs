@@ -1115,3 +1115,30 @@ test('the first commit of a repository with no commits yet runs on its default b
   box.git(shop, 'checkout', '-q', '--orphan', 'main')
   assert.equal(decide(box, shop, 'git commit -m x').refused, true, 'main has no commits here, but the repository has')
 })
+
+test('on the default branch, `git commit --dry-run`, `-h` and `--help` run: they show what a commit would do and make none', (t) => {
+  // Ruling 4.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'note.txt'), 'changed\n')
+  box.git(repo, 'add', 'note.txt')
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const shows = ['git commit --dry-run', 'git commit --dry-run -m x', 'git commit --dry -m x', 'git commit -m x --dry-run', 'git commit -a --dry-run', 'git commit -h', 'git commit -m x -h', 'git commit --help', 'git --help commit', 'git -h commit']
+  for (const command of shows) assert.equal(decide(box, repo, command).refused, false, command)
+  const dry = attempt(box, repo, 'git commit --dry-run -m x')
+  assert.equal(dry.ran.status, 0, dry.ran.stderr)
+  const usage = attempt(box, repo, 'git commit -h')
+  assert.equal(usage.ran.status, 129, 'git prints how to use it and stops')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'neither made a commit')
+
+  // A word that is only the value of an option is not one of them, and the commit is refused.
+  for (const command of ['git commit -m "--dry-run"', 'git commit -m -h', 'git commit --message --help', 'git commit -F --dry-run']) {
+    const asked = decide(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`commit-on-default-branch`/, command)
+  }
+  const message = attempt(box, repo, 'git commit -q -m -h')
+  assert.equal(message.refused, true)
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'git would have made this commit, with the message "-h"')
+})
