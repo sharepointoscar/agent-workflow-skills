@@ -1,0 +1,721 @@
+/**
+ * #8 · [Task] Mechanical rules are refused at the tool call and at the end of a turn.
+ *
+ * The rules that refuse a command at the moment an agent asks for it, run
+ * against the real hook script and real git repositories. Each test asks for a
+ * Bash command the way Claude Code does: the hook is handed the call first,
+ * and the command is run only when the hook did not refuse it. So "refused"
+ * is checked twice, in what the hook answered and in what git shows after.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
+const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
+
+/** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
+function bashCall(cwd, command, extra = {}) {
+  return {
+    session_id: '11111111-2222-4333-8444-555555555555',
+    transcript_path: join(cwd, 'no-such-transcript.jsonl'),
+    cwd,
+    prompt_id: 'prompt-under-test',
+    permission_mode: 'bypassPermissions',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command, description: 'under test' },
+    tool_use_id: 'toolu_under_test',
+    ...extra,
+  }
+}
+
+/**
+ * A hook that gets no answer from git within five seconds lets the command
+ * run, and on a busy machine git can take that long. Only the test about a
+ * slow git is about waiting, and it sets its own wait; every other test gives
+ * the hook a minute, so it is the rule that is tested and not the machine.
+ */
+const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+
+/**
+ * What the tool hook wrote down because it broke or could not check. What is
+ * wrong with a settings file is written down under another name, and is not
+ * one of these.
+ */
+function hookFailures(box) {
+  const log = join(box.harnessHome, 'logs', 'errors.log')
+  if (!existsSync(log)) return []
+  const entries = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  return entries.filter((entry) => entry.hook === 'rules-tool').map((entry) => entry.error)
+}
+
+/**
+ * Hand the hook one call and read its answer. The command itself is not run.
+ *
+ * A hook that breaks, or cannot check, lets the command run and says nothing,
+ * which is also what it does for a command it read and found nothing against.
+ * So "it ran" proves a rule only when the hook did not fail: a failure the
+ * test did not ask for fails the test, with the hook's own reason. A test
+ * about a hook that cannot check says so by setting its own wait for git.
+ */
+function decide(box, cwd, command, extra = {}, env = {}) {
+  const payload = extra.tool_name ? { ...bashCall(cwd, ''), ...extra } : bashCall(cwd, command, extra)
+  const failedBefore = hookFailures(box).length
+  const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT, ...env }, encoding: 'utf8', cwd })
+  assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
+  const failures = hookFailures(box).slice(failedBefore)
+  if (!('HARNESS_GIT_TIMEOUT_MS' in env)) assert.deepEqual(failures, [], `the hook could not judge \`${command}\` (${failures.join('; ')}), so what it answered proves nothing`)
+  const answer = hook.stdout ? JSON.parse(hook.stdout) : null
+  const specific = answer?.hookSpecificOutput ?? {}
+  return {
+    silent: hook.stdout === '',
+    refused: specific.permissionDecision === 'deny',
+    reason: specific.permissionDecisionReason ?? null,
+    toldAgent: specific.additionalContext ?? null,
+    toldPerson: answer?.systemMessage ?? null,
+  }
+}
+
+/** Ask for a command as an agent would: the hook decides, and the command runs unless it was refused. */
+function attempt(box, cwd, command, extra = {}) {
+  const decision = decide(box, cwd, command, extra)
+  const ran = decision.refused ? null : spawnSync('/bin/sh', ['-c', command], { cwd, env: { ...box.env, ...AUTHOR }, encoding: 'utf8' })
+  return { ...decision, ran }
+}
+
+const write = (path, text = 'content\n') => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+const staged = (box, repo) => box.git(repo, 'diff', '--cached', '--name-only').split('\n').filter(Boolean).sort()
+
+test('an agent that asks for `git add .`, `git add -A` or `git add --all` is refused with the rule named and quoted, and nothing is staged', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'src', 'b.txt'))
+
+  for (const command of ['git add .', 'git add -A', 'git add --all']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`git-add-all`/, 'the reason names the rule')
+    assert.ok(asked.reason.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), `the reason quotes the rule: ${asked.reason}`)
+    assert.ok(asked.reason.includes(command), 'the reason shows the command that was refused')
+    assert.match(asked.reason, /git add path\/to\/file/, 'the reason says what to do instead')
+    assert.equal(asked.ran, null, 'a refused command is never run')
+    assert.deepEqual(staged(box, repo), [], `${command}: git shows nothing staged`)
+  }
+  assert.equal(box.git(repo, 'status', '--porcelain'), '?? a.txt\n?? src/', 'the files are as the agent left them')
+})
+
+test('an agent that names the file it is adding is let through without a word, and the file is staged', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'path', 'to', 'file'))
+  write(join(repo, 'other.txt'))
+
+  const asked = attempt(box, repo, 'git add path/to/file')
+  assert.equal(asked.refused, false)
+  assert.equal(asked.silent, true, 'a command no rule is about gets no answer at all from the hook')
+  assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['path/to/file'], 'the named file is staged and the other is not')
+})
+
+test('a path that only starts with a dot is not the bare dot: `git add .gitignore` and `git add ./src/a.py` run', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, '.gitignore'), 'node_modules\n')
+  write(join(repo, 'src', 'a.py'))
+  write(join(repo, '.github', 'workflows', 'ci.yml'))
+  write(join(repo, 'left-alone.txt'))
+
+  for (const command of ['git add .gitignore', 'git add ./src/a.py', 'git add .github/workflows/ci.yml']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  }
+  assert.deepEqual(staged(box, repo), ['.github/workflows/ci.yml', '.gitignore', 'src/a.py'])
+})
+
+test('staging everything is refused wherever it sits in the line and however it is spelled, and nothing else about `git add` is', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  mkdirSync(join(repo, 'src'))
+  write(join(repo, 'a.txt'))
+
+  const refused = [
+    'cd src && git add .',
+    'rtk git add .',
+    'rtk proxy git add -A',
+    'env A=b git add .',
+    'A=b git add --all',
+    'git status && git add . && git commit -m "everything"',
+    'git status; git add -A',
+    'git status\ngit add .',
+    '(cd src && git add .)',
+    'bash -c "git add ."',
+    'git -C src add .',
+    '/usr/bin/git add .',
+    'git add -- .',
+    'git add ./',
+    'git add -Av',
+    'git add -vA',
+    'git add a.txt .',
+    'git add . a.txt',
+    'git add --all -- src',
+    'git stage .',
+    'git add . 2>&1 | tail -3',
+  ]
+  for (const command of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`git-add-all`/, command)
+  }
+
+  const allowed = ['git add a.txt', 'git add src/', 'git add -u', 'git add -p a.txt', 'git add -N a.txt', 'git add "$FILE"', 'git add *.txt', 'git add -- a.txt', 'git add ..hidden', 'git add .a', 'git status', 'git diff .', 'git log -A1 .', 'git commit -m "x" .']
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+})
+
+test("`--all` is refused under every name git itself reads as `--all`: cut short, and as `--no-ignore-removal`", (t) => {
+  // A person who banned `git add --all` has banned the option, not one way of typing it.
+  // Git 2.50 takes all of these for `--all` and stages every file (seen with `git add -n`).
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'src', 'b.txt'))
+
+  for (const command of ['git add --al', 'git add --a', 'git add --no-ignore-removal', 'git add --no-ignore-r', 'git add -v --al', 'rtk git add --no-ignore-rem']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`git-add-all`/, command)
+    assert.equal(asked.ran, null, 'a refused command is never run')
+    assert.deepEqual(staged(box, repo), [], `${command}: git shows nothing staged`)
+  }
+
+  // Not `--all`: git reads these as other options, or refuses them as ambiguous.
+  for (const command of ['git add --no-all a.txt', 'git add --ignore-removal a.txt', 'git add --no-ignore-errors a.txt', 'git add --no-ignore- a.txt', 'git add --allow a.txt', 'git add -- --all']) {
+    assert.equal(decide(box, repo, command).refused, false, command)
+  }
+})
+
+test('a banned command inside a shell function is refused whichever way the function is written, with `function` or with `()`', (t) => {
+  // An agent cannot get a banned command past a person's rules by wrapping it in a function.
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+
+  const refused = [
+    [feature, 'f() { git add .; }; f', 'git-add-all'],
+    [feature, 'function f { git add .; }; f', 'git-add-all'],
+    [feature, 'function f() { git add .; }; f', 'git-add-all'],
+    [feature, 'function stage_all {\n  git add -A\n}\nstage_all', 'git-add-all'],
+    [main, 'function save { git commit -m x; }; save', 'commit-on-main'],
+    [feature, 'function land { gh pr merge 12 --squash; }; land', 'pr-squash-or-rebase'],
+  ]
+  for (const [repo, command, rule] of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.ok(decision.reason.includes(`\`${rule}\``), `${command}: ${decision.reason}`)
+  }
+
+  const allowed = ['function f { git add note.txt; }; f', 'function f { echo "git add ."; }; f', 'function git_add_all { echo wrapped; }', 'echo function git add .']
+  for (const command of allowed) assert.equal(decide(box, feature, command).refused, false, command)
+})
+
+test("an option git takes ahead of its command does not hide the command, when the option's value is a word of its own", (t) => {
+  // `git --attr-source HEAD add .` is `git add .`: the word after the option is its value, not the command.
+  // Every option here is one git 2.50 takes with its value as the next word (seen with `git add -n`).
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+
+  for (const option of ['--attr-source HEAD', '--namespace x', '--config-env a.b=HOME', '--git-dir .git', '--work-tree .', '-c user.name=x', '-C .']) {
+    const add = decide(box, feature, `git ${option} add .`)
+    assert.equal(add.refused, true, `git ${option} add .`)
+    assert.match(add.reason, /`git-add-all`/)
+    const commit = decide(box, main, `git ${option} commit -m x`)
+    assert.equal(commit.refused, true, `git ${option} commit -m x`)
+    assert.match(commit.reason, /`commit-on-main`/)
+  }
+  assert.equal(decide(box, feature, 'git --attr-source HEAD add note.txt').refused, false, 'a named file is still let through')
+  assert.equal(decide(box, feature, 'git --attr-source add status').refused, false, 'the word after the option is its value, even when it spells a command')
+})
+
+const personSettings = (box) => join(box.harnessHome, 'config.json')
+const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
+const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
+
+test('a rule a person set to `off` lets the command run; one set to `warn` lets it run and says so', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  assert.equal(attempt(box, repo, 'git add .').refused, true, 'with no settings the rule blocks')
+  assert.deepEqual(staged(box, repo), [])
+
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  const off = attempt(box, repo, 'git add .')
+  assert.equal(off.refused, false)
+  assert.equal(off.silent, true, 'a rule that is off says nothing')
+  assert.equal(off.ran.status, 0, off.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'off: the command ran')
+
+  box.git(repo, 'reset', '-q')
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  const warned = attempt(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /`git-add-all`/, 'the warning names the rule')
+  assert.ok(warned.toldAgent.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), 'and quotes it')
+  assert.ok(warned.toldAgent.includes('git add .'), 'and shows the command')
+  assert.match(warned.toldAgent, /not stopped.*set to warn/s, 'and says the command was let through because the rule is set to warn')
+  assert.equal(warned.toldPerson, warned.toldAgent, 'the person is shown what the agent is told')
+  assert.equal(warned.ran.status, 0, warned.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'warn: the command ran')
+})
+
+test("a repository's own setting wins over the person-wide one, and a mode set for one rule leaves the other rules blocking", (t) => {
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main')
+  const blog = box.repo('blog', 'main')
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-main': 'off' } })
+  set(repoSettings(shop), { rules: { 'git-add-all': 'block' } })
+
+  assert.equal(decide(box, shop, 'git add .').refused, true, 'shop switches the rule back on for itself')
+  assert.equal(decide(box, blog, 'git add .').refused, false, 'blog has no file of its own, so the person-wide off holds')
+  assert.equal(decide(box, shop, 'git commit -m x').refused, false, "shop's file says nothing about commits, so the person-wide off holds there too")
+  for (const repo of [shop, blog]) assert.equal(decide(box, repo, 'gh pr merge 12 --squash').refused, true, 'a rule nobody set stays at block')
+})
+
+test('one line that breaks a blocking rule and a warning rule is refused, and the reason carries both', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+
+  const decision = decide(box, repo, 'git add . && git commit -m "everything"')
+  assert.equal(decision.refused, true)
+  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /`git-add-all`/)
+  assert.ok(decision.reason.indexOf('`commit-on-main`') < decision.reason.indexOf('`git-add-all`'), 'what stopped the command comes first')
+  assert.match(decision.reason, /set to warn/)
+})
+
+test('a settings file that is wrong does not switch a rule off: the command is still refused, and the refusal says what is wrong', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  const wrong = [
+    ['{ "rules": { "git-add-all": "off" }', /is not valid JSON/], // a brace short
+    [{ rules: { 'git-add-all': 'of' } }, /"git-add-all".*"of".*"block", "warn" or "off"/s],
+    [{ rules: { 'git-add-all': 'OFF' } }, /"git-add-all".*"OFF"/s],
+    [{ rules: { 'git-add-all': false } }, /"git-add-all".*false/s],
+    [{ rules: { 'git-add-al': 'off' } }, /"git-add-al".*does not exist/s],
+    [{ rules: 'off' }, /"rules".*must be an object/s],
+    [{ rules: ['git-add-all'] }, /"rules".*must be an object/s],
+  ]
+  for (const [content, said] of wrong) {
+    set(personSettings(box), content)
+    const decision = decide(box, repo, 'git add .')
+    assert.equal(decision.refused, true, JSON.stringify(content))
+    assert.match(decision.reason, /`git-add-all`/)
+    assert.match(decision.reason, said, `the refusal says what is wrong: ${decision.reason}`)
+    assert.match(decision.reason, /tell the person/i)
+  }
+  assert.ok(decide(box, repo, 'git add .').reason.includes(personSettings(box)), 'the refusal names the files the settings were read from')
+
+  set(personSettings(box), { rules: { 'git-add-all': 'warn', 'commit-on-mian': 'off' } })
+  const warned = decide(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /"commit-on-mian".*does not exist/s, 'a warning carries what is wrong with the settings too')
+
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'config' && /is not valid JSON/.test(entry.error)), 'a file that cannot be read is in the error log')
+  assert.ok(log.some((entry) => entry.hook === 'rules' && /"git-add-al"/.test(entry.error)), 'so is a setting that names no rule')
+
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-mian': 'off' } })
+  assert.equal(decide(box, repo, 'git add .').silent, true, 'a rule that is off stays silent, whatever else is wrong with the file')
+})
+
+test('when git does not answer, nothing is refused and the reason is written down', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  box.slowGit(400)
+  const impatient = { HARNESS_GIT_TIMEOUT_MS: '50' }
+
+  const commit = decide(box, repo, 'git commit -m x', {}, impatient)
+  assert.equal(commit.refused, false, 'the branch could not be read, so the commit is not refused')
+  assert.equal(commit.silent, true)
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'rules-tool' && /did not answer/.test(entry.error)), 'the log says git did not answer')
+
+  const add = decide(box, repo, 'git add .', {}, impatient)
+  assert.equal(add.refused, false, "the repository's settings could not be found, so the hook fails open rather than guess")
+  assert.equal(add.silent, true)
+})
+
+test('a line that only mentions a banned command runs: an echo, a commit message, a here-document, a comment', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  const mentions = [
+    'echo "git add ."',
+    'echo git add -A',
+    'git add a.txt && git commit -m "git add . was the mistake, see #12"',
+    ["cat <<'EOF' > notes.md", 'Never run git add . or git add -A.', 'gh pr merge --squash is refused too.', 'EOF'].join('\n'),
+    ['git add notes.md && git commit -m "$(cat <<\'EOF\'', 'docs: why git add . is refused', '', 'git add --all stages what nobody looked at.', 'EOF', ')"'].join('\n'),
+    'git status # then git add .',
+    'grep -rn "git add \\." . || true',
+  ]
+  for (const command of mentions) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.equal(box.git(repo, 'log', '--format=%s', '-2'), 'docs: why git add . is refused\ngit add . was the mistake, see #12', 'both commits were made, with the messages as written')
+})
+
+test('a banned command named in a comment beside a real command is not refused, and a command on the line after the comment still is', (t) => {
+  // An agent can leave a note beside its command, even a note that names a banned command.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'left-alone.txt'))
+
+  const notes = [
+    'git add a.txt # not git add .',
+    'git status # done; git add .',
+    'git status # so far && git add -A',
+    '# git add .\ngit add a.txt',
+    'git add a.txt # then gh pr merge 12 --squash',
+  ]
+  for (const command of notes) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'only the named file was staged')
+
+  // A comment ends with its line, and a `#` inside a word starts none.
+  for (const command of ['git status # a note\ngit add .', 'echo a#b; git add .', 'echo "# not a comment"; git add .', 'git add . # stage it all']) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`git-add-all`/, command)
+  }
+})
+
+test('the same command is refused the same way when a subagent asks for it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  const fromSession = attempt(box, repo, 'git add .')
+  const fromSubagent = attempt(box, repo, 'git add .', { agent_id: 'a1b2c3d4e5f60718', agent_type: 'general-purpose' })
+  assert.equal(fromSubagent.refused, true)
+  assert.equal(fromSubagent.reason, fromSession.reason)
+  assert.deepEqual(staged(box, repo), [])
+})
+
+test('only a Bash command is read: the same words in a file an agent writes are not a command', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+
+  const written = decide(box, repo, null, { tool_name: 'Write', tool_input: { file_path: join(repo, 'notes.md'), content: 'git add .' } })
+  assert.equal(written.silent, true)
+  const empty = decide(box, repo, null, { tool_name: 'Bash', tool_input: {} })
+  assert.equal(empty.silent, true, 'a Bash call with no command is left to Claude Code')
+})
+
+test('an agent on `main` that asks for a commit is refused and nothing is committed; on a feature branch the same commit runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
+  box.git(repo, 'add', 'a.txt')
+  const before = box.git(repo, 'rev-parse', 'HEAD')
+  const command = 'git commit -m "feat: add a"'
+
+  const onMain = attempt(box, repo, command)
+  assert.equal(onMain.refused, true)
+  assert.match(onMain.reason, /`commit-on-main`/, 'the reason names the rule')
+  assert.ok(onMain.reason.includes('"No commit is made on `main`. Work is committed on a branch of its own."'), `the reason quotes the rule: ${onMain.reason}`)
+  assert.ok(onMain.reason.includes(command), 'the reason shows the command that was refused')
+  assert.ok(onMain.reason.includes(repo), 'the reason says which repository is on main')
+  assert.match(onMain.reason, /git switch -c/, 'the reason says what to do instead')
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), before, 'main has not moved')
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'the file is still staged, ready for a branch')
+
+  box.git(repo, 'checkout', '-q', '-b', 'feat/8-rules')
+  const onBranch = attempt(box, repo, command)
+  assert.equal(onBranch.refused, false)
+  assert.equal(onBranch.silent, true)
+  assert.equal(onBranch.ran.status, 0, onBranch.ran.stderr)
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a', 'the commit was made on the branch')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), before, 'and main still has not moved')
+})
+
+test('a commit is judged by the branch it would land on: after cd, with git -C, in a worktree, and after a branch made or switched to earlier in the line', (t) => {
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main') // on main, with a branch `feat/exists` and a worktree on `feat/5-worktree`
+  const blog = box.repo('blog', 'feat/3-posts') // on a feature branch
+  const notes = box.folder('notes') // not a repository
+  const worktree = join(box.root, 'shop-worktree')
+  mkdirSync(join(shop, 'src'))
+  box.git(shop, 'branch', 'feat/exists')
+  box.git(shop, 'worktree', 'add', '-q', '-b', 'feat/5-worktree', worktree)
+  const refusedFor = (cwd, command) => {
+    const decision = decide(box, cwd, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    return decision.refused
+  }
+
+  const refusedOnMain = [
+    'git commit -m x',
+    'git commit --amend --no-edit',
+    'git commit -am "x"',
+    'rtk git commit -m x',
+    'cd src && git commit -m x',
+    'git add note.txt && git commit -m x',
+    `git -C ${shop} commit -m x`,
+    'git checkout -b feat/exists; git commit -m x', // the branch exists, so the checkout fails and the commit would land on main
+    'git checkout note.txt && git commit -m x', // a file is restored: still on main
+    'git checkout -B main && git commit -m x',
+    'git switch feat/exists && git switch main && git commit -m x',
+  ]
+  for (const command of refusedOnMain) assert.equal(refusedFor(shop, command), true, command)
+
+  const allowedOnMain = [
+    'git checkout -b feat/9-new && git add note.txt && git commit -m x',
+    'git switch -c feat/9-other && git commit -m x',
+    'git checkout feat/exists && git commit -m x',
+    'git switch feat/exists && git commit -m x',
+    'git switch --detach && git commit -m x',
+    `git -C ${blog} commit -m x`,
+    `cd ${blog} && git commit -m x`,
+    `cd ${worktree} && git commit -m x`,
+    `cd ${notes} && git commit -m x`, // not a repository: there is no branch to be on
+    'mkdir -p fresh && cd fresh && git init -q && git commit -m x', // does not exist yet: nothing can be known about it
+    'git log main',
+    'git show main:note.txt',
+    'git commit-graph write',
+    'echo "git commit -m x"',
+  ]
+  for (const command of allowedOnMain) assert.equal(refusedFor(shop, command), false, command)
+
+  for (const command of ['git checkout main && git commit -m x', 'git switch main && git commit -m x', `cd ${shop} && git commit -m x`, `git -C ${shop} commit -m x`]) {
+    assert.equal(refusedFor(blog, command), true, `from a feature branch: ${command}`)
+  }
+  for (const command of [`cd ${shop} && git commit -m x`, `git -C ${shop} commit -m x`]) {
+    assert.equal(refusedFor(worktree, command), true, `from a worktree on a feature branch: ${command}`)
+  }
+  assert.equal(refusedFor(blog, 'git commit -m "merge main into the branch"'), false, 'a message that says main is not a commit on main')
+  assert.equal(refusedFor(worktree, 'git commit -m x'), false, 'a worktree on a feature branch is not on main, though its repository has a main checkout')
+
+  box.git(blog, 'checkout', '-q', '--detach')
+  assert.equal(refusedFor(blog, 'git commit -m x'), false, 'a detached HEAD is on no branch')
+})
+
+test('a commit after `git checkout -` or `git switch -` is judged by the branch that takes the repository back to', (t) => {
+  // `-` is the branch the repository was on before. Going back to `main` and committing is a commit on `main`.
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main') // on main, and never anywhere else
+  const blog = box.repo('blog', 'feat/3-posts') // on a feature branch, and on main before that
+  const docs = box.repo('docs', 'feat/4-guide') // on main again, and on a feature branch before that
+  box.git(shop, 'branch', 'feat/exists')
+  box.git(docs, 'checkout', '-q', 'main')
+  const refusedFor = (cwd, command) => {
+    const decision = decide(box, cwd, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    return decision.refused
+  }
+
+  const backToMain = [
+    [shop, 'git switch -c feat/9-new && git switch - && git commit -m x'],
+    [shop, 'git checkout -b feat/9-other && git checkout - && git commit -m x'],
+    [shop, 'git checkout feat/exists && git checkout - && git commit -m x'],
+    [shop, 'git switch feat/exists; git switch -; git switch -; git switch -; git commit -m x'],
+    [blog, 'git checkout - && git commit -m x'],
+    [blog, 'git switch - && git commit -m x'],
+    [blog, 'git checkout @{-1} && git commit -m x'],
+    [blog, 'git checkout -q - && git add note.txt && git commit -m x'],
+  ]
+  for (const [cwd, command] of backToMain) assert.equal(refusedFor(cwd, command), true, command)
+
+  const backToABranch = [
+    [docs, 'git checkout - && git commit -m x'], // main now, the feature branch before
+    [docs, 'git switch - && git commit -m x'],
+    [shop, 'git switch -c feat/9-b && git switch - && git switch - && git commit -m x'], // there, back, and there again
+    [blog, 'git checkout - -- note.txt && git commit -m x'], // a file restored from the branch before: still on the feature branch
+  ]
+  for (const [cwd, command] of backToABranch) assert.equal(refusedFor(cwd, command), false, command)
+
+  // And git agrees about where each of them lands.
+  const main = box.git(docs, 'rev-parse', 'main')
+  const landed = attempt(box, docs, 'git checkout -q - && git commit -q --allow-empty -m "feat: on the branch"')
+  assert.equal(landed.refused, false)
+  assert.equal(landed.ran.status, 0, landed.ran.stderr)
+  assert.equal(box.git(docs, 'log', '--format=%s', '-1', 'feat/4-guide'), 'feat: on the branch', 'the commit landed on the feature branch')
+  assert.equal(box.git(docs, 'rev-parse', 'main'), main, 'and main has not moved')
+
+  const before = box.git(blog, 'rev-parse', 'main')
+  const held = attempt(box, blog, 'git checkout -q - && git commit -q --allow-empty -m "feat: would land on main"')
+  assert.equal(held.refused, true)
+  assert.equal(box.git(blog, 'rev-parse', 'main'), before, 'main has not moved')
+  assert.equal(box.git(blog, 'symbolic-ref', '--short', 'HEAD'), 'feat/3-posts', 'nothing of the refused line ran')
+})
+
+test('a commit after a move git will refuse, because another work tree holds that branch, is judged by the branch the repository stays on', (t) => {
+  // A person who keeps a work tree per task: an agent on `main` that asks to move onto a branch another work tree
+  // holds is not moved by git, so the commit on its next line would land on `main`, and is refused.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  const task = join(box.root, 'shop-task')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'feat/8-task', task)
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  // Git does refuse the move, and the repository stays on `main`.
+  const move = spawnSync('git', ['checkout', 'feat/8-task'], { cwd: repo, env: box.env, encoding: 'utf8' })
+  assert.notEqual(move.status, 0, 'git refuses to check out a branch another work tree holds')
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'main')
+
+  const landsOnMain = [
+    'git checkout feat/8-task; git commit -m x',
+    'git switch feat/8-task\ngit add note.txt\ngit commit -m x',
+    'git checkout -B feat/8-task; git commit -m x',
+    'git checkout feat/8-task && git commit -m x', // the commit would not run, and the refusal is still true: the repository is on main
+  ]
+  for (const command of landsOnMain) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`commit-on-main`/, command)
+    assert.ok(decision.reason.includes(`(in ${repo}, which is on \`main\`)`), `${command}: ${decision.reason}`)
+  }
+  const held = attempt(box, repo, 'git checkout -q feat/8-task; git commit -q --allow-empty -m "feat: would land on main"')
+  assert.equal(held.refused, true)
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+
+  // The other way round: in the task's work tree, `main` is the branch held elsewhere. The move is refused by git,
+  // the work tree stays on its own branch, and the commit belongs there.
+  const stays = attempt(box, task, 'git checkout -q main; git commit -q --allow-empty -m "feat: on the task branch"')
+  assert.equal(stays.refused, false, 'the work tree stays on feat/8-task, so the commit is not one on main')
+  assert.equal(box.git(task, 'log', '--format=%s', '-1', 'feat/8-task'), 'feat: on the task branch')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'and main has not moved')
+
+  // A branch no work tree holds is moved to as before, and so is one a person tells git to share.
+  box.git(repo, 'branch', 'feat/9-free')
+  assert.equal(decide(box, repo, 'git checkout feat/9-free; git commit -m x').refused, false)
+  assert.equal(decide(box, repo, 'git checkout --ignore-other-worktrees feat/8-task; git commit -m x').refused, false)
+  assert.equal(decide(box, task, 'git commit -m x').refused, false, 'a commit in the work tree that holds the branch runs')
+})
+
+test('a refused commit says whether the repository is on `main` already or the line itself moves it there', (t) => {
+  // An agent on a feature branch that reads "which is on `main`" has been told something that is not so,
+  // and is not told that the word to change is the move earlier on its own line.
+  const box = sandbox(t)
+  const onMain = box.repo('shop', 'main')
+  const onBranch = box.repo('blog', 'feat/3-posts') // main is the branch it was on before
+
+  const already = decide(box, onMain, 'git commit -m x')
+  assert.equal(already.refused, true)
+  assert.ok(already.reason.includes(`(in ${onMain}, which is on \`main\`)`), already.reason)
+
+  for (const command of ['git checkout main && git commit -m x', 'git switch main; git commit -m x', 'git checkout - && git commit -m x']) {
+    const moved = decide(box, onBranch, command)
+    assert.equal(moved.refused, true, command)
+    assert.ok(moved.reason.includes(`(in ${onBranch}, which an earlier command on this line moves to \`main\`)`), `${command}: ${moved.reason}`)
+    assert.ok(!moved.reason.includes('which is on `main`'), `${command}: the repository is on feat/3-posts, and the refusal must not say it is on main`)
+  }
+})
+
+test('a commit in a directory the line does not spell out is judged where the line could last be followed, and the refusal says so', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+
+  const decision = decide(box, repo, 'cd "$WORKTREE" && git commit -m x')
+  assert.equal(decision.refused, true)
+  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /does not spell out/, 'the agent is told the directory was not read, so it can name it and ask again')
+  assert.ok(decision.reason.includes(repo))
+
+  box.git(repo, 'checkout', '-q', '-b', 'feat/8-rules')
+  assert.equal(decide(box, repo, 'cd "$WORKTREE" && git commit -m x').refused, false, 'on a feature branch there is nothing to refuse')
+})
+
+test('the way out of the refusal works in one line: make the branch, add by path, commit', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const asked = attempt(box, repo, 'git switch -c feat/9-add-a && git add a.txt && git commit -m "feat: add a"')
+  assert.equal(asked.refused, false)
+  assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'feat/9-add-a')
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+})
+
+test('a pull request merge that squashes or rebases is refused with the rule quoted; a merge commit is not this rule', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  // Only the hook is asked. No command here is ever run, so nothing reaches GitHub.
+
+  const squash = decide(box, repo, 'gh pr merge 12 --squash --delete-branch')
+  assert.equal(squash.refused, true)
+  assert.match(squash.reason, /`pr-squash-or-rebase`/, 'the reason names the rule')
+  assert.ok(squash.reason.includes('"A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused."'), `the reason quotes the rule: ${squash.reason}`)
+  assert.ok(squash.reason.includes('gh pr merge 12 --squash --delete-branch'), 'the reason shows the command that was refused')
+
+  const refused = [
+    'gh pr merge --squash',
+    'gh pr merge 12 --rebase',
+    'gh pr merge 12 -s',
+    'gh pr merge 12 -r',
+    'gh pr merge 12 -sd',
+    'gh pr merge 12 -ds',
+    'gh pr merge 12 --squash=true',
+    'gh pr merge https://github.com/example/shop/pull/12 --squash --admin',
+    'gh pr merge 12 --repo example/shop --rebase',
+    'gh pr merge 12 -R example/shop -s',
+    'gh pr -R example/shop merge 12 --squash',
+    'gh pr merge 12 --squash --subject "feat: all of it"',
+    'gh pr merge 12 -t "feat: all of it" -s',
+    'GH_HOST=github.example.com gh pr merge 12 --squash',
+    'cd src && rtk gh pr merge 12 -s',
+    'gh pr checks 12 && gh pr merge 12 --squash',
+    'gh pr merge "$PR" --squash',
+  ]
+  for (const command of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`pr-squash-or-rebase`/, command)
+  }
+
+  const allowed = [
+    'gh pr merge 12 --merge',
+    'gh pr merge 12 -m',
+    'gh pr merge 12 -md',
+    'gh pr merge 12 --merge --delete-branch',
+    'gh pr merge 12', // no method named: gh asks, or uses what the repository allows
+    'gh pr merge 12 --merge --subject "squash and rebase were refused"',
+    'gh pr merge 12 --merge -t "-s"',
+    'gh pr merge 12 --merge --body "--squash"',
+    'gh pr merge 12 --merge --body=--squash',
+    'gh pr merge 12 --merge -b --rebase',
+    'gh pr merge 12 --squash=false --merge',
+    'gh pr view 12 --json title',
+    'gh pr list --search "squash"',
+    'gh pr create --title "rebase the series" --body "no --squash"',
+    'gh issue view 8',
+    'gh repo edit --enable-squash-merge',
+    'git merge --squash feat/8-rules', // git, not a pull request merge
+    'git rebase main',
+    'echo "gh pr merge 12 --squash"',
+  ]
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+})

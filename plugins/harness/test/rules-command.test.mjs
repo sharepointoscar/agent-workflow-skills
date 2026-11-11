@@ -1,0 +1,203 @@
+/**
+ * #8 · [Task] Mechanical rules are refused at the tool call and at the end of a turn.
+ *
+ * Which `git` and `gh` commands a Bash command line would really run. A rule
+ * can only refuse what it can find, and must not refuse what is only written
+ * down: a banned command is found wherever it sits in the line, and the same
+ * words inside a quoted string, a commit message, a comment or a here-document
+ * are left alone.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { invocations } from '../lib/rules/command.mjs'
+
+/** Every git and gh command the line runs, each as `program argument argument…`. */
+const runs = (line, cwd = '/work') => invocations(line, cwd).map((call) => [call.program, ...call.args.map((arg) => arg.text)].join(' '))
+
+/** Where each of them runs: the directory, and whether it could be read off the line. */
+const places = (line, cwd = '/work') => invocations(line, cwd).map((call) => [call.dir, call.dirRead])
+
+test('a git command is found on its own, in a chain, on a later line and behind the words that wrap a command', () => {
+  const lines = [
+    'git add .',
+    '  git   add   .  ',
+    'git status && git add .',
+    'git status; git add .',
+    'git status\ngit add .',
+    'git status || git add .',
+    'git status | tail -1; git add .',
+    'sleep 1 & git add .',
+    'cd src && git add .',
+    'rtk git add .',
+    'rtk proxy git add .',
+    'env A=b git add .',
+    'env -i A=b C=d git add .',
+    'env -u HOME git add .',
+    'A=b git add .',
+    'A=b C="d e" git add .',
+    'command git add .',
+    'exec git add .',
+    'builtin command git add .',
+    'time git add .',
+    'time -p git add .',
+    'nohup git add .',
+    'noglob git add .',
+    '/usr/bin/git add .',
+    '"git" add .',
+    "'git' 'add' '.'",
+    'g\\it add .',
+    'git add \\\n  .',
+    'cd src && rtk env A=b git add .',
+  ]
+  for (const line of lines) assert.ok(runs(line).includes('git add .'), JSON.stringify(line))
+})
+
+test('a git command is found inside the shell constructs that run it', () => {
+  const lines = [
+    '(git add .)',
+    '(cd src && git add .)',
+    '{ git add .; }',
+    'if git add .; then echo staged; fi',
+    'if true; then git add .; fi',
+    'for f in a b; do git add .; done',
+    'while true; do git add .; break; done',
+    '! git add .',
+    'echo $(git add .)',
+    'echo "$(git add .)"',
+    'echo `git add .`',
+    'echo "`git add .`"',
+    'cat <(git add .)',
+    'x=$(git add .) && echo "$x"',
+    'bash -c "git add ."',
+    "sh -c 'cd src && git add .'",
+    'bash -lc "git add ."',
+    'zsh -c "git add ."',
+    'eval "git add ."',
+    'eval git add .',
+  ]
+  for (const line of lines) assert.ok(runs(line).includes('git add .'), JSON.stringify(line))
+})
+
+test('what the shell redirects is not an argument, and what follows a redirection still is', () => {
+  assert.deepEqual(runs('git add . 2>&1 | tail -5'), ['git add .'])
+  assert.deepEqual(runs('git add . > /dev/null'), ['git add .'])
+  assert.deepEqual(runs('git add . >out.txt 2>err.txt'), ['git add .'])
+  assert.deepEqual(runs('git add . &> all.txt'), ['git add .'])
+  assert.deepEqual(runs('git add > log.txt .'), ['git add .'])
+  assert.deepEqual(runs('git commit -F - <<< "the message"'), ['git commit -F -'])
+  assert.deepEqual(runs('git status 2>/dev/null; git add -A'), ['git status', 'git add -A'])
+})
+
+test('every command in a line is reported, in the order it would run, with the options git takes before its command set aside', () => {
+  assert.deepEqual(runs('git add a.txt && git commit -m "add a" && gh pr merge 12 --squash'), ['git add a.txt', 'git commit -m add a', 'gh pr merge 12 --squash'])
+  assert.deepEqual(runs('git -C sub -c user.name=x --no-pager add .'), ['git add .'])
+  assert.deepEqual(runs('git --git-dir=/r/.git --work-tree /r commit -m x'), ['git commit -m x'])
+  assert.deepEqual(runs('git'), ['git'])
+  assert.deepEqual(runs('git --version'), ['git'])
+  assert.equal(invocations('git -C sub add .', '/work')[0].subcommand, 'add')
+  assert.equal(invocations('git --version', '/work')[0].subcommand, null)
+  assert.equal(invocations('gh pr merge 12', '/work')[0].subcommand, null, 'only git has one command word; gh is read by the rule that cares')
+})
+
+test('a command that is only written down is not a command that runs', () => {
+  const lines = [
+    'echo "git add ."',
+    'echo git add .',
+    "echo 'run git add . to stage everything'",
+    'printf "%s\\n" "git add -A"',
+    'grep -rn "git add \\." docs/',
+    'ls git add .',
+    'man git add',
+    'which git',
+    'command -v git',
+    'type git',
+    '# git add .',
+    'ls # git add .',
+    "x='git add .'; echo \"$x\"",
+    'echo "$(echo \'git add .\')"',
+    "bash -c 'echo \"git add .\"'",
+    'arr=(git add .)',
+    'echo git; add .',
+    'echo "unterminated git add .',
+    "echo 'unterminated git add .",
+    '',
+    '   ',
+  ]
+  for (const line of lines) assert.deepEqual(runs(line), [], JSON.stringify(line))
+})
+
+test('a commit message that mentions a command or an issue number is one argument of the commit, nothing more', () => {
+  assert.deepEqual(runs('git commit -m "git add . was the mistake, see #12"'), ['git commit -m git add . was the mistake, see #12'])
+  assert.deepEqual(runs("git commit -m 'gh pr merge --squash is refused'"), ['git commit -m gh pr merge --squash is refused'])
+  assert.deepEqual(runs("git commit -m $'it\\'s git add . again'"), ["git commit -m it's git add . again"])
+  assert.deepEqual(runs('git log --grep="git add ."'), ['git log --grep=git add .'])
+
+  // The way Claude Code writes a commit message: a here-document inside a command substitution inside double quotes.
+  const heredocMessage = ['git commit -m "$(cat <<\'EOF\'', 'fix: stage by path', '', "git add . is refused (don't use it); closes #12", ')" unbalanced on purpose', 'EOF', ')" && git status'].join('\n')
+  const calls = invocations(heredocMessage, '/work')
+  assert.deepEqual(calls.map((call) => `${call.program} ${call.subcommand}`), ['git commit', 'git status'])
+  assert.equal(calls[0].args.at(-1).exact, false, 'the message is built when the command runs, so its text is not known')
+})
+
+test('the body of a here-document is text, whatever it says and whatever it is fed to', () => {
+  assert.deepEqual(runs('cat <<EOF > notes.md\ngit add .\nEOF'), [])
+  assert.deepEqual(runs("cat <<'EOF'\ngit add .\nEOF\ngit status"), ['git status'])
+  assert.deepEqual(runs('cat <<-EOF\n\tgit add .\n\tEOF\ngit log'), ['git log'])
+  assert.deepEqual(runs('cat <<"END OF IT"\ngit add -A\nEND OF IT\ngit status'), ['git status'])
+  assert.deepEqual(runs('cat <<A <<B\ngit add .\nA\ngit add -A\nB\ngit status'), ['git status'], 'two here-documents on one line are both skipped')
+  assert.deepEqual(runs('git status <<EOF && git add a.txt\ngit add .\nEOF'), ['git status', 'git add a.txt'], 'the rest of the line the here-document starts on still runs')
+  assert.deepEqual(runs('bash <<EOF\ngit add .\nEOF'), [], 'a script handed to a shell on its input is not read: only the command line is')
+  assert.deepEqual(runs('cat <<EOF\ngit add .'), [], 'a here-document that never ends takes the rest of the text')
+})
+
+test('the directory a command runs in follows cd, pushd and git -C through the line', () => {
+  assert.deepEqual(places('git commit -m x'), [['/work', true]])
+  assert.deepEqual(places('cd src && git commit -m x'), [['/work/src', true]])
+  assert.deepEqual(places('cd /elsewhere; git commit -m x'), [['/elsewhere', true]])
+  assert.deepEqual(places('cd src; cd ..; git commit -m x'), [['/work', true]])
+  assert.deepEqual(places('cd src && cd lib && git commit -m x'), [['/work/src/lib', true]])
+  assert.deepEqual(places('pushd src && git commit -m x'), [['/work/src', true]])
+  assert.deepEqual(places('cd -P -- src && git commit -m x'), [['/work/src', true]])
+  assert.deepEqual(places('git -C sub commit -m x'), [['/work/sub', true]])
+  assert.deepEqual(places('cd src && git -C ../other commit -m x'), [['/work/other', true]])
+  assert.deepEqual(places('git -C a -C b commit'), [['/work/a/b', true]])
+  assert.deepEqual(places('cd && git commit -m x'), [[homedir(), true]])
+  assert.deepEqual(places('cd ~/code && git commit -m x'), [[join(homedir(), 'code'), true]])
+  assert.deepEqual(places('builtin cd src && git commit -m x'), [['/work/src', true]])
+})
+
+test('a cd inside a subshell or a substitution does not move the commands after it', () => {
+  assert.deepEqual(places('(cd src && git status); git commit -m x'), [['/work/src', true], ['/work', true]])
+  assert.deepEqual(places('echo $(cd src && git status); git commit -m x'), [['/work/src', true], ['/work', true]])
+  assert.deepEqual(places('bash -c "cd src && git status"; git commit -m x'), [['/work/src', true], ['/work', true]])
+  assert.deepEqual(places('eval "cd src"; git commit -m x'), [['/work/src', true]], 'eval runs in the shell itself, so its cd stays')
+})
+
+test('a directory that cannot be read off the line is reported as not read, with the last directory that could be', () => {
+  assert.deepEqual(places('cd "$DIR" && git commit -m x'), [['/work', false]])
+  assert.deepEqual(places('cd $(git rev-parse --show-toplevel) && git commit -m x').at(-1), ['/work', false])
+  assert.deepEqual(places('cd - && git commit -m x'), [['/work', false]])
+  assert.deepEqual(places('cd src && cd "$DIR" && git commit -m x'), [['/work/src', false]])
+  assert.deepEqual(places('cd "$DIR" && cd sub && git commit -m x'), [['/work/sub', false]], 'a relative step from an unknown place is still unknown')
+  assert.deepEqual(places('cd "$DIR" && cd /known && git commit -m x'), [['/known', true]], 'an absolute path is known again')
+  assert.deepEqual(places('git -C "$DIR" commit -m x'), [['/work', false]])
+  assert.deepEqual(places('popd && git commit -m x'), [['/work', false]])
+})
+
+test('an argument made when the command runs is marked as not known, so no rule mistakes it for a literal', () => {
+  const [call] = invocations('git add "$FILES" . $(ls) plain', '/work')
+  assert.deepEqual(call.args.map((arg) => arg.exact), [true, false, true, false, true])
+  assert.equal(call.args[2].text, '.')
+  assert.deepEqual(runs('$GIT add .'), [], 'a program named by a variable cannot be known')
+})
+
+test('the words shown for a refused command are the ones that were typed, shortened when long', () => {
+  assert.equal(invocations('cd src && rtk git   add  . 2>&1', '/work')[0].shown, 'git add .')
+  assert.equal(invocations('git commit -m "one two"', '/work')[0].shown, 'git commit -m "one two"')
+  const long = invocations(`git commit -m "${'word '.repeat(200)}"`, '/work')[0].shown
+  assert.ok(long.length <= 240, `shortened to something a person can read: ${long.length}`)
+  assert.ok(long.startsWith('git commit -m "word word'))
+})
