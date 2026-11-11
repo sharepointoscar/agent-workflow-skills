@@ -613,3 +613,123 @@ test('a branch counts as level only with what the remote holds of the default br
   // Pointing a branch at an upstream is everyday work and changes nothing the gate goes by, so it is not held.
   await answers(box, free(side, ['git branch -u origin/side', 'git branch --set-upstream-to=origin/side main', 'git push -u origin main:side', 'git config branch.main.merge refs/heads/side', 'git config branch.main.remote origin', 'git branch --unset-upstream']))
 })
+
+test('in a repository that lists production commands, a person is asked before a remote is pointed somewhere else, and a production command after one on the same line is refused', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const { repo, origin } = deployable(box, 'shop', { level: true })
+  const elsewhere = box.folder('elsewhere')
+  const settingsFile = join(box.root, 'more.gitconfig')
+
+  // What a person can count on: what the clone fetches, and from where, is what says `main` is level, and it is not changed without them.
+  await answers(
+    box,
+    held(repo, [
+      [`git remote set-url origin ${repo}`, 'remote-repoint'],
+      ['git remote set-url origin git@example.invalid:o/fork.git', 'remote-repoint'],
+      ['git remote set-url --push origin git@example.invalid:o/fork.git', 'remote-repoint'],
+      ['git remote set-url --add origin git@example.invalid:o/fork.git', 'remote-repoint'],
+      [`git remote add fake ${repo}`, 'remote-repoint'],
+      [`git remote add -f fake ${repo}`, 'remote-repoint'],
+      ['git remote rename origin old', 'remote-repoint'],
+      ['git remote remove origin', 'remote-repoint'],
+      ['git remote rm origin', 'remote-repoint'],
+      ['git remote set-branches origin side', 'remote-repoint'],
+      ['git remote -v set-url origin git@example.invalid:o/fork.git', 'remote-repoint'],
+      ['git remote "$VERB" origin git@example.invalid:o/fork.git', 'remote-repoint'],
+      [`git config remote.origin.url ${repo}`, 'remote-repoint'],
+      [`git config --local remote.origin.url ${repo}`, 'remote-repoint'],
+      [`git config --replace-all remote.origin.url ${repo}`, 'remote-repoint'],
+      [`git config --add remote.origin.url ${repo}`, 'remote-repoint'],
+      ['git config --unset remote.origin.url', 'remote-repoint'],
+      [`git config set remote.origin.url ${repo}`, 'remote-repoint'],
+      ['git config unset remote.origin.url', 'remote-repoint'],
+      [`git config REMOTE.origin.URL ${repo}`, 'remote-repoint'],
+      ["git config remote.origin.fetch '+refs/heads/side:refs/remotes/origin/main'", 'remote-repoint'],
+      [`git config remote.origin.pushurl ${repo}`, 'remote-repoint'],
+      [`git config url.${repo}.insteadOf ${origin}`, 'remote-repoint'],
+      [`git config --global url.${repo}.insteadOf ${origin}`, 'remote-repoint'],
+      [`git config --global include.path ${settingsFile}`, 'remote-repoint'],
+      [`git config includeIf.gitdir:${repo}/.path ${settingsFile}`, 'remote-repoint'],
+      ['git config --rename-section remote.origin remote.old', 'remote-repoint'],
+      ['git config --remove-section remote.origin', 'remote-repoint'],
+      ['git config rename-section remote.fake remote.origin', 'remote-repoint'],
+      ['git config remove-section remote.origin', 'remote-repoint'],
+      ['git config -e', 'remote-repoint'],
+      ['git config --edit', 'remote-repoint'],
+      ['git config edit', 'remote-repoint'],
+      [`git config -f .git/config remote.origin.url ${repo}`, 'remote-repoint'],
+      [`git config --file=.git/config remote.origin.url ${repo}`, 'remote-repoint'],
+      ['git config "$NAME" "$VALUE"', 'remote-repoint'],
+      [`git config "remote.$REMOTE.url" ${repo}`, 'remote-repoint'],
+      [`git -c remote.origin.url=${repo} fetch origin`, 'remote-repoint'],
+      [`git -c remote.origin.url=${repo} pull`, 'remote-repoint'],
+      [`git -c remote.origin.url=${repo} remote update`, 'remote-repoint'],
+      [`git -c remote.origin.url=${repo} remote set-head origin --auto`, 'remote-repoint'],
+      [`git -c url.${repo}.insteadOf=${origin} fetch`, 'remote-repoint'],
+      [`git -c include.path=${settingsFile} fetch origin`, 'remote-repoint'],
+      ['git -c "$SETTING" fetch origin', 'remote-repoint'],
+      ['git --config-env=remote.origin.url=FAKE fetch origin', 'remote-repoint'],
+      [`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0=${repo} git fetch origin`, 'remote-repoint'],
+      [`GIT_CONFIG_GLOBAL=${settingsFile} git fetch origin`, 'remote-repoint'],
+      [`export GIT_CONFIG_GLOBAL=${settingsFile}; git pull`, 'remote-repoint'],
+      [`rtk git remote set-url origin ${repo}`, 'remote-repoint'],
+      [`bash -c "git remote set-url origin ${repo}"`, 'remote-repoint'],
+      [`echo 'git config remote.origin.url ${repo}' | sh`, 'remote-repoint'],
+      [`git -C ${repo} remote set-url origin ${repo}`, 'remote-repoint'],
+      [`cd "$SOMEWHERE" && git remote set-url origin ${repo}`, 'remote-repoint'],
+    ]),
+  )
+  // From another folder, aimed at the repository that lists production commands.
+  await answers(box, held(elsewhere, [[`git -C ${repo} remote set-url origin ${repo}`, 'remote-repoint'], [`git -C ${repo} config remote.origin.url ${repo}`, 'remote-repoint'], [`git config --global url.${repo}.insteadOf ${origin}`, 'remote-repoint']]))
+
+  // On one line the hook sees the change itself, so the production command after it is refused outright.
+  await answers(box, [
+    { cwd: repo, command: `git remote set-url origin ${repo} && git fetch origin && ./scripts/deploy.sh prod`, want: 'deny', gate: 'production-deploy', says: /an earlier command on the line changes where a remote/ },
+    { cwd: repo, command: `git remote set-url origin ${repo}; ./scripts/deploy.sh prod`, want: 'deny', gate: 'production-deploy', says: /an earlier command on the line changes where a remote/ },
+    { cwd: repo, command: `git config remote.origin.url ${repo} && make deploy`, want: 'deny', gate: 'production-deploy', says: /an earlier command on the line changes where a remote/ },
+    { cwd: repo, command: `git -c remote.origin.url=${repo} fetch origin && ./scripts/deploy.sh prod`, want: 'deny', gate: 'production-deploy', says: /an earlier command on the line changes where a remote/ },
+    { cwd: repo, command: `git config --global url.${repo}.insteadOf ${origin}; git fetch; ./scripts/deploy.sh prod`, want: 'deny', gate: 'production-deploy' },
+  ])
+
+  // What stays out of the way there: reading the remotes and the settings, fetching and pulling, and settings that point no remote anywhere.
+  await answers(
+    box,
+    free(repo, [
+      'git remote',
+      'git remote -v',
+      'git remote show origin',
+      'git remote get-url origin',
+      'git remote prune origin',
+      'git remote update',
+      'git remote set-head origin --auto',
+      'git config --get remote.origin.url',
+      'git config remote.origin.url',
+      'git config get remote.origin.url',
+      'git config --get-all remote.origin.fetch',
+      "git config --get-regexp '^remote\\.'",
+      'git config --list',
+      'git config -l --show-origin',
+      'git config list',
+      'git config user.name "Test Author"',
+      'git config --global user.email author@example.invalid',
+      'git config core.autocrlf input',
+      'git config pull.rebase true',
+      'git config --unset core.editor',
+      'git fetch',
+      'git fetch origin',
+      'git fetch --all --prune',
+      'git pull',
+      'git pull --rebase origin main',
+      'git -c core.quotepath=off status',
+      'git -c protocol.version=2 fetch origin',
+      'git -c user.name=x -c user.email=x@example.invalid commit --allow-empty -m "chore: note"',
+      'git ls-remote origin',
+      './scripts/deploy.sh prod',
+    ]),
+  )
+
+  // And a repository that lists no production commands has nothing to be level for: its remotes are managed as before.
+  const plain = cloned(box, 'plain').repo
+  await answers(box, free(plain, ['git remote add upstream git@example.invalid:o/r.git', 'git remote set-url origin git@example.invalid:o/r.git', 'git remote rename origin upstream', 'git config remote.origin.url git@example.invalid:o/r.git', `git -c remote.origin.url=${origin} fetch origin`, 'git config "$NAME" "$VALUE"']))
+})
