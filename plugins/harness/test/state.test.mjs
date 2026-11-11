@@ -478,6 +478,28 @@ test('an agent on a detached HEAD is told in one sentence that there is no task 
   assert.deepEqual(box.files(), [], 'and nothing is written')
 })
 
+test('a branch named for a feature number is filed under the feature number, and the record says so, not that it is filed under the branch name', (t) => {
+  // Ruling of 2026-11-11: feat/F013-… is filed as F013.json, and its headline
+  // says it is filed under the feature number.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/F013-openapi-spec')
+
+  assert.equal(record(box, repo, 'step', 'Writing the spec'), 'Step set for feature F013 in shop.')
+  box.git(repo, 'checkout', '-q', '-b', 'fix/F013-typo')
+  assert.equal(record(box, repo, 'decision', 'Keep the spec in one file'), 'Decision recorded for feature F013 in shop.')
+
+  assert.deepEqual(box.files(), ['state/shop/F013.json'], 'every branch of the feature shares one record')
+  assert.deepEqual(box.ghCalls(), [], 'a feature is not an issue: GitHub is not asked')
+  const shown = show(box, repo, 'show').stdout
+  assert.match(shown, /^State of feature F013\nFiled under the feature number F013, last recorded from branch fix\/F013-typo\.\n\n- Repository: shop\n/)
+  assert.doesNotMatch(shown, /branch name/, 'never said to be filed under the branch name')
+
+  const started = runHook(box, { session_id: 'feature-session', transcript_path: join(box.projects, 'none.jsonl'), cwd: repo, hook_event_name: 'SessionStart', source: 'startup' })
+  const context = JSON.parse(started.stdout).hookSpecificOutput.additionalContext
+  assert.match(context, /^Task: feature F013, repository shop, last recorded from branch fix\/F013-typo$/m)
+  assert.match(state(box, repo, 'show', '--json').stdout, /"task": "F013"/)
+})
+
 test('a state record is never said to be filed under a commit, because nothing is filed under one', (t) => {
   // Ruling of 2026-11-11: on a detached HEAD nothing is filed, so the sentence
   // that said a state was "filed under the commit" could never be true. It
