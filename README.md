@@ -236,6 +236,202 @@ directories colliding when lowercased, stops the run.
 Edits you make by hand inside a generated plugin are overwritten by the next run. To keep a change,
 put it in the script — or move the file into `plugins/devopsoscar`, which the script leaves alone.
 
+## The harness plugin
+
+`harness` is neither skills nor agents: it is hooks. A standing rule written in `CLAUDE.md` holds
+for as long as the model remembers it. The harness moves such rules into the system around the
+model, where Claude Code runs them whether or not anyone remembers. It is built one piece at a time,
+and the first piece is the **change receipt**.
+
+```bash
+claude plugin install harness@claude-skills --scope user
+```
+
+To try it from a checkout without installing anything, start Claude Code with
+`claude --plugin-dir plugins/harness`.
+
+It needs `git`, and `node` on `PATH` in the shell Claude Code is started from (developed and tested
+on Node 22). The `gh` CLI is optional: it prints an issue's title beside its number, and posts a
+receipt when you ask for that.
+
+### The change receipt
+
+Every time a session or a subagent stops, a hook writes down how the work on the current task was
+produced. Nothing is asked of the model: the receipt is built from the transcripts Claude Code
+already keeps. There is one file per task, rewritten on every stop, so stopping again updates it
+and never adds a second one:
+
+```
+~/.claude/harness/receipts/<repo>/<task>.json
+```
+
+The task is the issue the branch is named for. The issue number is the run of digits that opens a
+part of the branch name; digits anywhere else are not one.
+
+| Branch | Filed as |
+|---|---|
+| `feat/7-receipt`, `wt/7-receipt`, `7-receipt` | `7.json` |
+| `fix/121-backup-off-compose` | `121.json` |
+| `chore/tidy-docs` | `chore%2Ftidy-docs.json` — no issue, so it is filed under the branch name |
+| `feat/F013-openapi-spec`, `gsd/phase-3-auth` | under the branch name — `F013` and `phase-3` are not issue numbers |
+| a detached HEAD | `detached-<first 12 characters of the commit>.json` |
+
+`<repo>` is the repository's name on its `origin` remote, or the folder that holds its git directory
+when it has no remote, so every worktree of one repository files into the same place.
+
+A receipt holds:
+
+| Field | What it says |
+|---|---|
+| `task`, `issue`, `repo`, `remote`, `branch` | Which piece of work this is |
+| `session_ids` | Every session that worked on it |
+| `rules` | The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md` |
+| `accepted_commit` | The commit the branch was at when the receipt was last written |
+| `rollback_commit`, `rollback_basis` | The commit to go back to in order to undo the branch — where it left the default branch (`origin`'s, else `main` or `master`) — and which branch that was measured against |
+| `uncommitted_files` | How many files were not committed at that moment |
+| `agents[]` | One entry per agent that worked on it — the session's own and each subagent — with its type, models, effort, tools with counts, files read, instruction files loaded, test commands with pass or fail, retries, user prompts, user corrections, and its handoff |
+| `tools` | Every tool used, with counts, across all agents |
+| `counts` | The totals, always the same keys in the same order. This is the block two runs are compared by |
+
+How the counts are defined, since two receipts are only comparable if a count always means the same
+thing:
+
+- **Tool calls** are every call an agent made, including the ones that failed or were refused.
+- **Files read** are the files the Read tool was pointed at.
+- **Test commands** are Bash calls that start a known test runner (`npm test`, `node --test`,
+  `pytest`, `go test`, `cargo test`, `vitest`, `jest`, `playwright test` and the like); a run passed
+  if the command did not fail. The list is in `plugins/harness/lib/test-commands.mjs`.
+- **Retries** are calls identical to the agent's previous attempt at the same thing, made after that
+  attempt failed.
+- **User prompts** are the prompts a person typed. **User corrections** are the times a person
+  interrupted a turn or refused a tool call.
+- **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
+  the receipt is still written.
+
+A receipt holds no cost or usage figure, by design.
+
+### The handoff line
+
+Three counts are judgements, so no transcript holds them as numbers: how many things QA fixed, how
+many findings a review raised, and how many standing rules were broken. The agent that made the
+judgement states them. Every independent agent — QA, reviewer, checker — ends its handoff with this
+as its **last line**:
+
+```
+HARNESS-HANDOFF qa_fixes=<n|na> review_findings=<n|na> rule_violations=<n|na>
+```
+
+All three keys, in that order, one space apart. `<n>` is a whole number, zero or more. `na` means
+the agent did not measure that count, which is not the same as zero. For example, a reviewer that
+raised four findings, saw one rule broken and fixed nothing itself ends with:
+
+```
+HARNESS-HANDOFF qa_fixes=na review_findings=4 rule_violations=1
+```
+
+The receipt records the line per agent and adds the measured counts up in `counts`. Put the line in
+the brief of every agent you want counted: an agent that was not told to write it will not. A line
+that is not last, or not exactly in this format, is not read, and counts nobody reported are shown
+as not reported rather than as zero.
+
+### Reading a receipt
+
+```
+/harness:receipt
+```
+
+prints the receipt of the branch you are on as a short summary: the issue by number, title and use
+case, then the rules version, the commits, the agents with their models, the tools, the tests, the
+retries, the handoff counts and the corrections. It takes:
+
+| Argument | Does |
+|---|---|
+| `7`, `#7` or a branch name | Shows that task's receipt instead of the current branch's |
+| `--json` | Prints the receipt itself instead of the summary |
+| `--offline` | Does not ask GitHub for the issue's title |
+| `--post` | Also posts the summary as a comment on the task's GitHub issue |
+
+**Nothing is ever posted unless you type `--post`.** The hook never talks to GitHub, and the command
+only reads an issue's title. Each `--post` adds one comment, so asking twice posts twice. A branch
+that names no issue has nowhere to post and says so.
+
+### Comparing two runs of the same task
+
+Give each run its own harness home, then put the two `counts` blocks side by side:
+
+```bash
+HARNESS_HOME=/tmp/run-a claude …        # the first run, on the task's branch
+HARNESS_HOME=/tmp/run-b claude …        # the second run, on the same branch name
+
+jq -rn --slurpfile a /tmp/run-a/receipts/<repo>/<task>.json \
+       --slurpfile b /tmp/run-b/receipts/<repo>/<task>.json \
+  '$a[0].counts | keys_unsorted[] as $k | [$k, $a[0].counts[$k], $b[0].counts[$k]] | @tsv'
+```
+
+One line per count, the first run's value then the second's. An empty value is a count nobody
+reported.
+
+### Settings
+
+| Environment variable | Does | Default |
+|---|---|---|
+| `HARNESS_HOME` | Where receipts and the error log are kept | `~/.claude/harness` |
+| `HARNESS_GIT_TIMEOUT_MS` | How long one `git` call may take before the hook gives up | `5000` |
+
+### Things that look wrong and aren't
+
+**A hook failure never shows in the session.** The receipt hook only records, so it must never keep
+a turn from ending: whatever goes wrong, it exits cleanly and writes one line to
+`~/.claude/harness/logs/errors.log`. If a receipt is missing, look there.
+
+**No receipt in a folder that is not a git repository.** There is no branch, so there is no task to
+file the work under. Nothing is written, and nothing is logged, because nothing went wrong.
+
+**No receipt when `git` stalls.** A `git` call that does not answer in time is not read as an
+answer, or the work would be filed under the wrong task. The stop is logged and the next stop writes
+the receipt.
+
+**`rules.sha256` and an agent's `instructions[].loaded_sha256` differ for the same file.** The first
+is the file on disk when the receipt was written; the second is the text Claude Code actually loaded
+into that agent, which is not byte for byte the file.
+
+**Looking at a receipt does not change it.** A turn that only runs `/harness:receipt` is left out of
+every count, and a session that did nothing else writes nothing when it stops.
+
+**The session's own entry shows `agent_type: null`.** Only subagents have a type.
+
+**A branch whose name opens a part with a number that is not an issue** — `release/2026-11` — is
+filed under that number. The harness cannot tell a date from an issue; name such a branch
+`release/v2026-11`.
+
+### Adding a hook to the harness
+
+Each concern is one script under `plugins/harness/hooks/`, registered in
+`plugins/harness/hooks/hooks.json` as one more entry in its event's list:
+
+```json
+{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/<concern>.mjs"], "timeout": 30 }] }
+```
+
+Leave `matcher` out for events that have none, such as `Stop`. Run the script through `node` with
+its path in `args`, as above, so no shell ever re-reads the path. Shared code is in
+`plugins/harness/lib/`: `hook.mjs` reads the hook's input and gives observers a wrapper that can
+never block, `git.mjs` and `task.mjs` say which repository and task a directory belongs to,
+`store.mjs` writes JSON under a lock (hooks for one event run at the same time), `home.mjs` finds the
+harness home and its error log. Bump `version` in `plugins/harness/.claude-plugin/plugin.json` when
+you add one, or installed copies stay on the old version.
+
+### Running the harness tests
+
+```bash
+node --test plugins/harness/test/*.test.mjs
+```
+
+They need only `node` and `git`. Nothing is mocked: each test makes real repositories in a temporary
+directory, runs the real hook and command as child processes, and points `HOME` and `HARNESS_HOME`
+inside that directory, so your own home is never read or written. The `gh` the tests see is a
+stand-in that records what it was asked, which is how they prove nothing is posted unasked.
+
 ## Upgrading from the old layout
 
 Earlier versions of this repo published a marketplace named `agent-workflow-skills` containing two
