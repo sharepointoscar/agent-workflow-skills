@@ -355,7 +355,7 @@ function headline(state, issue) {
     return [`State of #${state.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
   if (state.branch) return [`State of branch ${oneLine(state.branch)}`, 'No issue number was found in the branch name, so this state is filed under the branch name.']
-  return [`State of ${oneLine(state.task)}`, 'HEAD was on no branch, so no issue number was found and this state is filed under the commit.']
+  return [`State of ${oneLine(state.task)}`]
 }
 
 /**
