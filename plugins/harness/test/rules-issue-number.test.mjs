@@ -57,6 +57,31 @@ test('an issue number with nothing after it, or with something that is not a tit
   for (const [message, numbers] of cases) assert.deepEqual(bare(message), numbers, message)
 })
 
+test('an agent that sets the title off in brackets or quotes after the number has given the title, and is not sent back', () => {
+  // "issue #12 (Upload endpoint) is fixed" names the issue with its title. Sending it back asks for what is already there.
+  const titled = [
+    'issue #12 (Upload endpoint) is fixed',
+    '#12 (Upload endpoint)',
+    "#12 'Upload endpoint'",
+    '#12 ‘Upload endpoint’',
+    '#12 "Upload endpoint"',
+    '#12 “Upload endpoint”',
+    '**#12** (Upload endpoint)',
+    '[#12](https://github.com/acme/shop/issues/12) (Upload endpoint)',
+  ]
+  for (const message of titled) assert.deepEqual(bare(message), [], message)
+
+  // Brackets do not make a title of what is not one: a capital still has to open it, and the number has to come first.
+  const stillBare = [
+    ['fix the upload (#12)', ['#12']],
+    ['#12 (see below)', ['#12']],
+    ["#12 'tis done", ['#12']],
+    ['#12 (and #13)', ['#12', '#13']],
+    ['#12 ()', ['#12']],
+  ]
+  for (const [message, numbers] of stillBare) assert.deepEqual(bare(message), numbers, message)
+})
+
 test('code, a link address and a pull request are not an agent naming an issue, so they are not read', () => {
   const notRead = [
     '```\ngit commit -m "fix #12"\n```',
