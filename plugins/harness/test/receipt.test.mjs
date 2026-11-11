@@ -1140,6 +1140,32 @@ test('a HARNESS-TASK line that opens a session\'s first prompt files the session
   assert.equal(box.readReceipt('receipts/acme/tools/7.json').counts.user_prompts, 1)
 })
 
+test('a subagent that only inherits its session\'s HARNESS-TASK line is filed where its commits landed when that is another repository, and its own line still comes first', (t) => {
+  // Ruling of 2026-11-11 on the order that names a subagent's task: its own
+  // brief's HARNESS-TASK line, then where its commits landed, then the
+  // session's line, then its directory.
+  const commit = (sub, { worktree }) => sub.bash(`cd ${worktree} && npm test`, { result: 'all passing' }).bash(`git -C ${worktree} commit -q -m "fix: the total"`, { result: '' })
+
+  const box = sandbox(t)
+  const session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK shop#12\nSend a builder to the tools repository.', brief: 'Build the fix in the tools worktree, test first.', calls: commit })
+  ended(session.subagentStop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'filed when the subagent stops, by its commit and not by the line it only inherits')
+  ended(session.stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/12.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/12.json'), ['main'], 'the session is filed by its own line, without the subagent')
+  assert.equal(box.readReceipt('receipts/acme/tools/7.json').counts.tests_passed, 1)
+
+  // A line of its own comes before its commits.
+  const other = sandbox(t)
+  const named = orchestrated(other, { sessionPrompt: 'HARNESS-TASK shop#12\nSend a builder.', brief: 'HARNESS-TASK shop#40\nBuild the fix in the tools worktree.', calls: commit })
+  ended(named.subagentStop())
+  ended(named.stop())
+  assert.deepEqual(other.receiptFiles(), ['receipts/shop/12.json', 'receipts/shop/40.json'])
+  assert.deepEqual(rolesIn(other, 'receipts/shop/40.json'), ['subagent'])
+  assert.deepEqual(rolesIn(other, 'receipts/shop/12.json'), ['main'])
+})
+
 test('a HARNESS-TASK line files work done on a detached HEAD, which nothing else does', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/7-receipt-probe')
