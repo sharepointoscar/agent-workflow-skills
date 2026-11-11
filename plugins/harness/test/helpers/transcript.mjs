@@ -190,6 +190,43 @@ export class Transcript {
     })
   }
 
+  /**
+   * The parent's side of a subagent that runs in the background, as seen live
+   * on 2.1.311: the Agent tool call returns at once with a launch notice, and
+   * the report arrives later as a task notification.
+   */
+  backgroundAgent({ agentId, agentType, prompt = 'do the work' }) {
+    return this.tool('Agent', { description: 'delegate', subagent_type: agentType, prompt }, {
+      result: `Async agent launched successfully.\nagentId: ${agentId}\nThe agent is working in the background. You will be notified automatically when it completes.`,
+      toolUseResult: { isAsync: true, status: 'async_launched', agentId, description: 'delegate', prompt },
+    })
+  }
+
+  /**
+   * The notice Claude Code writes when a background subagent finishes, as seen
+   * live on 2.1.311. It is a `user` line with a prompt id of its own, and it
+   * starts a new turn, but no person typed it: Claude Code marks it
+   * `promptSource: "system"` and gives it a task-notification origin.
+   */
+  taskNotification({ agentId, report = 'done' }) {
+    this.promptId = id('prompt')
+    this.turn += 1
+    const text = `<task-notification>\n<task-id>${agentId}</task-id>\n<status>completed</status>\n<summary>Agent "delegate" finished</summary>\n<result>${report}</result>\n</task-notification>`
+    this.#push({
+      ...this.#common(),
+      type: 'user',
+      promptId: this.promptId,
+      message: { role: 'user', content: text },
+      permissionMode: 'bypassPermissions',
+      origin: { kind: 'task-notification', producer: 'session-task', runId: id('run') },
+      promptSource: 'system',
+      turnOrigin: 'task_notification',
+      turnPosition: { promptIndex: 0, turnIndex: this.turn },
+      queueSkipAttachments: true,
+    })
+    return this.noise(text)
+  }
+
   /** The parent's side of a subagent: the Agent tool call and the report that came back. */
   agent({ agentId, agentType, prompt = 'do the work', report = 'done' }) {
     return this.tool('Agent', { description: 'delegate', subagent_type: agentType, prompt, run_in_background: false }, {

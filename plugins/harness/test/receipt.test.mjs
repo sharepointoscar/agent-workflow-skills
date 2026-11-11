@@ -394,6 +394,48 @@ test('a session whose only turn is some other slash command is still recorded', 
   assert.deepEqual(receipt.tools, { Bash: 1 })
 })
 
+test('the notice that a background subagent finished is not counted as a prompt a person typed', (t) => {
+  // As seen live on 2.1.311: the subagent runs in the background, the
+  // session's turn ends, and Claude Code itself starts the next turn with a
+  // task notification. The person typed one prompt.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const stop = () => ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.prompt('run the probe').bash('echo probe', { result: 'probe' }).backgroundAgent({ agentId: AGENT, agentType: 'general-purpose' }).say('launched').write(paths.main)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe', agentId: AGENT, agentType: 'general-purpose' }).prompt('do the work').bash('echo sub-probe', { result: 'sub-probe' }).say('done').write(paths.subagent(AGENT))
+  stop()
+
+  main.taskNotification({ agentId: AGENT }).bash('echo after-the-notice', { result: 'after-the-notice' }).say('finished').flush(paths.main)
+  stop()
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const own = receipt.agents.find((a) => a.role === 'main')
+  assert.equal(own.user_prompts, 1, 'one prompt was typed; the notice is Claude Code talking to the agent')
+  assert.equal(receipt.counts.user_prompts, 1)
+  assert.equal(receipt.counts.user_corrections, 0)
+  assert.deepEqual(own.tools, { Agent: 1, Bash: 2 }, 'the work done in the turn the notice started is still counted')
+})
+
+test('work a background subagent\'s notice sets off after a person looked at the receipt is recorded, though the look is not', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), LOOKER)
+  const main = new Transcript({ sessionId: LOOKER, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.slashCommand('harness:receipt', '--offline').bash(SHOW, { ok: false, result: 'No receipt yet for #7' }).say('No receipt yet.')
+  main.taskNotification({ agentId: AGENT }).bash('npm test', { result: 'all passing' }).say('finished')
+  main.write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: LOOKER, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  assert.equal(receipt.counts.user_prompts, 0, 'the person typed nothing but the look')
+  assert.deepEqual(receipt.tools, { Bash: 1 }, 'the test run the notice set off is counted; the command that printed the receipt is not')
+  assert.equal(receipt.counts.test_commands, 1)
+})
+
 test('receipts and the error log can be read only by the person they belong to', (t) => {
   // A receipt holds command lines and file paths, and the log holds stack
   // traces. Other accounts on the machine have no business reading either.
