@@ -64,6 +64,10 @@ function decide(box, cwd, command, extra = {}, env = {}, hook = GATES_HOOK) {
 function attempt(box, cwd, command, { approve = false, ...extra } = {}) {
   const decision = decide(box, cwd, command, extra)
   const runs = !decision.refused && (!decision.held || approve)
+  // A test never reaches the real GitHub, Terraform or Kubernetes: a line that names one of them runs only against its stand-in.
+  for (const tool of ['gh', 'terraform', 'kubectl']) {
+    if (runs && new RegExp(`\\b${tool}\\b`).test(command)) assert.ok(existsSync(join(box.bin, tool)), `the stand-in for \`${tool}\` is in place before \`${command}\` is run`)
+  }
   const ran = runs ? spawnSync('/bin/sh', ['-c', command], { cwd, env: { ...box.env, ...AUTHOR }, encoding: 'utf8' }) : null
   return { ...decision, ran }
 }
@@ -531,4 +535,176 @@ test('text that only mentions a gated command is not gated: an echo, a commit me
   // A tool call that is not Bash is none of this hook's business, whatever it says.
   assert.equal(decide(box, repo, '', { tool_name: 'Write', tool_input: { file_path: join(repo, 'notes.txt'), content: 'gh pr merge 1\ngit push origin main\n' } }).silent, true)
   assert.equal(decide(box, repo, '', { tool_name: 'Read', tool_input: { file_path: join(repo, 'note.txt') } }).silent, true)
+})
+
+test('destroying infrastructure waits for a person: `terraform destroy`, `terraform apply -destroy` and `terraform state rm` are held, and a plan or an ordinary apply runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'infra', { branch: 'feat/x' })
+  standIns(box)
+
+  const declined = attempt(box, repo, 'terraform destroy -auto-approve')
+  assert.equal(declined.held, true, 'the hook answers `ask`')
+  assert.equal(declined.refused, false)
+  assert.match(declined.reason, /`terraform-destroy`/, 'the prompt names the gate')
+  assert.ok(declined.reason.includes('"Infrastructure is destroyed only when a person approves it: `terraform destroy` and `terraform apply -destroy`."'), `the prompt quotes the gate: ${declined.reason}`)
+  assert.ok(declined.reason.includes('terraform destroy -auto-approve'), 'the prompt shows the command')
+  assert.equal(declined.ran, null)
+
+  const destroys = [
+    'terraform destroy',
+    'terraform -chdir=live/prod destroy',
+    'terraform destroy -target=aws_instance.web',
+    'terraform apply -destroy',
+    'terraform apply -destroy -auto-approve',
+    'terraform apply --destroy',
+    'terraform apply -auto-approve -var-file=prod.tfvars -destroy',
+    'terraform -chdir=live/prod apply -destroy',
+    'cd live && terraform destroy',
+    'rtk terraform destroy',
+    'TF_VAR_env=prod terraform destroy',
+    'env TF_IN_AUTOMATION=1 terraform destroy -auto-approve',
+    'bash -c "terraform init && terraform destroy -auto-approve"',
+    'terraform plan -out=plan.bin && terraform apply -destroy',
+    'yes yes | terraform destroy',
+  ]
+  for (const command of destroys) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`terraform-destroy`/, command)
+    assert.equal(held.ran, null, command)
+  }
+
+  const forgotten = attempt(box, repo, 'terraform state rm aws_instance.web')
+  assert.equal(forgotten.held, true)
+  assert.match(forgotten.reason, /`terraform-state-rm`/, 'the prompt names the gate')
+  assert.ok(forgotten.reason.includes('"`terraform state rm` runs only when a person approves it: Terraform forgets a resource that still exists."'), `the prompt quotes the gate: ${forgotten.reason}`)
+  assert.equal(forgotten.ran, null)
+  for (const command of ['terraform -chdir=live/prod state rm module.db', "terraform state rm 'aws_instance.web[0]' aws_eip.web", 'terraform state rm -dry-run aws_instance.web']) {
+    assert.match(decide(box, repo, command).reason ?? '', /`terraform-state-rm`/, command)
+  }
+  assert.deepEqual(asked(box, 'terraform'), [], 'held: nothing reached terraform')
+
+  // What a line only spells out when it runs is held, not waved through.
+  for (const [command, gate] of [
+    ['terraform "$ACTION"', /`terraform-destroy`/],
+    ['terraform "$ACTION" -auto-approve', /`terraform-state-rm`/],
+    ['terraform apply $FLAGS', /`terraform-destroy`/],
+    ['terraform apply "$FLAGS" -auto-approve', /`terraform-destroy`/],
+    ['terraform apply -d"$REST"', /`terraform-destroy`/],
+    ['terraform state "$OP" aws_instance.web', /`terraform-state-rm`/],
+  ]) {
+    const held = decide(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, gate, command)
+    assert.match(held.reason, /Could not be judged: /, command)
+  }
+
+  const free = [
+    'terraform init',
+    'terraform validate',
+    'terraform fmt -check',
+    'terraform plan',
+    'terraform plan -destroy',
+    'terraform plan -out=plan.bin',
+    'terraform apply',
+    'terraform apply -auto-approve',
+    'terraform apply plan.bin',
+    'terraform apply -var-file="$ENVIRONMENT.tfvars"',
+    'terraform -chdir=live/prod apply -auto-approve -var region=eu-west-1',
+    'terraform output -json',
+    'terraform state list',
+    'terraform state show aws_instance.web',
+    'terraform state mv aws_instance.a aws_instance.b',
+    'terraform workspace select prod',
+    'terraform -version',
+    'echo "terraform destroy"',
+  ]
+  for (const command of free) {
+    const ran = attempt(box, repo, command)
+    assert.equal(ran.silent, true, `${command} -> ${ran.reason}`)
+    assert.equal(ran.ran.status, 0, command)
+  }
+  assert.equal(asked(box, 'terraform').length, free.length - 1, 'every ungated terraform command ran')
+
+  const approved = attempt(box, repo, 'terraform destroy -auto-approve', { approve: true })
+  assert.equal(approved.ran.status, 0)
+  assert.equal(asked(box, 'terraform').at(-1), 'destroy -auto-approve', 'approved: the destroy reaches terraform')
+})
+
+test('deleting a Kubernetes namespace waits for a person: `kubectl delete namespace` and `kubectl delete ns` are held, and deleting a pod runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'cluster', { branch: 'feat/x' })
+  standIns(box)
+
+  const declined = attempt(box, repo, 'kubectl delete namespace shop')
+  assert.equal(declined.held, true, 'the hook answers `ask`')
+  assert.equal(declined.refused, false)
+  assert.match(declined.reason, /`kubectl-delete-namespace`/, 'the prompt names the gate')
+  assert.ok(declined.reason.includes('"A Kubernetes namespace is deleted only when a person approves it: everything in it is deleted with it."'), `the prompt quotes the gate: ${declined.reason}`)
+  assert.ok(declined.reason.includes('kubectl delete namespace shop'), 'the prompt shows the command')
+  assert.equal(declined.ran, null)
+
+  const deletes = [
+    'kubectl delete ns shop',
+    'kubectl delete namespaces shop staging',
+    'kubectl delete namespace/shop',
+    'kubectl delete ns/shop --wait=false',
+    'kubectl delete pod/web ns/shop',
+    'kubectl delete pods,ns shop',
+    'kubectl delete Namespace shop',
+    'kubectl delete namespace --all',
+    'kubectl delete namespace -l team=shop',
+    'kubectl --context prod delete namespace shop',
+    'kubectl --context=prod delete ns shop',
+    'kubectl -n default --kubeconfig /tmp/k.yaml delete ns shop',
+    'kubectl delete --grace-period 0 --force namespace shop',
+    'kubectl delete -o name ns shop',
+    'kubectl delete ns "$NAMESPACE"',
+    'kubectl delete "ns/$NAMESPACE"',
+    'rtk kubectl delete ns shop',
+    'KUBECONFIG=/tmp/k.yaml kubectl delete ns shop',
+    'kubectl get ns shop && kubectl delete ns shop',
+  ]
+  for (const command of deletes) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`kubectl-delete-namespace`/, command)
+    assert.equal(held.ran, null, command)
+  }
+  assert.deepEqual(asked(box, 'kubectl'), [], 'held: nothing reached kubectl')
+
+  for (const command of ['kubectl "$VERB" namespace shop', 'kubectl delete "$KIND" shop', 'kubectl delete $WHAT', 'kubectl delete pod,"$KIND" shop', 'kubectl delete pod/web "$OTHER"']) {
+    const held = decide(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`kubectl-delete-namespace`/, command)
+    assert.match(held.reason, /Could not be judged: /, command)
+  }
+
+  const free = [
+    'kubectl get namespaces',
+    'kubectl get ns shop -o yaml',
+    'kubectl describe namespace shop',
+    'kubectl create namespace shop',
+    'kubectl delete pod web-1 -n shop',
+    'kubectl delete pod web-1 --namespace shop',
+    'kubectl -n shop delete deployment web',
+    'kubectl delete pod "$POD" -n shop',
+    'kubectl delete pod/"$POD"',
+    'kubectl delete pod ns',
+    'kubectl delete configmap namespace',
+    'kubectl delete -f manifest.yaml',
+    'kubectl rollout restart deployment/web -n shop',
+    'kubectl config current-context',
+    'echo "kubectl delete namespace shop"',
+  ]
+  for (const command of free) {
+    const ran = attempt(box, repo, command)
+    assert.equal(ran.silent, true, `${command} -> ${ran.reason}`)
+    assert.equal(ran.ran.status, 0, command)
+  }
+  assert.equal(asked(box, 'kubectl').length, free.length - 1, 'every ungated kubectl command ran')
+
+  const approved = attempt(box, repo, 'kubectl delete namespace shop', { approve: true })
+  assert.equal(approved.ran.status, 0)
+  assert.equal(asked(box, 'kubectl').at(-1), 'delete namespace shop', 'approved: the delete reaches kubectl')
 })
