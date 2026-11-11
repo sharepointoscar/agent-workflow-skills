@@ -34,10 +34,18 @@ function bashCall(cwd, command, extra = {}) {
   }
 }
 
+/**
+ * A hook that gets no answer from git within five seconds lets the command
+ * run, and on a busy machine git can take that long. Only the test about a
+ * slow git is about waiting, and it sets its own wait; every other test gives
+ * the hook a minute, so it is the rule that is tested and not the machine.
+ */
+const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+
 /** Hand the hook one call and read its answer. The command itself is not run. */
 function decide(box, cwd, command, extra = {}, env = {}) {
   const payload = extra.tool_name ? { ...bashCall(cwd, ''), ...extra } : bashCall(cwd, command, extra)
-  const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
+  const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT, ...env }, encoding: 'utf8', cwd })
   assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
   const answer = hook.stdout ? JSON.parse(hook.stdout) : null
   const specific = answer?.hookSpecificOutput ?? {}

@@ -19,6 +19,14 @@ const SESSION = '11111111-2222-4333-8444-555555555555'
 const AUTHOR = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid']
 
 /**
+ * A hook that gets no answer from git within five seconds lets the turn end,
+ * and on a busy machine git can take that long. Only the test about a slow git
+ * is about waiting, and it sets its own wait; every other test gives the hook
+ * a minute, so it is the rule that is tested and not the machine.
+ */
+const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+
+/**
  * End a turn in `cwd`. `message` is the agent's last message. `again` marks
  * the stop that follows a send-back, as Claude Code marks it. `subagent` ends
  * a subagent's turn instead of the session's, with that agent type. `change`
@@ -34,7 +42,7 @@ function endTurn(box, cwd, { message = 'All done.', again = false, subagent = nu
   change?.(payload) // for a payload shaped as no helper builds it
 
   // The hook process itself needs a directory that exists; the one under test is the `cwd` in the payload.
-  const hook = spawnSync(process.execPath, [STOP_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: existsSync(cwd) ? cwd : box.root })
+  const hook = spawnSync(process.execPath, [STOP_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT, ...env }, encoding: 'utf8', cwd: existsSync(cwd) ? cwd : box.root })
   assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
   const answer = hook.stdout ? JSON.parse(hook.stdout) : null
   return { silent: hook.stdout === '', sentBack: answer?.decision === 'block', reason: answer?.reason ?? null, toldPerson: answer?.systemMessage ?? null }

@@ -29,10 +29,17 @@ function registered(script) {
   return found
 }
 
+/**
+ * A hook that gets no answer from git within five seconds lets the action
+ * proceed, and on a busy machine git can take that long. These tests are about
+ * what is registered, not about waiting, so the hook is given a minute.
+ */
+const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+
 /** Start a handler the way Claude Code does and return what it printed, parsed. */
 function start(handler, box, payload) {
   const args = handler.args.map((arg) => arg.replace(ROOT, PLUGIN_ROOT))
-  const done = spawnSync(handler.command, args, { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: payload.cwd })
+  const done = spawnSync(handler.command, args, { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT }, encoding: 'utf8', cwd: payload.cwd })
   assert.equal(done.status, 0, done.stderr)
   return done.stdout ? JSON.parse(done.stdout) : null
 }

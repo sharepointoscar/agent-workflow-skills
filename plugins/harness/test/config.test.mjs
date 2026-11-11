@@ -31,7 +31,9 @@ function settings(box, cwd) {
     const inherits = { config: read.config.polluted ?? null, rules: read.config.rules?.polluted ?? null, plain: plain(read.config) && plain(read.config.rules) }
     console.log(JSON.stringify({ ...read, loaded: loadConfig(process.argv[1]), inherits }))
   `
-  const done = spawnSync(process.execPath, ['--input-type=module', '-e', script, cwd], { env: box.env, encoding: 'utf8', cwd: box.root })
+  // The loader asks git where the repository starts and throws when git gives no answer in five
+  // seconds, which a busy machine can take. None of these tests is about waiting, so git gets a minute.
+  const done = spawnSync(process.execPath, ['--input-type=module', '-e', script, cwd], { env: { ...box.env, HARNESS_GIT_TIMEOUT_MS: '60000' }, encoding: 'utf8', cwd: box.root })
   assert.equal(done.status, 0, done.stderr)
   return JSON.parse(done.stdout)
 }
