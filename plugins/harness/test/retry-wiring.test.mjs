@@ -12,8 +12,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const ROOT = '${CLAUDE_PLUGIN_ROOT}'
@@ -40,11 +40,12 @@ function start(handler, box, payload) {
   return done.stdout ? JSON.parse(done.stdout) : null
 }
 
-test('Claude Code runs the retry hook before every Bash command and after it, failed or not, and the hook as registered stops a command that failed three times', (t) => {
+test("Claude Code runs the retry hook before every Bash command, after it, failed or not, and when a prompt arrives, and the hook as registered stops a command that failed three times and lets it be tried again on a person's reply", (t) => {
   const handlers = registered('retry.mjs')
-  assert.deepEqual(handlers.map((handler) => handler.event).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse'], 'once before a call, once after a failure, once after a success')
+  assert.deepEqual(handlers.map((handler) => handler.event).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'UserPromptSubmit'], 'once before a call, once after a failure, once after a success, once when a prompt arrives')
   for (const handler of handlers) {
-    assert.equal(handler.matcher, 'Bash', `${handler.event}: for Bash commands and nothing else, so no other tool starts it`)
+    if (handler.event === 'UserPromptSubmit') assert.equal(handler.matcher, null, 'a prompt has nothing to match on: the hook runs for every one')
+    else assert.equal(handler.matcher, 'Bash', `${handler.event}: for Bash commands and nothing else, so no other tool starts it`)
     assert.equal(handler.type, 'command')
     assert.equal(handler.command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
     assert.notEqual(handler.async, true, 'a hook that is not waited for cannot refuse anything, and would count out of order')
@@ -73,6 +74,15 @@ test('Claude Code runs the retry hook before every Bash command and after it, fa
 
   for (const outcome of ['fails', 'fails', 'succeeds', 'fails', 'fails', 'fails']) assert.equal(bash('wired-session-2', 'ls /nonexistent', outcome), null, 'the success in the middle is heard, so five failures in all stop nothing yet')
   assert.equal(bash('wired-session-2', 'ls /nonexistent', 'fails')?.hookSpecificOutput?.permissionDecision, 'deny', 'and the three since the success do')
+
+  // A person replies in the first session: Claude Code runs the prompt hook, and then writes the prompt in the transcript.
+  const transcript = join(box.projects, 'project', 'wired-session-1.jsonl')
+  const prompt = { session_id: 'wired-session-1', transcript_path: transcript, cwd: repo, prompt_id: 'prompt-wired-reply', permission_mode: 'bypassPermissions', hook_event_name: 'UserPromptSubmit', prompt: 'Try again.' }
+  assert.equal(start(on.UserPromptSubmit, box, prompt), null, 'the prompt hook prints nothing, so it adds nothing to what the agent reads and never holds a prompt up')
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `${JSON.stringify({ type: 'user', isSidechain: false, promptId: prompt.prompt_id, promptSource: 'sdk', turnOrigin: 'sdk', message: { role: 'user', content: prompt.prompt } })}\n`)
+  assert.equal(bash('wired-session-1', 'ls /nonexistent', 'fails'), null, "and after the person's reply the stopped command is let through")
+  assert.equal(bash('wired-session-2', 'ls /nonexistent', 'fails')?.hookSpecificOutput?.permissionDecision, 'deny', 'in the session nobody replied in, it is still stopped')
 })
 
 test('the README tells a person what the retry limit does, how to set it and where the counts are, in the words the hook uses', async () => {
