@@ -3,6 +3,8 @@
  * The rules hook for tool calls. Runs on `PreToolUse` for Bash, in the session
  * and in every subagent, and refuses a command that breaks a mechanical rule
  * before it runs. The agent is handed the rule, quoted, in place of a result.
+ * A rule a person set to `warn` lets the command run and says so to the agent
+ * and the person; one set to `off` says nothing.
  *
  * It reads the command line and nothing else: see `lib/rules/command.mjs` for
  * what it can and cannot see. A command no rule is about gets no answer at

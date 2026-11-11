@@ -15,12 +15,13 @@ import { RULES, ruleModes } from './catalog.mjs'
  * Sort `findings` by the mode of each one's rule, for the place a session is
  * working in.
  *
- * Returns `{ blocked, warned, problems }`. Findings of a rule that is `off`
- * are dropped. `problems` is what is wrong with the settings, as sentences,
- * each already in the error log: a settings file that was ignored, or a
- * setting that could not be used. Wrong settings never soften a rule, so the
- * sentences go into whatever is said about the findings, where the person who
- * expected a rule to be off will meet them.
+ * Returns `{ blocked, warned, problems, files }`. Findings of a rule that is
+ * `off` are dropped. `problems` is what is wrong with the settings, as
+ * sentences, each already in the error log: a settings file that was ignored,
+ * or a setting that could not be used. Wrong settings never soften a rule, so
+ * the sentences go into whatever is said about the findings, where the person
+ * who expected a rule to be off will meet them. `files` is where the settings
+ * were read from, so that text can say which files to look in.
  */
 export function judge(findings, cwd) {
   const { config, problems: fromFiles, files } = readConfig(cwd)
