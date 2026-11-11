@@ -145,3 +145,27 @@ test('a command that Claude Code moved to the background has not succeeded: star
   assert.equal(agent.ask('npm test'), null, 'two failures, a success, two failures: the fifth attempt is let through')
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
+
+test('what is kept and quoted of a command and its error is never cut in the middle of a character: a refusal with an emoji where the text is cut is still text any program can read', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const agent = session(box, repo)
+  /** Half of a character that takes two units: one that is not followed, or not preceded, by its other half. */
+  const half = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+  // The rocket takes two units, and the cut falls between them: the command is kept as 239 units and a mark, its error as 299 and a mark.
+  const command = `echo ${'y'.repeat(233)}🚀 && false`
+  const error = `Exit code 1\n${'x'.repeat(286)}🚀 tests failed`
+
+  agent.failed(command, 3, { error })
+
+  const raw = readFileSync(join(box.harnessHome, 'retry', `${SESSION}.json`), 'utf8')
+  assert.doesNotMatch(raw, /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i, 'the record on disk holds no half character, which a strict JSON reader refuses')
+  const [entry] = Object.values(agent.record().commands)
+  assert.doesNotMatch(entry.last_error, half, `the error that is kept: ${JSON.stringify(entry.last_error.slice(-4))}`)
+  assert.doesNotMatch(entry.command, half, `the command that is kept: ${JSON.stringify(entry.command.slice(-4))}`)
+  assert.ok(entry.last_error.length <= 300 && entry.command.length <= 240, 'and neither is longer for it')
+  assert.ok(entry.last_error.endsWith('…') && entry.command.endsWith('…'), 'both are still marked as cut')
+
+  const reason = agent.refused(command, 'the command is recognised and stopped all the same')
+  assert.doesNotMatch(reason, half, 'the refusal an agent reads, and Claude Code passes on, holds no half character either')
+})
