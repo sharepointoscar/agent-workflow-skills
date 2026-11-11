@@ -187,3 +187,35 @@ test('agents recording at the same moment all find their entries afterwards, in 
   assert.equal(all(stored).length, 208, 'and the eight from before are still there')
   assert.deepEqual(readdirSync(join(box.harnessHome, 'state', 'shop')), ['10.json'], 'no lock and no temporary file is left behind')
 })
+
+test('a branch or repository name made of slashes, dots or shell characters is filed inside the harness home, and nothing in it is run', async (t) => {
+  const { statePath } = await import('../lib/state.mjs')
+  const home = '/harness-home'
+  const hostile = ['../../../etc/passwd', '..', '.', '...', 'a/b/c', 'a\\b', '/absolute', '~/home', '$(touch x)', '`id`', 'x; rm -rf ~', 'a b', 'star*', 'nul\0byte', 'new\nline']
+  for (const repoName of hostile) {
+    for (const taskKey of hostile) {
+      const parts = relative(home, statePath(home, repoName, taskKey)).split(sep)
+      assert.equal(parts.length, 3, `${JSON.stringify([repoName, taskKey])} is filed as state/<repo>/<task>.json`)
+      assert.equal(parts[0], 'state')
+      assert.ok(parts[2].endsWith('.json'))
+      for (const part of parts) assert.ok(part !== '..' && part !== '.' && !/[/\\\0\n]/.test(part), `${JSON.stringify(part)} is one plain file name`)
+    }
+  }
+
+  // The same with real git: a branch name a shell would run, in a repository whose remote calls it `..`.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  const branch = 'feat/$(touch${IFS}RAN-ONE);touch${IFS}RAN-TWO&x'
+  box.git(repo, 'checkout', '-q', '-b', branch)
+  box.git(repo, 'remote', 'add', 'origin', 'https://example.invalid/owner/..')
+  const outside = () => readdirSync(box.root).sort()
+  const before = outside()
+
+  record(box, repo, 'decision', 'Recorded on a branch with a hostile name')
+  record(box, repo, 'show', '--offline')
+
+  assert.deepEqual(box.files(), [`state/%2E%2E/${fileSafe(branch)}.json`], 'one file, inside the harness home')
+  assert.deepEqual(outside(), [...before, 'harness-home'].sort(), 'the harness home is all that appeared')
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'and nothing in the branch name was run')
+  assert.equal(JSON.parse(readFileSync(join(box.harnessHome, box.files()[0]), 'utf8')).branch, branch, 'the record still holds the whole branch name')
+})
