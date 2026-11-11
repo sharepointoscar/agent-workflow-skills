@@ -9,15 +9,26 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileSafe, issueFromBranch, taskFor } from '../lib/task.mjs'
 
-test('a branch names the issue whose number opens a part of its name, and no other number counts', () => {
+test('a branch names an issue only where the number comes right after a work prefix, so a date or a team number in a branch name is never taken for one', () => {
   const rows = [
+    // The number opens the part right after a work prefix.
     ['feat/7-receipt', 7],
     ['fix/121-backup-off-compose', 121],
-    ['wt/7-receipt', 7],
-    ['42-broken-total', 42],
+    ['chore/15-bump-node', 15],
+    ['docs/3-readme', 3],
+    ['test/44-flaky-suite', 44],
     ['feat/7', 7],
     ['feat/7_receipt', 7],
-    ['team/12/tidy-up', 12],
+    ['feat/7/second-part', 7],
+    // A number anywhere else is not an issue.
+    ['release/2026-11', null],
+    ['wt/7-receipt', null],
+    ['42-broken-total', null],
+    ['team/12/tidy-up', null],
+    ['fix/billing/12-tidy-up', null],
+    ['feature/7-receipt', null],
+    ['Feat/7-receipt', null],
+    ['feat/7a-receipt', null],
     ['chore/tidy-docs', null],
     ['feat/F013-openapi-spec', null],
     ['feat/FND-web-stack', null],
@@ -26,6 +37,17 @@ test('a branch names the issue whose number opens a part of its name, and no oth
     ['main', null],
   ]
   for (const [branch, issue] of rows) assert.equal(issueFromBranch(branch), issue, branch)
+})
+
+test('the work prefixes are one list: the five that were ruled and the other conventional-commit types, each naming an issue the same way', async () => {
+  const { WORK_PREFIXES } = await import('../lib/task.mjs')
+  assert.ok(Array.isArray(WORK_PREFIXES), 'the list is exported from the one place it is kept')
+  assert.deepEqual([...WORK_PREFIXES].sort(),['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test'])
+  for (const prefix of WORK_PREFIXES) {
+    assert.equal(issueFromBranch(`${prefix}/5-something`), 5, `${prefix}/ is a work prefix`)
+    assert.equal(issueFromBranch(`${prefix}-5-something`), null, `${prefix} without the slash is not`)
+    assert.equal(issueFromBranch(`x${prefix}/5-something`), null, `a longer word that ends in ${prefix} is not`)
+  }
 })
 
 test('work is filed under the issue number, else the branch name, else the commit HEAD is detached at', () => {
