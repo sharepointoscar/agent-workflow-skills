@@ -99,3 +99,18 @@ test('an agent can record a failure, an artifact and something waiting for appro
   assert.match(shown, /- Artifacts: 1\n {4}1\. plugins\/harness\/lib\/state\.mjs, the record and its rules \(\d{4}-/)
   assert.equal(record(box, repo).stdout.split('\n')[0], 'State of #10', 'with nothing after the command, the state is shown')
 })
+
+test('setting the step again replaces the current step, and setting the same step twice changes nothing', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  record(box, repo, 'step', 'Writing the tests')
+  record(box, repo, 'step', 'Making the tests pass')
+  const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
+  const again = record(box, repo, 'step', 'Making the tests pass')
+
+  assert.equal(JSON.parse(before).current_step.text, 'Making the tests pass')
+  assert.doesNotMatch(before, /Writing the tests/, 'only the current step is kept')
+  assert.match(again.stdout, /^Already recorded for issue #10 in shop: nothing changed\.\n$/)
+  assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before)
+})
