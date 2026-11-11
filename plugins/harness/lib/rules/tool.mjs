@@ -58,10 +58,16 @@ const isBranch = (root, name) => git(root, 'show-ref', '--verify', '--quiet', `r
 const BACK = new Set(['-', '@{-1}'])
 
 /**
- * The branch the work tree at `dir` was on before the one it is on, as git
- * remembers it: `DETACHED` when that was no branch, `null` when there was none.
+ * The branch `-` goes back to in the work tree at `dir`. `moved` is the
+ * branches earlier commands of the same line have left it on, in order: after
+ * two moves it is the first of the two, after one it is where the work tree is
+ * now, and with none it is the branch git remembers. `DETACHED` when that was
+ * no branch, `null` when git remembers none. Git is asked only here, so a line
+ * with no `-` costs nothing more.
  */
-function previousBranch(dir) {
+function previousBranch(dir, moved) {
+  if (moved.length >= 2) return moved[moved.length - 2]
+  if (moved.length === 1) return git(dir, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED
   const ref = git(dir, 'rev-parse', '--symbolic-full-name', '@{-1}')
   if (ref === null) return null
   return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : DETACHED
@@ -113,17 +119,17 @@ function commitOnMain(calls) {
     return roots.get(dir)
   }
   const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
-  const cameFrom = new Map() // work tree → the branch it was on before that, which is where `-` goes back to
+  const moves = new Map() // work tree → every branch this line has left it on so far, in order, which is what `-` goes back through
   const findings = []
 
   for (const call of calls) {
     const root = call.program === 'git' && call.subcommand ? rootOf(call.dir) : null
     if (!root) continue
     if (call.subcommand === 'checkout' || call.subcommand === 'switch') {
-      const now = leftOn.has(root) ? leftOn.get(root) : (git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED)
-      const branch = branchAfter(call, root, () => (cameFrom.has(root) ? cameFrom.get(root) : previousBranch(call.dir)))
+      const moved = moves.get(root) ?? []
+      const branch = branchAfter(call, root, () => previousBranch(call.dir, moved))
       if (branch !== null) {
-        cameFrom.set(root, now)
+        moves.set(root, [...moved, branch])
         leftOn.set(root, branch)
       }
     } else if (call.subcommand === 'commit') {
