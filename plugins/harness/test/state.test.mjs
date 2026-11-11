@@ -219,3 +219,24 @@ test('a branch or repository name made of slashes, dots or shell characters is f
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'and nothing in the branch name was run')
   assert.equal(JSON.parse(readFileSync(join(box.harnessHome, box.files()[0]), 'utf8')).branch, branch, 'the record still holds the whole branch name')
 })
+
+test('text that is empty or longer than an entry may be is refused with the reason, and nothing is written', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  const empty = state(box, repo, 'decision')
+  assert.equal(empty.status, 2)
+  assert.match(empty.stderr, /^Nothing was given to record as the decision\.\n$/)
+
+  const long = state(box, repo, 'failure', 'x'.repeat(501))
+  assert.equal(long.status, 2)
+  assert.match(long.stderr, /^One failure is at most 500 characters and this one is 501\. Say it shorter; nothing was recorded\.\n$/)
+
+  const unknown = state(box, repo, 'remember', 'this')
+  assert.equal(unknown.status, 2)
+  assert.match(unknown.stderr, /^"remember" is not something this command does\.\n\nusage: /)
+
+  for (const run of [empty, long, unknown]) assert.equal(run.stdout, '')
+  assert.deepEqual(box.files(), [], 'no state file was started for a refused entry')
+  assert.equal(record(box, repo, 'failure', 'x'.repeat(500)).status, 0, 'an entry of exactly the longest length is recorded')
+})
