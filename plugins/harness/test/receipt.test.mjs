@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
@@ -392,4 +392,18 @@ test('a session whose only turn is some other slash command is still recorded', 
   const receipt = box.readReceipt('receipts/shop/7.json')
   assert.equal(receipt.counts.user_prompts, 1)
   assert.deepEqual(receipt.tools, { Bash: 1 })
+})
+
+test('receipts and the error log can be read only by the person they belong to', (t) => {
+  // A receipt holds command lines and file paths, and the log holds stack
+  // traces. Other accounts on the machine have no business reading either.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  ended(session.stop())
+  ended(box.hook('not json'))
+
+  const others = (relative) => statSync(join(box.harnessHome, relative)).mode & 0o077
+  for (const path of ['', 'receipts', 'receipts/shop', 'logs']) assert.equal(others(path), 0, `the folder ${path || 'harness home'} is closed to others`)
+  for (const path of ['receipts/shop/7.json', 'logs/errors.log']) assert.equal(others(path), 0, `${path} is closed to others`)
 })
