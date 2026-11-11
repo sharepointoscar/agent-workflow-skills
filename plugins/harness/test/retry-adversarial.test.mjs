@@ -113,3 +113,35 @@ test('a tool that is not Bash is never counted, even one that takes a command li
   assert.match(agent.refused('ls /nonexistent', 'the same line in Bash is stopped after three failures of its own'), /3 identical attempts at this command have failed/, 'three, and not the sixteen and more that other tools failed')
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
+
+test('a command that Claude Code moved to the background has not succeeded: started there by the agent, or put there because it ran out of time, it leaves the count where it was, and only a command that ended without failing starts it again', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const done = { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false }
+  /** What Claude Code reports in place of a result, by what became of the call. The first two are as seen live on 2.1.311. */
+  const unfinished = {
+    'started in the background by the agent': { input: { run_in_background: true }, response: { ...done, backgroundTaskId: 'byy08thln' } },
+    'moved to the background when its time ran out': { input: { timeout: 2000 }, response: { ...done, stdout: 'connecting to the database...', backgroundTaskId: 'bsxvhmnk2', timedOutAfterMs: 2000 } },
+    // `interrupted` is a field of every Bash result; it was not seen set live.
+    'cut short': { input: {}, response: { ...done, interrupted: true } },
+  }
+
+  Object.entries(unfinished).forEach(([what, { input, response }], n) => {
+    const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    agent.failed('npm test', 2)
+    agent.end('npm test', response, { input })
+    assert.equal(Object.values(agent.record().commands)[0]?.failures, 2, `${what}: the command has not ended, so its two failures still stand`)
+    assert.deepEqual(agent.record().attempts, {}, `${what}: and the call is not left waiting for an outcome`)
+
+    agent.fail('npm test')
+    assert.match(agent.refused('npm test', `${what}: two failures before it and one after make three`), /3 identical attempts at this command have failed/, what)
+  })
+
+  // A command that did end, and did not fail, still starts the count again.
+  const agent = session(box, repo)
+  agent.failed('npm test', 2)
+  agent.end('npm test', done)
+  agent.failed('npm test', 2)
+  assert.equal(agent.ask('npm test'), null, 'two failures, a success, two failures: the fifth attempt is let through')
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
