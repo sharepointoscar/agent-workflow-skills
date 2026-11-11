@@ -367,6 +367,30 @@ test("the record says when the person last wrote, not when a background command 
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
 
+test('a loop whose error names something new each time that cannot be told from a real difference is not stopped, and this is said plainly: a new port, a new temporary file outside the temporary folders, an id in letters and digits, a time written as a bare number', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  /** One failure five times over, each time with the next value of the one thing that changes. */
+  const loops = {
+    'a port picked at random': { error: (port) => `Exit code 1\nError: listen EADDRINUSE: address already in use 127.0.0.1:${port}`, values: [49152, 51877, 60233, 55410, 62001] },
+    'a temporary file in the home folder': { error: (name) => `Exit code 1\ncp: /Users/sam/.cache/build/${name}/out.tar: No such file or directory`, values: ['tmp.aB3xYz', 'tmp.Qr7LmN', 'tmp.Zk2PvW', 'tmp.Hd9TcE', 'tmp.Xy4RbU'] },
+    'a temporary file in shared memory': { error: (name) => `Exit code 1\nmmap: /dev/shm/${name}: Permission denied`, values: ['sem.x1', 'sem.x2', 'sem.x3', 'sem.x4', 'sem.x5'] },
+    'a request id in letters and digits': { error: (id) => `Exit code 1\nstripe: rate limited (request req_${id})`, values: ['8fK2mPq1ZxT', 'Lw93HsQe0Vn', 'pT5yUj7RcMa', 'Bn2XoK8dGfS', 'zQ6eWr1TyUi'] },
+    'a time written as a bare number': { error: (at) => `Exit code 1\nlock held since ${at}, giving up`, values: [1794432011, 1794432042, 1794432075, 1794432101, 1794432133] },
+  }
+
+  Object.entries(loops).forEach(([what, { error, values }], n) => {
+    const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    for (const value of values) agent.fail('make deploy', { error: error(value) }) // each of the five is let through, or `fail` says which was not
+    assert.equal(Object.values(agent.record().commands)[0].failures, 1, `${what}: every failure is a new error, the first of its kind`)
+    assert.equal(agent.ask('make deploy'), null, `${what}: a sixth attempt is not refused either`)
+
+    // The limit still holds for it once the same error does come back three times.
+    agent.failed('make deploy', 3, { error: error(values[0]) })
+    agent.refused('make deploy', `${what}: the same value three times in a row is the same failure`)
+  })
+})
+
 test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
