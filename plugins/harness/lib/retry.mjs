@@ -43,12 +43,30 @@ export const DEFAULT_LIMIT = 3
 const OFF = 'off'
 
 const VERSION = 1
+
+/**
+ * How much is kept. A command and an error can each be many kilobytes, and
+ * the record is rewritten around every Bash call, so each is kept as its
+ * opening characters: enough to recognise in a refusal, and no more of
+ * somebody's output than that. A command is still told apart by all of it,
+ * through its hash. The lists are bounded the same way: the commands that
+ * failed most recently, the calls asked for most recently and not yet
+ * answered, and the typed lines known for one command.
+ */
+const SHOWN_COMMAND = 240
+const SHOWN_ERROR = 300
+const KEPT_COMMANDS = 100
+const KEPT_ATTEMPTS = 100
+const KEPT_TYPED = 8
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** Text on one line: every run of whitespace is one space. */
-const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
+/** Text on one line, every run of whitespace one space, cut to `max` characters with a mark where it was cut. */
+function brief(text, max) {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
 
 /**
  * The file a session's counts are kept in. The session id is the file's name
@@ -164,8 +182,16 @@ function change(sessionId, alter) {
     }
     counts ??= fresh(sessionId)
     if (alter(counts) === false && !damaged) return // nothing changed, so nothing is written
+    dropOldest(counts.commands, KEPT_COMMANDS)
+    dropOldest(counts.attempts, KEPT_ATTEMPTS)
     writeJsonAtomic(file, counts)
   })
+}
+
+/** Cut a list down to its `keep` newest entries. Both lists are kept oldest first. */
+function dropOldest(list, keep) {
+  const keys = Object.keys(list)
+  for (const key of keys.slice(0, Math.max(0, keys.length - keep))) delete list[key]
 }
 
 /** Take a call that was asked for off the list of calls still running; `null` when it was never on it. */
@@ -206,11 +232,14 @@ export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
     const attempt = settle(counts, toolUseId)
     const place = attempt?.cwd ?? cwd
     const ran = commandId(place, command)
-    const entry = (counts.commands[ran] ??= { cwd: place, command: oneLine(command), typed_as: [], failures: 0, last_error: '', last_failed: null })
+    const entry = counts.commands[ran] ?? { cwd: place, command: brief(command, SHOWN_COMMAND), typed_as: [], failures: 0, last_error: '', last_failed: null }
     entry.failures += 1
-    entry.last_error = oneLine(error)
+    entry.last_error = brief(error, SHOWN_ERROR)
     entry.last_failed = new Date().toISOString()
-    if (attempt && attempt.typed !== ran && !entry.typed_as.includes(attempt.typed)) entry.typed_as.push(attempt.typed)
+    if (attempt && attempt.typed !== ran && !entry.typed_as.includes(attempt.typed)) entry.typed_as = [...entry.typed_as, attempt.typed].slice(-KEPT_TYPED)
+    // Put last, so the list stays in the order its commands last failed.
+    delete counts.commands[ran]
+    counts.commands[ran] = entry
   })
 }
 
@@ -318,7 +347,7 @@ function settingsNote({ problems, files }) {
  */
 export function attemptRefused({ entry, typed, limit, problems = [], files = {} }) {
   const one = entry.failures === 1
-  const asked = oneLine(typed)
+  const asked = brief(typed, SHOWN_COMMAND)
   return [
     'Refused by the harness: this command was not run.',
     '',
