@@ -87,3 +87,17 @@ test('a person can install the harness plugin from this marketplace', () => {
   const firstGenerated = marketplace.plugins.findIndex(generated)
   assert.ok(firstGenerated === -1 || marketplace.plugins.indexOf(entries[0]) < firstGenerated, 'listed with the hand-written plugins')
 })
+
+test('the README gives an agent the exact handoff line the receipt reads, and a person the commands that exist', async () => {
+  const { HANDOFF_FORMAT } = await import('../lib/handoff.mjs')
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('\n## The harness plugin\n')
+  assert.notEqual(start, -1, 'the README has a section for the harness plugin')
+  const next = readme.indexOf('\n## ', start + 1)
+  const section = readme.slice(start, next === -1 ? undefined : next)
+
+  assert.ok(section.includes(HANDOFF_FORMAT), 'the handoff line is documented exactly as the code defines it')
+  for (const needle of ['/harness:receipt', '--post', 'HARNESS_HOME', 'HARNESS_GIT_TIMEOUT_MS', 'harness@claude-skills', 'node --test plugins/harness/test/*.test.mjs', 'hooks/hooks.json']) {
+    assert.ok(section.includes(needle), `the section mentions ${needle}`)
+  }
+})
