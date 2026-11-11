@@ -125,7 +125,7 @@ function callerOf(tool, ticket) {
 
 /** The task of the calling agent, how it is named, and the file of its state. */
 function whereFor(caller, tool) {
-  const { ctx, task } = placeOf(caller.cwd, OUTCOME[tool])
+  const { ctx, task } = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME[tool])
   return { ctx, task, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), file: statePath(harnessHome(), ctx.name, task.key) }
 }
 

@@ -617,14 +617,24 @@ line.
   from 1, in the order recorded, which never changes because nothing is removed. Resolving it again
   changes nothing. An artifact is not resolved. An approval recorded again after it was resolved is
   a new wait, so a new entry.
-- **The task is the one the calling agent's directory is on.** The line the tool answers names the
-  task it recorded under: an issue by its number, a feature by its feature number (a branch such as
-  `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of that feature, and
-  the record says it is filed under the feature number), anything else by its branch.
+- **The task is named as it is for the receipt.** A `HARNESS-TASK` line names it first: the first
+  line of a subagent's own brief; for a subagent with none of its own that works in its session's
+  work tree, the line of the session's first prompt; for the session's own agent, that line. The
+  line outranks the branch. With no line, the calling agent's directory names it. The line the tool
+  answers names the task it recorded under: an issue by its number, a feature by its feature number
+  (a branch such as `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of
+  that feature, and the record says it is filed under the feature number), anything else by its
+  branch.
+- **On a detached HEAD the state is filed only for a `HARNESS-TASK` line.** Without one, the tool
+  records nothing and says why in one sentence, and so does a line that starts with `HARNESS-TASK`
+  in neither form, naming the forms. The server reads the line from the transcripts: a subagent's
+  brief is the first line of its own transcript, which exists by its first tool call.
 
-**What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
-into the session's context before the first prompt is answered: when a session starts, when it is
-resumed or forked, after `/clear`, and after its context was compacted. Asked what step the task is
+**What a session is handed.** A hook on `SessionStart` puts the state of the session's task into
+the session's context before the first prompt is answered: when a session starts, when it is
+resumed or forked, after `/clear`, and after its context was compacted. The task is the one the
+`HARNESS-TASK` line of the session's first prompt names, when the transcript already holds one (a
+resumed or compacted session), else the one the current branch names. Asked what step the task is
 on and what was decided, the agent answers without reading a file.
 
 - **The task is named by number, title and use case, never by the number alone**, or the session is
@@ -655,10 +665,15 @@ given. Put the state in a subagent's brief when it needs it.
 
 `HARNESS_HOME` moves the state with the receipts.
 
-Three things here look wrong and aren't:
+Four things here look wrong and aren't:
 
 **A branch with no state adds nothing to the session.** No state file means nothing is put into the
 context and nothing is logged, because nothing went wrong.
+
+**A detached HEAD is said in one sentence, not logged.** A session that starts on a detached HEAD
+with no `HARNESS-TASK` line is told that no branch names the task and that the state of the work is
+kept only when its first prompt starts with a line that names it. Nothing went wrong, so nothing is
+written to the error log.
 
 **A state file that cannot be read is said out loud.** The session still starts, and the agent is
 told the file could not be read, where it is, and that none of it is in its context, so it does not
