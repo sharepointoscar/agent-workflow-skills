@@ -195,3 +195,30 @@ test('only a Bash command is read: the same words in a file an agent writes are 
   const empty = decide(box, repo, null, { tool_name: 'Bash', tool_input: {} })
   assert.equal(empty.silent, true, 'a Bash call with no command is left to Claude Code')
 })
+
+test('an agent on `main` that asks for a commit is refused and nothing is committed; on a feature branch the same commit runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
+  box.git(repo, 'add', 'a.txt')
+  const before = box.git(repo, 'rev-parse', 'HEAD')
+  const command = 'git commit -m "feat: add a"'
+
+  const onMain = attempt(box, repo, command)
+  assert.equal(onMain.refused, true)
+  assert.match(onMain.reason, /`commit-on-main`/, 'the reason names the rule')
+  assert.ok(onMain.reason.includes('"No commit is made on `main`. Work is committed on a branch of its own."'), `the reason quotes the rule: ${onMain.reason}`)
+  assert.ok(onMain.reason.includes(command), 'the reason shows the command that was refused')
+  assert.ok(onMain.reason.includes(repo), 'the reason says which repository is on main')
+  assert.match(onMain.reason, /git switch -c/, 'the reason says what to do instead')
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), before, 'main has not moved')
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'the file is still staged, ready for a branch')
+
+  box.git(repo, 'checkout', '-q', '-b', 'feat/8-rules')
+  const onBranch = attempt(box, repo, command)
+  assert.equal(onBranch.refused, false)
+  assert.equal(onBranch.silent, true)
+  assert.equal(onBranch.ran.status, 0, onBranch.ran.stderr)
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a', 'the commit was made on the branch')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), before, 'and main still has not moved')
+})
