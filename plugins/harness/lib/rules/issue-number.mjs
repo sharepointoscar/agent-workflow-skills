@@ -1,14 +1,22 @@
 /**
  * Reading a message for issues named by their number alone.
  *
- * `#12` is an issue number. It is titled when its title follows it on the
- * same line, and bare when it does not:
+ * `#12` is an issue number, and so is `PR #12`: a pull request is named the
+ * same way and needs its title as much. It is titled when its title follows it
+ * on the same line, and bare when it does not:
  *
  *   titled   #12 · Upload endpoint      #12: Upload endpoint
  *            #12 — Upload endpoint      #12 - Upload endpoint
  *            #12 Upload endpoint        | #12 | Upload endpoint |
  *   bare     fixed #12                  #12, #13 and #14
  *            #12 is done                #18–#32
+ *            #12 Done                   PR #12 · In review
+ *
+ * A status (`STATUS_WORDS`) in the place of a title is not one: `#12 Done`
+ * and `| #12 | Done |` are bare. It is a status when nothing that could be a
+ * title follows it: the end of the line, a stop or a comma, a table bar, a
+ * dash, another number, or a joining word such as "and". So
+ * `#12 Open source license page` keeps its title.
  *
  * After `·`, `:`, a dash or a table bar, any word counts as the start of a
  * title; after `·`, `:` or a table bar it may start with a digit, as in
@@ -19,8 +27,9 @@
  * number change nothing.
  *
  * Not read at all, because none of it is the agent naming an issue: code, in
- * a fenced block or an inline span; the address of a link; and a number named
- * as a pull request, as in `PR #12`.
+ * a fenced block or an inline span; the address of a link; and a line that is
+ * only `Closes #12`, `Fixes #12` or `Resolves #12`, which is how a pull
+ * request closes an issue and which GitHub reads only in that form.
  *
  * Two limits, both by design of a check with no judgement. Anything shaped
  * like an issue number is read as one: "the #1 reason", a colour written
@@ -30,6 +39,36 @@
 
 /** How long the line shown around a number may be. */
 const SHOWN = 100
+
+/**
+ * The words that say where an issue or a pull request stands, and so are not
+ * its title: GitHub's states and the columns of a project board. One list,
+ * read by every check that needs it.
+ */
+export const STATUS_WORDS = Object.freeze([
+  'open', 'opened', 'reopened', 'closed', 'merged', 'draft',
+  'todo', 'to do', 'backlog', 'ready', 'not started', 'started', 'in progress', 'wip', 'in review', 'review', 'blocked', 'pending',
+  'done', 'complete', 'completed', 'fixed', 'resolved', 'shipped', 'deployed', 'verified', 'approved', 'passed', 'failed', 'cancelled', 'canceled',
+])
+
+/** A status at the start of the text, longest first so `in progress` is not read as `in`. */
+const STATUS = new RegExp(`^(?:${[...STATUS_WORDS].sort((a, b) => b.length - a.length).map((word) => word.replace(/ /g, '[ \\t]+')).join('|')})(?![\\p{L}\\p{N}_-])`, 'iu')
+
+/** What may follow a status for it to be all that stands in the place of a title. */
+const AFTER_STATUS = /^[*_~`"'”’\])]*(?:[ \t]*$|[ \t]*[.,;:!?|—–#]|[ \t]+-{1,2}(?:[ \t]|$)|[ \t]+&|[ \t]+(?:and|or|but|now|too|yet|already|since|while|then)(?![\p{L}\p{N}_]))/iu
+
+/** The separator and the marks that open a title, as `TITLE` reads them. */
+const TITLE_OPENING = /^(?:[ \t]*[·:|][ \t]*|[ \t]*[—–][ \t]*|[ \t]+-{1,2}[ \t]+|[ \t]+)[*_~`"'“‘[(]*/u
+
+/** Whether what stands in the place of a title is a status and nothing more. */
+function onlyStatus(after) {
+  const words = after.slice(TITLE_OPENING.exec(after)?.[0].length ?? 0)
+  const status = STATUS.exec(words)
+  return status !== null && AFTER_STATUS.test(words.slice(status[0].length))
+}
+
+/** A line that is only a closing keyword and the issue it closes, as a pull request body ends. */
+const CLOSING_LINE = /^[ \t]*(?:closes|fixes|resolves)[ \t]+(?:[\w.-]+\/[\w.-]+)?#[1-9]\d*[ \t]*$/gim
 
 /** An issue number: it never starts with 0, and no letter or digit follows it (`#12ab34` is a colour). */
 const NUMBER = /#[1-9]\d*(?![\p{L}\p{N}_#])/gu
@@ -105,8 +144,8 @@ function withoutSpans(text) {
 /** Blank where links point: the `(…)` after a link's text, and an address written out. */
 const withoutAddresses = (text) => blankAll(blankAll(text, /(?<=\])\([^)\s]*\)/g), /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>]+/gi)
 
-/** Blank numbers named as pull requests: `PR #12`, `pull request #12`, `PRs #12, #13 and #14`. */
-const withoutPullRequests = (text) => blankAll(text, /\b(?:PRs?|pull[ -]requests?)\s*#\d+(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&)\s+)#\d+)*/gi)
+/** Blank the lines that only close an issue: `Closes #12`. */
+const withoutClosingLines = (text) => blankAll(text, CLOSING_LINE)
 
 /**
  * Whether the `#` at `at` starts a reference. `##12` and `&#12;` do not. A
@@ -143,7 +182,7 @@ function lineAround(text, from, to) {
  */
 export function bareIssueNumbers(message) {
   if (typeof message !== 'string' || !message.includes('#')) return []
-  const read = withoutPullRequests(withoutAddresses(withoutSpans(withoutFences(message))))
+  const read = withoutClosingLines(withoutAddresses(withoutSpans(withoutFences(message))))
   const bare = []
   for (const found of read.matchAll(NUMBER)) {
     const from = found.index
@@ -152,7 +191,8 @@ export function bareIssueNumbers(message) {
     // The title is looked for in the message as written: it may itself be in code or be a link.
     const lineEnd = message.indexOf('\n', to)
     const after = message.slice(to, lineEnd === -1 ? message.length : lineEnd)
-    if (TITLE.test(after.replace(CLOSING, ''))) continue
+    const rest = after.replace(CLOSING, '')
+    if (TITLE.test(rest) && !onlyStatus(rest)) continue
     bare.push({ number: found[0], context: lineAround(message, from, to) })
   }
   return bare
