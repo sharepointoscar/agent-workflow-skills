@@ -733,3 +733,94 @@ test('a repository with no remote keeps the folder it was filed in, and a receip
   assert.deepEqual(box.readReceipt('receipts/acme/shop/7.json').session_ids, [OTHER_SESSION], 'nothing was carried over from the other file')
   assert.equal(readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8'), before, 'which is byte for byte what it was')
 })
+
+test('a test run whose result the transcript cannot tell is recorded as result unknown and counted as neither passed nor failed', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'fix/42-broken-total')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'fix/42-broken-total' })
+    .prompt('fix the total')
+    // The exit status Claude Code records is tail's, which succeeds whatever the tests did.
+    .bash('node --test test/total.test.mjs 2>&1 | tail -n 4', { result: '# pass 3\n# fail 1' })
+    .bash('npm test || true', { result: '1 failing' })
+    .bash('npm test; echo "exit=$?"', { result: '1 failing\nexit=1' })
+    .bash('npm test && npm run build', { ok: false, result: 'build failed' })
+    // These three say what the tests did.
+    .bash('cd api && npm test', { ok: false, result: '1 failing' })
+    .bash('npm test > out.txt 2>&1', { result: '' })
+    .bash('npm run lint; npm test', { result: 'all passing' })
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo, lastMessage: 'done' })))
+
+  const receipt = box.readReceipt('receipts/shop/42.json')
+  const runs = receipt.agents[0].test_commands
+  assert.deepEqual(runs.map((run) => [run.command, run.result]), [
+    ['node --test test/total.test.mjs 2>&1 | tail -n 4', 'unknown'],
+    ['npm test || true', 'unknown'],
+    ['npm test; echo "exit=$?"', 'unknown'],
+    ['npm test && npm run build', 'unknown'],
+    ['cd api && npm test', 'failed'],
+    ['npm test > out.txt 2>&1', 'passed'],
+    ['npm run lint; npm test', 'passed'],
+  ])
+  for (const run of runs) {
+    assert.equal('passed' in run, false, 'a run is passed, failed or unknown, never two of them')
+    assert.equal(typeof run.why === 'string' && run.why.length > 0, run.result === 'unknown', `${run.command}: an unknown result says why, and only an unknown one does`)
+  }
+  assert.match(runs[0].why, /piped/)
+
+  const { test_commands: all, tests_passed: passed, tests_failed: failed, tests_unknown: unknown } = receipt.counts
+  assert.deepEqual({ all, passed, failed, unknown }, { all: 7, passed: 2, failed: 1, unknown: 4 })
+  assert.deepEqual(Object.keys(receipt.counts).slice(5, 9), ['test_commands', 'tests_passed', 'tests_failed', 'tests_unknown'], 'the new count sits with the other test counts, in a fixed place')
+
+  const shown = box.command(repo, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Tests: 7 runs, 2 passed, 1 failed, 4 result unknown \(node --test, npm test\)$/m)
+})
+
+test('the result of a test run is known only when the exit status of the whole command line is the test runner\'s own', async () => {
+  const { unknownResultReason } = await import('../lib/test-commands.mjs')
+  assert.equal(typeof unknownResultReason, 'function')
+  const known = [
+    'npm test',
+    'FOO=1 npx vitest run',
+    'cd api && npm test',
+    'cd api; npm test',
+    'export CI=1\nnpm test',
+    'npm test 2>&1',
+    'npm test > /dev/null 2>&1',
+    'npm test &> out.txt',
+    '(cd api && npm test)',
+    'yes | npm test',
+    'npm test && npm run test:e2e',
+    'npm test && cd e2e && npx playwright test',
+    'echo "a | b" && npm test',
+    "echo 'x; y' ; npm test",
+    'npm test -- --grep "a || b"',
+    'npm test # | tail',
+    'npm test;',
+  ]
+  const unknown = [
+    ['node --test x 2>&1 | tail -n 4', /piped/],
+    ['npm test |& tee log', /piped/],
+    ['npm test | tee log; exit ${PIPESTATUS[0]}', /piped/],
+    ['npm test || true', /after it/],
+    ['npm test; echo done', /after it/],
+    ['npm test\necho done', /after it/],
+    ['npm test && echo ok', /after it/],
+    ['npm test && npm run build', /after it/],
+    ['npm test &', /background/],
+    ['npm test & wait', /background/],
+    ['npm run lint || npm test', /only when the command before it fails/],
+    ['! npm test', /inverted or tested/],
+    ['if npm test; then echo ok; fi', /inverted or tested/],
+    ['npm test; npm run test:e2e', /more than one test run/],
+    // Counted as a test run, as before, because the line holds the runner's name after a separator. It is not a command of the line.
+    ['git commit -m "fix; npm test passes"', /not a command of the line/],
+    ["git commit -F - <<'EOF'\nfix the total\nnpm test passes now\nEOF", /not a command of the line/],
+    ['echo "$(date); npm test"', /not a command of the line/],
+  ]
+  for (const command of known) assert.equal(unknownResultReason(command), null, `known: ${command}`)
+  for (const [command, why] of unknown) assert.match(unknownResultReason(command) ?? 'known', why, `unknown: ${command}`)
+})
