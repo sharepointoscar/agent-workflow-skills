@@ -463,3 +463,18 @@ test('the README tells a person where a receipt is kept, the line that names a t
   const order = ['The `HARNESS-TASK` line that opens its own prompt or brief', 'its last `git commit` landed in', 'the line that opens the\n   session\'s first prompt', 'The directory it worked in'].map((step) => section.indexOf(step))
   assert.ok(order.every((at) => at !== -1) && order.every((at, i) => i === 0 || at > order[i - 1]), `the order that names a subagent's task is the ruled one: ${order}`)
 })
+
+test('the README tells a person that a tool call they refused is still a tool call and a correction, but is no file read and no sign of where the agent worked', () => {
+  // Ruling of 2026-11-11 on a tool call the permission prompt refused.
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
+  for (const needle of [
+    'including the ones that failed or were refused',
+    'A Read the person refused at the permission prompt never ran, so its file is not among the files read',
+    'A tool call the person refused at the permission prompt is no sign of where an agent worked',
+    'refused a tool call',
+  ]) {
+    assert.ok(section.includes(needle), `the section says: ${needle}`)
+  }
+})
