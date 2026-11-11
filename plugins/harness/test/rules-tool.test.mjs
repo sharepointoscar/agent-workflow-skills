@@ -459,6 +459,55 @@ test('a commit is judged by the branch it would land on: after cd, with git -C, 
   assert.equal(refusedFor(blog, 'git commit -m x'), false, 'a detached HEAD is on no branch')
 })
 
+test('a commit after `git checkout -` or `git switch -` is judged by the branch that takes the repository back to', (t) => {
+  // `-` is the branch the repository was on before. Going back to `main` and committing is a commit on `main`.
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main') // on main, and never anywhere else
+  const blog = box.repo('blog', 'feat/3-posts') // on a feature branch, and on main before that
+  const docs = box.repo('docs', 'feat/4-guide') // on main again, and on a feature branch before that
+  box.git(shop, 'branch', 'feat/exists')
+  box.git(docs, 'checkout', '-q', 'main')
+  const refusedFor = (cwd, command) => {
+    const decision = decide(box, cwd, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    return decision.refused
+  }
+
+  const backToMain = [
+    [shop, 'git switch -c feat/9-new && git switch - && git commit -m x'],
+    [shop, 'git checkout -b feat/9-other && git checkout - && git commit -m x'],
+    [shop, 'git checkout feat/exists && git checkout - && git commit -m x'],
+    [shop, 'git switch feat/exists; git switch -; git switch -; git switch -; git commit -m x'],
+    [blog, 'git checkout - && git commit -m x'],
+    [blog, 'git switch - && git commit -m x'],
+    [blog, 'git checkout @{-1} && git commit -m x'],
+    [blog, 'git checkout -q - && git add note.txt && git commit -m x'],
+  ]
+  for (const [cwd, command] of backToMain) assert.equal(refusedFor(cwd, command), true, command)
+
+  const backToABranch = [
+    [docs, 'git checkout - && git commit -m x'], // main now, the feature branch before
+    [docs, 'git switch - && git commit -m x'],
+    [shop, 'git switch -c feat/9-b && git switch - && git switch - && git commit -m x'], // there, back, and there again
+    [blog, 'git checkout - -- note.txt && git commit -m x'], // a file restored from the branch before: still on the feature branch
+  ]
+  for (const [cwd, command] of backToABranch) assert.equal(refusedFor(cwd, command), false, command)
+
+  // And git agrees about where each of them lands.
+  const main = box.git(docs, 'rev-parse', 'main')
+  const landed = attempt(box, docs, 'git checkout -q - && git commit -q --allow-empty -m "feat: on the branch"')
+  assert.equal(landed.refused, false)
+  assert.equal(landed.ran.status, 0, landed.ran.stderr)
+  assert.equal(box.git(docs, 'log', '--format=%s', '-1', 'feat/4-guide'), 'feat: on the branch', 'the commit landed on the feature branch')
+  assert.equal(box.git(docs, 'rev-parse', 'main'), main, 'and main has not moved')
+
+  const before = box.git(blog, 'rev-parse', 'main')
+  const held = attempt(box, blog, 'git checkout -q - && git commit -q --allow-empty -m "feat: would land on main"')
+  assert.equal(held.refused, true)
+  assert.equal(box.git(blog, 'rev-parse', 'main'), before, 'main has not moved')
+  assert.equal(box.git(blog, 'symbolic-ref', '--short', 'HEAD'), 'feat/3-posts', 'nothing of the refused line ran')
+})
+
 test('a commit in a directory the line does not spell out is judged where the line could last be followed, and the refusal says so', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
