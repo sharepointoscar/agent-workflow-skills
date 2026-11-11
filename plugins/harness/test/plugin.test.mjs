@@ -73,3 +73,17 @@ test('typing /harness:receipt runs the receipt command that ships in the plugin'
   assert.match(receipt.content, /\$ARGUMENTS/, 'what the person typed after the command reaches the script')
   assert.equal(receipt.allowedTools, undefined, 'the command pre-approves nothing: running it is asked for like any other Bash call')
 })
+
+test('a person can install the harness plugin from this marketplace', () => {
+  const marketplace = JSON.parse(readFileSync(join(PLUGIN_ROOT, '..', '..', '.claude-plugin', 'marketplace.json'), 'utf8'))
+  const entries = marketplace.plugins.filter((plugin) => plugin.name === 'harness')
+  assert.equal(entries.length, 1, 'the marketplace lists the harness plugin once')
+  assert.equal(entries[0].source, './plugins/harness')
+  assert.equal(readJson('.claude-plugin', 'plugin.json').name, entries[0].name, 'the entry and the manifest agree on the name')
+
+  // scripts/vendor-collection.mjs rewrites the list with the hand-written
+  // plugins first and the generated ones after; the harness is hand-written.
+  const generated = (plugin) => plugin.name.startsWith('agents-') || plugin.name.startsWith('skills-')
+  const firstGenerated = marketplace.plugins.findIndex(generated)
+  assert.ok(firstGenerated === -1 || marketplace.plugins.indexOf(entries[0]) < firstGenerated, 'listed with the hand-written plugins')
+})
