@@ -12,9 +12,10 @@
  * yet. So each agent's run is recorded when that agent stops. When the session
  * itself stops, every subagent transcript of the session is read again, which
  * completes any run that was recorded a line short and picks up any subagent
- * whose own stop was never seen.
+ * whose own stop was never seen, in whichever task's receipt it belongs.
  */
 
+import { existsSync } from 'node:fs'
 import { repoContext, rollbackPoint, uncommittedCount } from '../lib/git.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
@@ -44,15 +45,25 @@ function onStop(input) {
   })
   if (!main.found) throw new Error(`transcript not found: ${input.transcript_path}`)
 
-  const runs = [main.run]
-  const belongs = sameTask(input.cwd, ctx, task)
+  // One receipt per task: the session's own first, then one for each other
+  // place a subagent of this session worked in.
+  const own = { ctx, task, runs: [main.run] }
+  const receipts = new Map([[receiptPath(harnessHome(), ctx.name, task.key), own]])
+  const placeOf = placer(input.cwd, ctx)
   for (const subagent of listSubagents(input.transcript_path)) {
     const built = buildRun({ transcriptPath: subagent.path, role: 'subagent', sessionId: input.session_id, agentId: subagent.agentId, agentType: subagent.agentType })
-    if (built.found && belongs(built.cwd)) runs.push(built.run)
+    const place = built.found ? placeOf(built.cwd) : null
+    if (!place) continue
+    const there = taskFor(place)
+    const file = receiptPath(harnessHome(), place.name, there.key)
+    if (!receipts.has(file)) receipts.set(file, { ctx: place, task: there, runs: [] })
+    receipts.get(file).runs.push(built.run)
   }
-  // A session that did nothing but print the receipt leaves it as it was.
-  if (runs.length === 1 && !didWork(main.run)) return
-  save(ctx, task, runs)
+  for (const receipt of receipts.values()) {
+    // A session that did nothing but print the receipt leaves it as it was.
+    if (receipt === own && own.runs.length === 1 && !didWork(main.run)) continue
+    save(receipt.ctx, receipt.task, receipt.runs)
+  }
 }
 
 /** A subagent stopped: record its run under the task of the directory it worked in. */
@@ -76,19 +87,23 @@ function onSubagentStop(input) {
 }
 
 /**
- * Whether a subagent that worked in `cwd` belongs to this task. One that
- * worked in the session's own directory does. One that worked elsewhere, in
- * another worktree for instance, belongs to whatever task that directory's
- * branch names, and is filed there by its own stop.
+ * Where the work of a subagent that ended in `cwd` is filed when the session
+ * stops: the repository context to file it under, or `null` to leave it out.
+ *
+ * One that worked in the session's own directory belongs to the session's
+ * task. One that worked elsewhere, in another worktree for instance, belongs
+ * to whatever task that directory's branch names: the same answer its own stop
+ * gives, so a subagent whose own stop was missed is not lost. A folder outside
+ * any repository names no task, and the work falls to the session's. A
+ * directory that is gone (a worktree Claude Code made for the subagent and has
+ * removed since) can no longer say what it was: that subagent stays where its
+ * own stop filed it.
  */
-function sameTask(sessionCwd, ctx, task) {
-  const known = new Map([[sessionCwd, true]])
+function placer(sessionCwd, sessionCtx) {
+  const known = new Map([[sessionCwd, sessionCtx]])
   return (cwd) => {
-    if (!cwd) return true
-    if (!known.has(cwd)) {
-      const other = repoContext(cwd)
-      known.set(cwd, other !== null && other.name === ctx.name && taskFor(other).key === task.key)
-    }
+    if (!cwd) return sessionCtx
+    if (!known.has(cwd)) known.set(cwd, existsSync(cwd) ? (repoContext(cwd) ?? sessionCtx) : null)
     return known.get(cwd)
   }
 }
