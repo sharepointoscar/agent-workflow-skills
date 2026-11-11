@@ -89,14 +89,22 @@ test('a new session on a branch named for an issue is handed the current step an
   assert.ok(!context.includes(stateFile(box, 'shop', '10')), 'the agent is given the state itself, not the path of a file to go and read')
 })
 
-test('a session on a branch that has no state yet starts with nothing added and no error', (t) => {
+/** The one line a session on a task with no state yet is given (ruling of 2026-11-11). */
+const reminder = (task, repo) =>
+  `No state is recorded yet for ${task} in ${repo}: record the step, the decisions, the failures and what waits for a person's approval with the \`mcp__plugin_harness_state__record\` tool as the work goes on, and the next session on this task is handed them.`
+
+test('a session on a task branch that has no state yet is given one line that names the tool to record with, and nothing is written', (t) => {
+  // Ruling of 2026-11-11: when a session starts on a task branch that has no
+  // state yet, it is given a one-line reminder that names the tool to record
+  // with. This replaces what this test asserted before the ruling: that
+  // nothing was added to the context.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/11-nothing-recorded')
 
-  const fresh = startSession(box, repo)
+  const fresh = contextOf(startSession(box, repo))
 
-  assert.equal(contextOf(fresh), null, 'nothing is added to the context')
-  assert.equal(fresh.stdout, '')
+  assert.equal(fresh, reminder('issue #11', 'shop'))
+  assert.equal(fresh.split('\n').length, 1, 'one line')
   assert.deepEqual(box.files(), [], 'and nothing is written: no state file, no error log')
 
   // Another task of the same repository has state. It is not this branch's.
@@ -104,8 +112,19 @@ test('a session on a branch that has no state yet starts with nothing added and 
   record(box, repo, 'decision', 'A decision that belongs to issue 10')
   box.git(repo, 'checkout', '-q', 'feat/11-nothing-recorded')
 
-  assert.equal(contextOf(startSession(box, repo)), null, "another task's state is not handed to this branch")
+  assert.equal(contextOf(startSession(box, repo)), reminder('issue #11', 'shop'), "another task's state is not handed to this branch")
   assert.deepEqual(box.files(), ['state/shop/10.json'], 'still no error log')
+
+  // A branch named for a feature number is a task branch too.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/F013-openapi-spec')
+  assert.equal(contextOf(startSession(box, repo)), reminder('feature F013', 'shop'))
+
+  // A branch named for no issue and no feature is not a task branch: nothing is added, so no session on main is reminded.
+  for (const branch of ['main', 'chore/tidy-docs']) {
+    box.git(repo, 'checkout', '-q', '-B', branch)
+    assert.equal(contextOf(startSession(box, repo)), null, branch)
+  }
+  assert.deepEqual(box.files(), ['state/shop/10.json'])
 })
 
 test('a session whose state file is corrupt still starts, and the agent is told the file could not be read', (t) => {

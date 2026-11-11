@@ -112,6 +112,19 @@ test('a HARNESS-TASK line names the task even on a branch named for another one,
   assert.match(startContext(box, repo, paths.main, 'resume'), /^Task: issue #43 /m)
 })
 
+test('a session whose first prompt names a task by a HARNESS-TASK line that has no state yet is given the one line that names the tool to record with', (t) => {
+  // Ruling of 2026-11-11: the one-line reminder, for a task named by a line.
+  const box = sandbox(t)
+  const repo = checkout(box)
+  const paths = session(box, repo, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
+
+  assert.equal(
+    startContext(box, repo, paths.main, 'resume'),
+    "No state is recorded yet for issue #41 in github.com/acme/shop: record the step, the decisions, the failures and what waits for a person's approval with the `mcp__plugin_harness_state__record` tool as the work goes on, and the next session on this task is handed them.",
+  )
+  assert.deepEqual(box.files(), [])
+})
+
 test('on a detached HEAD with no HARNESS-TASK line nothing is filed, the agent is told why in one sentence, and the session start says so without logging an error', (t) => {
   // Ruling of 2026-11-11: otherwise nothing is filed and the agent is told why in one sentence.
   const box = sandbox(t)
