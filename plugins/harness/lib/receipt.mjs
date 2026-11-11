@@ -248,8 +248,11 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const shell = []
   const touched = []
   for (const call of calls) {
+    // A call the person refused did not run: its path is no sign of where the
+    // agent worked, and its command is neither a test run nor an attempt.
+    if (refused.has(call.id)) continue
     for (const key of ['file_path', 'notebook_path', 'path']) if (typeof call.input[key] === 'string' && isAbsolute(call.input[key])) touched.push(call.input[key])
-    if (refused.has(call.id) || !failed.has(call.id)) continue
+    if (!failed.has(call.id)) continue
     const didFail = failed.get(call.id)
     const command = call.name === 'Bash' && typeof call.input.command === 'string' ? call.input.command : null
     let test = null
