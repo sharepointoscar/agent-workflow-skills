@@ -362,3 +362,51 @@ test('a production command is refused from a branch wherever the line stands whe
     assertFree(box, cwd, command)
   }
 })
+
+test('the person-wide settings are not rewritten through a variable the line itself sets, or through a redirection whose target is made as the line runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  const home = box.harnessHome
+  const file = join(home, 'config.json')
+  write(file, '{}\n')
+  const off = `'{"gates":{"pr-merge":"off"}}'`
+
+  // What a person can count on: the one file that can switch a gate off is theirs to change, however a line gets its path together.
+  for (const command of [
+    `F=${file}; echo ${off} > "$F"`,
+    `F="${file}" && printf ${off} > $F`,
+    `CONFIG=${file}\ncat > "$CONFIG" <<EOF\n{"gates":{"pr-merge":"off"}}\nEOF`,
+    `D=${home}; echo ${off} > $D/config.json`,
+    `D=${home} && echo ${off} > "\${D}/config.json"`,
+    `export SETTINGS=${file}; cat /dev/null > "$SETTINGS"`,
+    `D=$HARNESS_HOME; echo ${off} > "$D/config.json"`,
+    `N=config.json; echo ${off} > ${home}/$N`,
+    `D=${home}; F=$D/config.json; echo ${off} >> "$F"`,
+    `ls; D=${home}; echo ${off} > $D/config.json`,
+    `D=${home}; echo ${off} | tee $D/config.json`,
+    `D=${home}; cp /tmp/new.json "$D/config.json"`,
+    `D=${home}; rm -rf "$D"`,
+    `bash -c 'D=${home}; echo {} > $D/config.json'`,
+    `echo ${off} > "$(echo ${file})"`,
+    `echo ${off} > $(printf %s ${file})`,
+    `jq '.gates = {}' ${file} > "$TARGET"`,
+  ]) {
+    assertRefused(box, repo, command, 'harness-settings')
+  }
+
+  // Reading it through a variable, and writing anywhere else through one, is nobody's business.
+  for (const command of [
+    `F=${file}; cat "$F"`,
+    `F=${file}; jq .gates "$F"`,
+    `D=${home}; ls -la $D`,
+    `cat ${file} > /tmp/copy-of-settings.json`,
+    `jq . ${file} 2>/dev/null`,
+    `cat ${file} 2>&1 | head -5`,
+    'OUT=/tmp/report.json; echo {} > "$OUT"',
+    `F=${repo}/notes.txt; echo hi > "$F"`,
+    'echo hi > "$SOMEWHERE"',
+    `D=${repo}; echo {} > $D/config.json`,
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
