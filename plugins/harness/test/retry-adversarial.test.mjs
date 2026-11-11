@@ -282,3 +282,24 @@ test("an agent that writes a line shaped like a person's prompt into its own tra
   assert.equal(Object.values(agent.record().commands)[0].failures, 1, 'a person replying is still what lets it run: this failure is the first of three new attempts')
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
+
+test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, and that an id made up for each run is set aside when two errors are compared', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### The retry limit\n')
+  assert.notEqual(start, -1, 'the harness section has a part for the retry limit')
+  const end = harness.indexOf('\n##', start + 1)
+  const part = harness.slice(start, end === -1 ? undefined : end).replace(/\s+/g, ' ')
+
+  for (const needle of [
+    'moved to the background has neither failed nor succeeded',
+    'ran out of time',
+    '**A command that hangs is never refused.**',
+    'a UUID is read as an id',
+    '12 or more hexadecimal digits',
+    'two request ids',
+  ]) {
+    assert.ok(part.includes(needle), `the part says: ${needle}`)
+  }
+  assert.ok(!part.includes('a port, a request id'), 'and no longer names a request id among what makes another error, now that one written as a UUID or in hexadecimal is set aside')
+})
