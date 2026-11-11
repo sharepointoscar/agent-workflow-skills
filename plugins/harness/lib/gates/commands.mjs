@@ -385,6 +385,21 @@ export function mayBe(word, candidates) {
   return candidates.some((candidate) => candidate.startsWith(typed))
 }
 
+/**
+ * Whether the word at `at` among a program's `args` is read by the program
+ * as a flag of its own, for a program that takes its flags the usual way.
+ * It is when every word up to it is typed in full, none of them is `--`,
+ * which ends the flags, and the word before it is not a flag that may take
+ * it as its value. A flag takes no value from the next word when it carries
+ * one after `=`, or is among `alone`, the flags known to stand alone.
+ * Anything short of that is not known, and the answer is no.
+ */
+export function standsAlone(args, at, alone = new Set()) {
+  for (let i = 0; i <= at; i += 1) if (!args[i].exact || (i < at && args[i].text === '--')) return false
+  const before = args[at - 1]
+  return !before || !before.text.startsWith('-') || before.text === '-' || before.text.includes('=') || alone.has(before.text)
+}
+
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
 /** Words as typed, one space between them, with long words and long commands cut short. */

@@ -16,6 +16,11 @@
  * value takes the next word whatever it looks like, so the body `-b
  * "--approve"` is a body, and short flags may be run together (`-ab "LGTM"`).
  *
+ * A command asked for its help runs nothing, and is not held: `--help` read
+ * by gh as a flag of its own. A `--help` that is the value of another flag
+ * (`--body --help`), or follows `--` or a word made when the line runs, is
+ * not that. `gh pr create --dry-run` is held: gh may still push the branch.
+ *
  * A card is moved by ids, and an id does not say which column it stands for.
  * So that one gate asks GitHub, with a read and nothing else, which options
  * the field has, and holds the command when the option is named Done. When
@@ -33,7 +38,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mayBe, typedStart } from './commands.mjs'
+import { mayBe, standsAlone, typedStart } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 
 /** The flags that may stand ahead of gh's command words and take the next word as their value. */
@@ -293,6 +298,8 @@ function apiGates(command, words) {
  * `gh` command. Never throws.
  */
 export function githubGates(command) {
+  // With `--help` gh shows the command's help and runs nothing.
+  if (command.args.some((word, i) => word.exact && word.text === '--help' && standsAlone(command.args, i))) return []
   const named = namedWords(command.args)
   const [group, action] = named
   if (!group) return []

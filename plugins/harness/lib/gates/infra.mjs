@@ -22,12 +22,20 @@
  * record of may or may not take the next word as its value, so the command is
  * read both ways and held if either way is a gated delete.
  *
+ * A command asked for its help runs nothing and is not held: `-h`, `-help`
+ * or `--help` anywhere among Terraform's words, and `--help` or `-h` read by
+ * kubectl as a flag of its own. One dry run is let through, because the tool
+ * promises it changes nothing: `kubectl delete --dry-run=client` or
+ * `--dry-run=server`, when no later word can take it back and nothing can
+ * have taken it as a value. `kubectl delete --raw` ignores the flag, and a
+ * bare `--dry-run` and `terraform state rm -dry-run` are held like any other.
+ *
  * Not seen here: applying a plan file that was saved by `terraform plan
  * -destroy`, and the same programs under another name (`tofu`, `terragrunt`,
  * an alias `k`).
  */
 
-import { mayBe, typedStart } from './commands.mjs'
+import { mayBe, standsAlone, typedStart } from './commands.mjs'
 import { found, unjudged } from './finding.mjs'
 
 /* terraform */
@@ -39,6 +47,8 @@ const TRUE = ['1', 't', 'T', 'true', 'TRUE', 'True']
 const DESTROYS = DESTROY_FLAGS.flatMap((flag) => [flag, ...TRUE.map((value) => `${flag}=${value}`)])
 /** The variables whose words Terraform adds to the command line of an apply. */
 const APPLY_OPTIONS_FROM = ['TF_CLI_ARGS', 'TF_CLI_ARGS_apply']
+/** The words that make Terraform print a command's help and run nothing. */
+const TERRAFORM_HELP = ['-h', '-help', '--help']
 /** Terraform's command for workspaces, and the name it had before, which older versions still take. */
 const WORKSPACE = ['workspace', 'env']
 /** A word that is an option as far as it is typed: `-auto-approve`, and `-chdir="$STACK"` too. */
@@ -51,6 +61,10 @@ const isOption = (word) => typedStart(word).startsWith('-')
 export function terraformGates(command) {
   // Terraform's options before its command (`-chdir=…`, `-version`) are each one word.
   const words = command.args
+  // Asked for help anywhere before `--`, Terraform prints it and runs nothing. Words it is handed in a variable may put a `--` first.
+  const help = words.findIndex((word) => word.exact && TERRAFORM_HELP.includes(word.text))
+  const handedWords = [...command.set.keys(), ...command.env.keys()].some((name) => name.startsWith('TF_CLI_ARGS'))
+  if (help !== -1 && !handedWords && words.slice(0, help).every((word) => word.exact && word.text !== '--')) return []
   let i = 0
   while (words[i] && isOption(words[i])) i += 1
   const action = words[i]
@@ -238,11 +252,30 @@ function fileDeleted(named, command) {
   return open === -1 ? [] : unjudged(gate, command, `\`${command.args[open].raw}\` is made when the line runs and may be \`-f\` or \`-k\`, which hand it a file.`)
 }
 
+/** The two values of `--dry-run` with which kubectl changes nothing: it prints what it would send, or sends it marked as a dry run. */
+const DRY_RUNS = ['--dry-run=client', '--dry-run=server']
+
+/**
+ * Whether a kubectl command is a dry run for certain. Every word is typed in
+ * full; each `--dry-run` on it is one of the two above and is read as a flag
+ * of its own, so none takes the other back and none is another flag's value;
+ * and `--raw` is not there, since a raw delete does not look at the flag.
+ */
+function rehearsed(args) {
+  if (!args.every((word) => word.exact) || args.some(({ text }) => text === '--raw' || text.startsWith('--raw='))) return false
+  const dry = args.flatMap(({ text }, i) => (text.startsWith('--dry-run') ? [i] : []))
+  return dry.length > 0 && dry.every((i) => DRY_RUNS.includes(args[i].text) && standsAlone(args, i, KUBECTL_FLAGS_ALONE))
+}
+
 /**
  * The findings of the Kubernetes gates for one command, which is known to be
  * a `kubectl` command. Never throws.
  */
 export function kubectlGates(command) {
+  const { args } = command
+  // With `--help` or `-h` kubectl shows the command's help and runs nothing.
+  if (args.some((word, i) => word.exact && (word.text === '--help' || word.text === '-h') && standsAlone(args, i, KUBECTL_FLAGS_ALONE))) return []
+  if (rehearsed(args)) return []
   const readings = namedEveryWay(command.args).map((named) => [...namespaceDeleted(named, command), ...everythingDeleted(named, command), ...fileDeleted(named, command)])
   // Gate by gate, a reading that finds the delete outright says more than one that could not judge it.
   return KUBECTL_GATES.flatMap((gate) => {

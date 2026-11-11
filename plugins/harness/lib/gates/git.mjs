@@ -4,6 +4,10 @@
  * A push is `git push`, and the two other commands of git that end in one:
  * `git send-pack`, which `git push` is built on, and `git subtree push`.
  *
+ * `git push --dry-run`, or `-n`, sends nothing and is not a push here, unless
+ * `--no-dry-run` takes it back or a word of the push is made when the line
+ * runs. A command asked for its help (`git push --help`) runs nothing.
+ *
  * A push is judged where it would land, before any of the line runs. That
  * takes three things the words alone do not give: the repository's default
  * branch, the branch the repository will be on when the push runs, which an
@@ -295,15 +299,17 @@ function pushOption(typed) {
 
 /**
  * The words after `git push`, sorted: what it forces, whether it pushes every
- * branch, and the repository and refspecs it names. `unread` is true when a
+ * branch, whether it is a dry run (`--dry-run`, `-n`), and the repository and
+ * refspecs it names. `unread` is true when a
  * word is made at run time, so that the rest cannot be trusted to be all.
  * `matching` is for the commands that push every branch both sides have when
  * none is named: see `sendPack`.
  */
 export function readPush(args) {
-  const push = { force: false, everything: false, matching: false, tags: false, deletes: false, repository: null, refspecs: [], unread: false }
+  const push = { force: false, everything: false, matching: false, tags: false, deletes: false, dry: false, repository: null, refspecs: [], unread: false }
   const named = []
   let onlyNamed = false
+  let takenBack = false
   for (let i = 0; i < args.length; i += 1) {
     const word = args[i]
     const { text } = word
@@ -315,6 +321,8 @@ export function readPush(args) {
     } else if (text.startsWith('--')) {
       const equals = text.indexOf('=')
       const option = pushOption(equals === -1 ? text : text.slice(0, equals))
+      if (option === '--dry-run' && equals === -1) push.dry = true
+      if (text.startsWith('--no-d')) takenBack = true // `--no-dry-run`, under any beginning of the name
       if (option === '--force' || option === '--mirror') push.force = true
       if (option === '--all' || option === '--branches' || option === '--mirror') push.everything = true
       if (option === '--tags') push.tags = true
@@ -329,6 +337,7 @@ export function readPush(args) {
       for (let k = 1; k < text.length; k += 1) {
         if (text[k] === 'f') push.force = true
         if (text[k] === 'd') push.deletes = true
+        if (text[k] === 'n') push.dry = true
         if (text[k] === 'o') {
           if (k === text.length - 1) i += 1
           break
@@ -336,6 +345,8 @@ export function readPush(args) {
       }
     }
   }
+  // A dry run is one for certain only when nothing takes it back and no word is left to be made when the line runs.
+  push.dry = push.dry && !takenBack && !push.unread
   if (named.length) push.repository = named[0]
   push.refspecs = named.slice(1)
   if (push.refspecs.some((refspec) => refspec.text.startsWith('+'))) push.force = true
@@ -626,6 +637,9 @@ function resetHard(call, repos) {
  */
 export function gitGates(command, repos) {
   const call = gitCall(command)
+  // `git <command> --help` is `git help <command>`, and `git <command> -h` with nothing else prints its usage: neither runs the command.
+  const [first] = call.args
+  if (call.subcommand !== null && first?.exact && (first.text === '--help' || (first.text === '-h' && call.args.length === 1))) return []
   const findings = []
   const forges = call.made ? false : forgesRemote(call)
   if (forges === true) {
@@ -638,7 +652,9 @@ export function gitGates(command, repos) {
     findings.push(...unjudged('push-default-branch', call, "git's command is made when the line runs, so it cannot be told apart from a push to the default branch."))
   } else if (call.subcommand === 'push' || call.subcommand === 'send-pack' || call.subcommand === 'subtree') {
     const push = call.subcommand === 'push' ? readPush(call.args) : call.subcommand === 'send-pack' ? sendPack(call) : subtreePush(call)
-    if (push) findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
+    // `git push --dry-run` does everything except send the update, so it lands nowhere and overwrites nothing.
+    const rehearsal = call.subcommand === 'push' && push.dry
+    if (push && !rehearsal) findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
   } else if (call.subcommand === 'reset') {
     findings.push(...resetHard(call, repos))
   } else if (rewritesDefault(call)) {
