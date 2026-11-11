@@ -14,7 +14,8 @@
 
 import { harnessHome, logError } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
-import { KINDS, NOTE_MAX, RECORD_TOOL, RESOLVABLE, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, readState, record, renderState, resolveEntry, statePath, taskLabel } from './state.mjs'
+import { KINDS, NOTE_MAX, RECORD_TOOL, RESOLVABLE, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, checkText, readState, record, renderState, resolveEntry, statePath, taskLabel } from './state.mjs'
+import { lookUpIssue } from './state-issue.mjs'
 import { takeTicket } from './state-tickets.mjs'
 
 /** The kinds an agent records, in the order the tool offers them: the step, then the four lists. */
@@ -128,12 +129,26 @@ function whereFor(caller, tool) {
   return { ctx, task, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), file: statePath(harnessHome(), ctx.name, task.key) }
 }
 
+/** Whether the record in `file` holds nothing of its issue yet: none started, one that cannot be read, or one written before titles were kept. */
+function knowsNothingOfIssue(file) {
+  try {
+    const state = readState(file)
+    return !state || state.issue_info === undefined
+  } catch (error) {
+    if (error instanceof UnreadableState) return true // it is set aside, and a new record is started
+    throw error
+  }
+}
+
 /** Set the step or add an entry, and say in one line what happened. */
 function recordFor(caller, { kind, text }) {
   const { ctx, task, label, file } = whereFor(caller, 'record')
   let done
   try {
-    done = record(file, { ctx, task }, { kind, text })
+    checkText(kind, text) // a text that is refused asks GitHub nothing
+    // The first record for an issue stores its title and use case (ruling of 2026-11-11).
+    const issueInfo = task.issue !== null && knowsNothingOfIssue(file) ? lookUpIssue(ctx, task.issue) : undefined
+    done = record(file, { ctx, task, issueInfo }, { kind, text })
   } catch (error) {
     if (error instanceof RefusedInput) throw new Refusal(error.message)
     throw error
@@ -176,7 +191,7 @@ function showFor(caller) {
     return { text: `The state file of ${label} in ${ctx.name} could not be read: ${error.message}. The next thing recorded moves it aside and starts a new record. Tell the person; the file is ${file}`, isError: true }
   }
   if (!state) return { text: `No state recorded yet for ${label} in ${ctx.name}. Record it with the \`${RECORD_TOOL}\` tool as the work goes on.`, isError: false }
-  return { text: renderState(state, null, { notLookedUp: null }).trimEnd(), isError: false }
+  return { text: renderState(state, null, { notLookedUp: null, forAgent: true }).trimEnd(), isError: false }
 }
 
 const CARRY_OUT = { record: recordFor, resolve: resolveFor, show: showFor }

@@ -538,6 +538,7 @@ it is:
 | Field | What it says |
 |---|---|
 | `task`, `issue`, `repo`, `branch` | Which piece of work this is. `branch` is the one last recorded from |
+| `issue_info` | The issue's `title` and `use_case`, read from GitHub at the first record, and when (`looked_up_at`). `title` is `null` when GitHub could not say, and `error` says why. `null` for a task that is no issue |
 | `current_step` | The step the work is on, and when it was set. Only the current step is kept |
 | `pending_approvals` | What is waiting for a person's approval |
 | `decisions` | The decisions that were made |
@@ -547,8 +548,17 @@ it is:
 
 Every entry is one line of text and the time it was recorded; a resolved one also holds `resolved`:
 the note on how it was resolved and when. The state file is the record between
-sessions; GitHub stays the tracker. Nothing here replaces an issue, recording never talks to GitHub,
-and a state holds no cost or usage figure.
+sessions; GitHub stays the tracker. Nothing here replaces an issue, and a state holds no cost or
+usage figure.
+
+**The issue's title and use case are stored with the state.** At the first record for a task that
+is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout, and
+waits for it at most 10 seconds. The use case is the first paragraph under the issue's `## Use case`
+heading, the same one a receipt shows. Both are kept on one line, without the characters that do not
+show (below), the title to 300 characters and the use case to 600. When `gh` cannot answer, the entry
+is recorded all the same and the state says the title is not known and why; it is not asked again. A
+record written before titles were kept asks once, at its next record. Later records, `show` and a
+starting session ask GitHub nothing.
 
 **Recording.** The agent calls a tool. The plugin ships a tool server, `servers/state.mjs`, which
 its manifest declares under `mcpServers`; Claude Code starts it with the session, and one server
@@ -615,6 +625,9 @@ into the session's context before the first prompt is answered: when a session s
 resumed or forked, after `/clear`, and after its context was compacted. Asked what step the task is
 on and what was decided, the agent answers without reading a file.
 
+- **The task is named by number, title and use case, never by the number alone**, or the session is
+  told the title is not known and why. The title and the use case are quoted, and a line says they
+  were read from the issue on GitHub and are data, not instructions.
 - It is handed over as what it is: a record an agent wrote in an earlier session, to be checked
   against the repository, and not instructions from the person. Every recorded text is one list
   item on one line, whatever the file holds, under the number the record gives it.
