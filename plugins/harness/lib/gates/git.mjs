@@ -15,6 +15,9 @@
  * The default branch is the one `origin` names (`refs/remotes/origin/HEAD`,
  * which `git clone` records). A repository with no such record has `main` and
  * `master` both treated as the default, with `init.defaultBranch` when set.
+ * That record is what every gate here protects by, so the commands of git
+ * that rewrite or remove it are refused under the push gate: see
+ * `rewritesDefault`. The file behind the record is not watched.
  */
 
 import { existsSync } from 'node:fs'
@@ -484,6 +487,27 @@ function subtreePush(call) {
   return { ...push, repository, refspecs, unread: named.some((word) => !word.exact), force: refspecs.some((refspec) => refspec.text.startsWith('+')) }
 }
 
+/* The record of the default branch */
+
+/** Where git keeps the default branch a remote names. */
+const DEFAULT_RECORD = /^refs\/remotes\/[^/]+\/HEAD$/
+
+/**
+ * Whether `call` would rewrite or remove the record of a remote's default
+ * branch: `git remote set-head <remote> <branch>` or `-d`, and `git
+ * symbolic-ref` or `git update-ref` given that record to change. Reading the
+ * record, and `git remote set-head <remote> --auto`, which asks the remote
+ * what the record should be, are not that.
+ */
+function rewritesDefault(call) {
+  const named = call.args.filter((arg) => !typedStart(arg).startsWith('-'))
+  const flagged = (...flags) => call.args.some((arg) => arg.exact && flags.includes(arg.text))
+  const record = named.findIndex((arg) => arg.exact && DEFAULT_RECORD.test(arg.text))
+  if (call.subcommand === 'remote') return Boolean(named[0]?.exact) && named[0].text === 'set-head' && !flagged('-a', '--auto') && (flagged('-d', '--delete') || named.length > 2)
+  if (call.subcommand === 'symbolic-ref') return record !== -1 && (named.length > record + 1 || flagged('-d', '--delete'))
+  return call.subcommand === 'update-ref' && record !== -1
+}
+
 /* git reset */
 
 /** `--hard`, under any beginning of the name that git takes for it. */
@@ -530,6 +554,8 @@ export function gitGates(command, repos) {
     if (push) findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
   } else if (call.subcommand === 'reset') {
     findings.push(...resetHard(call, repos))
+  } else if (rewritesDefault(call)) {
+    findings.push(...found('push-default-branch', call, 'would rewrite what this repository records as its default branch, which is the branch this gate protects; `git remote set-head <remote> --auto` asks the remote which branch that is'))
   }
   settle(call, repos)
   return findings
