@@ -1856,3 +1856,34 @@ test('a subagent that only answered, sent right after the session changed branch
   assert.deepEqual(filed.agents.map((a) => [a.role, a.tools]), [['subagent', {}]])
   assert.equal(filed.counts.review_findings, 0, 'and what it reported is counted')
 })
+
+/**
+ * Bear's ruling of 2026-11-11 on a tool call the permission prompt refused:
+ * it is counted as a tool call and as a correction, but never as a file read,
+ * and its path never decides which checkout an agent worked in. A refused
+ * call did not run, so the agent neither read that file nor worked there.
+ */
+test('a file a person refused to let the agent read is not listed among the files read, though the refused call is still counted as a tool call and as a correction', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('look around')
+    .read(join(repo, 'note.txt'))
+    .rejectedTool('Read', { file_path: join(repo, 'secrets.env') })
+    .prompt('not that one; carry on')
+    .read(join(repo, 'note.txt'))
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.files_read, { 'note.txt': 2 }, 'the file the person refused was never read, so it is not among the files read')
+  assert.equal(receipt.counts.files_read, 1)
+  assert.deepEqual(main.tools, { Read: 3 }, 'the refused call is still a call the agent made')
+  assert.equal(receipt.counts.tool_calls, 3)
+  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 1, total: 1 }, 'and the refusal is still a correction')
+  assert.equal(receipt.counts.user_corrections, 1)
+  assert.ok(!JSON.stringify(receipt).includes('secrets.env'), 'the refused path is nowhere in the receipt')
+})
