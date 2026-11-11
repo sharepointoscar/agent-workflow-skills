@@ -107,7 +107,7 @@ const HALF_CHARACTER = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  */
 function brief(text, max) {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim()
-  return (line.length > max ? `${line.slice(0, max - 1)}…` : line).replace(HALF_CHARACTER, '�')
+  return (line.length > max ? `${line.slice(0, max - 1)}…` : line).replace(HALF_CHARACTER, '\uFFFD')
 }
 
 /**
