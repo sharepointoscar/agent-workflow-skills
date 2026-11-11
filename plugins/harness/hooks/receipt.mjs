@@ -108,7 +108,7 @@ function byLine(line, dirs) {
   const unfound = { root: null, name: line.repo, remote: line.repo.includes('/') ? line.repo : null, branch: null, head: null }
   if (line.issue !== undefined) {
     const ctx = same.find((c) => issueFromBranch(c.branch) === line.issue) ?? same[0] ?? unfound
-    return { ctx, task: { key: String(line.issue), issue: line.issue, branch: ctx.branch } }
+    return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch } }
   }
   const task = taskFor({ branch: line.branch })
   const ctx = same.find((c) => c.branch === line.branch) ?? (same[0] ? notCheckedOut(same[0], line.branch) : unfound)

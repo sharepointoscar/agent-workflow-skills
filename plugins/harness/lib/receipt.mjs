@@ -571,6 +571,7 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
     schema: SCHEMA,
     task: task.key,
     issue: task.issue,
+    feature: task.feature ?? null,
     repo: known ? known.repo : ctx.name,
     remote: known ? known.remote : ctx.remote,
     branch: known ? known.branch : ctx.branch,

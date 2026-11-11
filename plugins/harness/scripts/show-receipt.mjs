@@ -6,8 +6,8 @@
  *   node show-receipt.mjs [task] --compare <A> <B> [--offline]
  *
  * With no task it shows the receipt of the branch the current directory is on.
- * A task is an issue number (`7` or `#7`) or a branch name. This is what the
- * `/harness:receipt` command runs.
+ * A task is an issue number (`7` or `#7`), a feature number (`F013`) or a
+ * branch name. This is what the `/harness:receipt` command runs.
  *
  * `--post` also posts the summary as a comment on the task's GitHub issue.
  * Nothing is ever posted without it. Posting again replaces that comment
@@ -36,13 +36,14 @@ import { harnessHome } from '../lib/home.mjs'
 import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
 import { renderComparison, renderSummary } from '../lib/summary.mjs'
-import { NoTask, issueFromBranch, taskFor } from '../lib/task.mjs'
+import { NoTask, isFeatureNumber, taskFor } from '../lib/task.mjs'
 
 const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
        show-receipt.mjs [task] --compare <A> <B> [--offline]
        show-receipt.mjs --args-stdin
 
-  task          an issue number (7 or #7) or a branch name; default: the current branch
+  task          an issue number (7 or #7), a feature number (F013) or a branch name;
+                default: the current branch
   --json        print the receipt itself instead of the summary
   --offline     do not ask GitHub for the issue's title
   --post        also post the summary as a comment on the task's GitHub issue;
@@ -125,13 +126,14 @@ if (needsTask) {
   if (!ctx) fail('Not inside a git repository, so there is no task to show a receipt for.')
 }
 
-/** The task named on the command line, or the one the current branch names. */
+/** The task named on the command line (an issue number, a feature number or a branch), or the one the current branch names. */
 function chosenTask() {
   if (!positional.length) return taskFor(ctx)
   const named = positional[0]
   const number = /^#?(\d+)$/.exec(named)
-  const issue = number ? Number(number[1]) : issueFromBranch(named)
-  return { key: issue === null ? named : String(issue), issue, branch: number ? null : named }
+  if (number) return { key: String(Number(number[1])), issue: Number(number[1]), feature: null, branch: null }
+  if (isFeatureNumber(named)) return { key: named, issue: null, feature: named, branch: null }
+  return taskFor({ branch: named })
 }
 
 let task = null
@@ -140,10 +142,10 @@ if (needsTask) {
     task = chosenTask()
   } catch (error) {
     if (!(error instanceof NoTask)) throw error
-    fail(`${error.message}\nTo see a receipt from here, name the task: an issue number (7 or #7) or a branch name.`)
+    fail(`${error.message}\nTo see a receipt from here, name the task: an issue number (7 or #7), a feature number (F013) or a branch name.`)
   }
 }
-const taskName = () => (task.issue !== null ? `#${task.issue}` : task.branch ? `the branch ${task.branch}` : task.key)
+const taskName = () => (task.issue !== null ? `#${task.issue}` : task.feature ? `feature ${task.feature}` : task.branch ? `the branch ${task.branch}` : task.key)
 
 /** The receipt in `file`, or the reason it cannot be shown, said by `missing()` when there is no such file. */
 function readReceipt(file, missing) {
@@ -176,9 +178,9 @@ if (sides) {
 }
 
 const file = receiptPath(harnessHome(), ctx.name, task.key)
-const receipt = readReceipt(file, () => `No receipt yet for ${task.issue === null ? task.key : `#${task.issue}`} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
+const receipt = readReceipt(file, () => `No receipt yet for ${task.issue !== null ? `#${task.issue}` : task.feature ? `feature ${task.feature}` : task.key} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
 
-if (post && receipt.issue === null) fail(`This receipt is filed under ${receipt.branch ? `the branch ${receipt.branch}` : receipt.task}, which has no issue number, so there is no issue to post it to.`)
+if (post && receipt.issue === null) fail(`This receipt is filed under ${receipt.feature ? `the feature number ${receipt.feature}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task}, which has no issue number, so there is no issue to post it to.`)
 
 if (flags.has('--json')) {
   process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`)

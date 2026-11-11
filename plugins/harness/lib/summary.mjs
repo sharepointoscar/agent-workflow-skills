@@ -24,6 +24,10 @@ function headline(receipt, issue) {
     if (!issue) return [`Change receipt for #${receipt.issue}`, "The issue's title was not looked up (--offline)."]
     return [`Change receipt for #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
+  if (receipt.feature) {
+    const named = receipt.branch ? `the branch ${receipt.branch} is named for it` : 'the task is named for it'
+    return [`Change receipt for feature ${receipt.feature}`, `${receipt.feature} is a feature number, not an issue: ${named}, so this receipt is filed under the feature number.`]
+  }
   if (receipt.branch) {
     return [`Change receipt for branch ${receipt.branch}`, 'No issue number was found in the branch name, so this receipt is filed under the branch name.']
   }
@@ -86,11 +90,13 @@ export function renderSummary(receipt, issue = null) {
   return `${lines.join('\n')}\n`
 }
 
-const nameOf = (receipt) => `${receipt.issue !== null ? `#${receipt.issue}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task} in ${receipt.remote ?? receipt.repo}`
+/** What a receipt is the receipt of: an issue by its number, a feature by its number, else the branch. */
+const taskOf = (receipt) => (receipt.issue !== null ? `#${receipt.issue}` : receipt.feature ? `feature ${receipt.feature}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task)
+const nameOf = (receipt) => `${taskOf(receipt)} in ${receipt.remote ?? receipt.repo}`
 
 /** The headline of a comparison: the task, by number, title and use case when GitHub was asked. */
 function comparedTask(receipt, issue) {
-  if (receipt.issue === null) return [`Comparing two runs of ${receipt.branch ? `the branch ${receipt.branch}` : receipt.task}`]
+  if (receipt.issue === null) return [`Comparing two runs of ${taskOf(receipt)}`]
   if (issue?.title) return [`Comparing two runs of #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
   if (!issue) return [`Comparing two runs of #${receipt.issue}`]
   return [`Comparing two runs of #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]

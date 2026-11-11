@@ -1,8 +1,9 @@
 /**
  * Which task a piece of work belongs to.
  *
- * The task is the GitHub issue the branch is named for. A branch named for no
- * issue is its own task, under its own name. A detached HEAD names no task.
+ * The task is the GitHub issue the branch is named for, or the feature number
+ * it is named for. A branch named for neither is its own task, under its own
+ * name. A detached HEAD names no task.
  */
 
 import { createHash } from 'node:crypto'
@@ -35,6 +36,24 @@ export function issueFromBranch(branch) {
   return match ? Number(match[1]) : null
 }
 
+const FEATURE_AFTER_PREFIX = new RegExp(`^(?:${WORK_PREFIXES.join('|')})/(F\\d+)(?=[-_/]|$)`)
+
+/** A feature number as it is written: a capital `F` and digits, `F013`. */
+export const isFeatureNumber = (text) => /^F\d+$/.test(text)
+
+/**
+ * The feature number in a branch name, or `null`.
+ *
+ * A feature number is a capital `F` and digits. It is read from the same
+ * place an issue number is: the part right after a work prefix, followed by a
+ * separator or the end. `feat/F013-openapi-spec` and `fix/F013-typo` name the
+ * feature `F013`. It is a feature, not an issue: nothing about it is asked of
+ * GitHub. `feat/FND-web-stack`, `feat/f013-x` and `F013-x` name none.
+ */
+export function featureFromBranch(branch) {
+  return FEATURE_AFTER_PREFIX.exec(branch ?? '')?.[1] ?? null
+}
+
 /**
  * Thrown when work cannot be filed because nothing names its task. It is a
  * reason, not a fault: a hook logs it and writes nothing.
@@ -49,14 +68,16 @@ export const DETACHED = 'HEAD is on no branch (a detached HEAD), so nothing here
 /**
  * The task for a repository context from `repoContext()`.
  *
- * `key` is what the task is filed under: the issue number, or the branch
- * name. On a detached HEAD there is no branch and so no task: `NoTask` is
- * thrown, and nothing is filed.
+ * `key` is what the task is filed under: the issue number, else the feature
+ * number, else the branch name. `issue` and `feature` are `null` for a task
+ * that is not one. On a detached HEAD there is no branch and so no task:
+ * `NoTask` is thrown, and nothing is filed.
  */
 export function taskFor({ branch }) {
   if (!branch) throw new NoTask(DETACHED)
   const issue = issueFromBranch(branch)
-  return { key: issue === null ? branch : String(issue), issue, branch }
+  const feature = issue === null ? featureFromBranch(branch) : null
+  return { key: issue !== null ? String(issue) : (feature ?? branch), issue, feature, branch }
 }
 
 /** The two forms of the line that names a task, as they are shown to a person. */
