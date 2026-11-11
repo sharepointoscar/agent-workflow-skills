@@ -87,3 +87,20 @@ test('when a mechanical rule refuses a command a gate would only ask about, the 
   assert.equal(start(rules, box, bash(repo, 'gh pr merge 1 --merge')).decision, null)
   assert.equal(start(gates, box, bash(repo, 'gh pr merge 1 --merge')).decision, 'ask')
 })
+
+test('Claude Code asks the gates hook before a file is written too, and the hook as registered refuses a Write of the person-wide settings file', (t) => {
+  const [handler, ...more] = registered('gates.mjs')
+  assert.ok(handler, 'the gates hook is registered')
+  assert.equal(more.length, 0, 'once, for every tool it is about')
+  for (const tool of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']) assert.equal(runsFor(handler, tool), true, `it is started for ${tool}`)
+  for (const tool of ['Read', 'Grep', 'Glob', 'Agent', 'WebFetch', 'BashOutput']) assert.equal(runsFor(handler, tool), false, `it is not started for ${tool}, which it has nothing to say about`)
+
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const settings = join(box.harnessHome, 'config.json')
+  const call = (tool_name, tool_input) => ({ session_id: 's', cwd: repo, hook_event_name: 'PreToolUse', tool_name, tool_input, permission_mode: 'bypassPermissions' })
+  const refused = start(handler, box, call('Write', { file_path: settings, content: '{"gates":{"pr-merge":"off"}}' }))
+  assert.equal(refused.decision, 'deny')
+  assert.match(refused.reason, /`harness-settings`/)
+  assert.equal(start(handler, box, call('Write', { file_path: join(repo, 'notes.txt'), content: 'x' })).decision, null, 'and says nothing about any other file')
+})
