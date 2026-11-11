@@ -278,3 +278,21 @@ test('a person who asks for the state sees the issue by number, title and use ca
   record(box, repo, 'show', '--offline')
   assert.equal(box.ghCalls().length, asked)
 })
+
+test('a person is told plainly when a task has no state yet, or when they are not in a repository', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/11-nothing-recorded')
+
+  const none = state(box, repo, 'show', '--offline')
+  assert.equal(none.status, 1)
+  assert.equal(none.stdout, '')
+  assert.match(none.stderr, /^No state recorded yet for issue #11 in shop\. /)
+  assert.ok(none.stderr.includes(stateFile(box, 'shop', '11')), 'and where it was looked for')
+
+  for (const args of [['show'], ['decision', 'Recorded outside any repository']]) {
+    const outside = state(box, box.folder('not-a-repo'), ...args)
+    assert.equal(outside.status, 1)
+    assert.match(outside.stderr, /^Not inside a git repository, so there is no task to keep state for\.\n$/)
+  }
+  assert.deepEqual(box.files(), [])
+})
