@@ -1,0 +1,85 @@
+/**
+ * #10 · [Task] A new session inherits the state of the task, not a retelling.
+ *
+ * The hook that hands a starting session the recorded state of its task. It is
+ * run here as the child process Claude Code starts, in a real repository,
+ * against a state file the real command wrote. Nothing is mocked.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const STATE_HOOK = join(PLUGIN_ROOT, 'hooks', 'state.mjs')
+const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
+const SESSION = '33333333-4444-4555-8666-777777777777'
+
+/** What Claude Code keeps inline: a longer string is replaced by a file path and a preview (hooks reference). */
+const CLAUDE_CODE_INLINE_MAX = 10000
+
+/** Run the state command in `cwd`, the way an agent's Bash call does. */
+function record(box, cwd, ...args) {
+  const run = spawnSync(process.execPath, [STATE_COMMAND, ...args], { cwd, env: box.env, encoding: 'utf8' })
+  assert.equal(run.status, 0, `state ${args[0]} failed: ${run.stderr}`)
+  return run
+}
+
+/**
+ * Start a session in `cwd` the way Claude Code does: the SessionStart payload
+ * on the hook's stdin (fields as the hooks reference lists them; `source` is
+ * `startup`, `resume`, `clear`, `compact` or `fork`).
+ */
+function startSession(box, cwd, source = 'startup', { env = {}, hook = STATE_HOOK } = {}) {
+  const payload = {
+    session_id: SESSION,
+    transcript_path: join(box.projects, 'project', `${SESSION}.jsonl`),
+    cwd,
+    hook_event_name: 'SessionStart',
+    source,
+    model: 'claude-test-model-1',
+  }
+  return spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: existsSync(cwd) ? cwd : box.root })
+}
+
+/**
+ * What the hook put into the session's context, or `null` when it added
+ * nothing. Whatever it did, the session started: it exited 0, wrote nothing to
+ * stderr, and anything on stdout is the one shape Claude Code reads context
+ * from.
+ */
+function contextOf(run) {
+  assert.equal(run.status, 0, `the hook must exit 0 so the session can start; stderr: ${run.stderr}`)
+  assert.equal(run.stderr, '', 'the hook writes nothing to stderr')
+  if (run.stdout === '') return null
+  const out = JSON.parse(run.stdout)
+  assert.deepEqual(Object.keys(out), ['hookSpecificOutput'])
+  assert.deepEqual(Object.keys(out.hookSpecificOutput), ['hookEventName', 'additionalContext'])
+  assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart')
+  assert.equal(typeof out.hookSpecificOutput.additionalContext, 'string')
+  return out.hookSpecificOutput.additionalContext
+}
+
+const stateFile = (box, repo, task) => join(box.harnessHome, 'state', repo, `${task}.json`)
+
+test('a new session on a branch named for an issue is handed the current step and the decisions recorded earlier, with no file left for the agent to read', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'Keep one state file per task, not one per session')
+  record(box, repo, 'decision', 'File the state under the same task as the receipt')
+  record(box, repo, 'step', 'Writing the hook that hands the state to a new session')
+
+  const context = contextOf(startSession(box, repo))
+
+  assert.ok(context, 'the state was put into the context of the new session')
+  assert.match(context, /^Current step \(set \d{4}-\d\d-\d\dT[\d:.]+Z\): Writing the hook that hands the state to a new session$/m)
+  assert.match(context, /^Decisions \(2\):\n- Keep one state file per task, not one per session\n- File the state under the same task as the receipt$/m, 'both decisions, oldest first')
+  assert.match(context, /issue #10/, 'names the task the branch is named for')
+  assert.match(context, /repository shop/)
+  assert.match(context, /recorded/i, 'says this is a record')
+  assert.match(context, /not instructions from the person/, 'and that a record is not an instruction')
+  assert.ok(context.length <= CLAUDE_CODE_INLINE_MAX, 'short enough that Claude Code hands it over whole instead of pointing at a file')
+  assert.ok(!context.includes(stateFile(box, 'shop', '10')), 'the agent is given the state itself, not the path of a file to go and read')
+})
