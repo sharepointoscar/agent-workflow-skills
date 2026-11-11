@@ -428,3 +428,19 @@ test('an agent that puts quotes around its text finds it stored without them, as
   assert.equal(nothing.status, 2, 'a pair of quotes with nothing in it is nothing to record')
   assert.match(nothing.stderr, /^Nothing was given to record as the decision\.\n$/)
 })
+
+test('a state record is never said to be filed under a commit, because nothing is filed under one', (t) => {
+  // Ruling of 2026-11-11: on a detached HEAD nothing is filed, so the sentence
+  // that said a state was "filed under the commit" could never be true. It
+  // could only be shown for a record whose branch is missing, as here.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'chore/tidy-docs')
+  record(box, repo, 'decision', 'Recorded on a branch named for no issue')
+  const file = stateFile(box, 'shop', fileSafe('chore/tidy-docs'))
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), branch: null }))
+
+  const shown = record(box, repo, 'show', '--offline')
+
+  assert.match(shown.stdout, /^State of chore\/tidy-docs\n\n- Repository: shop\n/, 'the task is named, and nothing is said about where it is filed')
+  assert.ok(!/commit/i.test(shown.stdout), 'no line of it speaks of a commit')
+})
