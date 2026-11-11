@@ -469,7 +469,7 @@ with a top-level key for each concern.
 
 ### Approval gates
 
-Some commands cost the person, not the agent, when they were a mistake. A hook reads every Bash
+Some commands leave the person, not the agent, to live with a mistake. A hook reads every Bash
 command before it runs, in the session and in every subagent, and holds those. A gate set to `ask`
 makes Claude Code prompt the person in any permission mode, bypass included; in a run with nobody
 there to answer, the command does not run and the agent is told to wait for a person. A gate set to
