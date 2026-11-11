@@ -104,3 +104,41 @@ test('Claude Code asks the gates hook before a file is written too, and the hook
   assert.match(refused.reason, /`harness-settings`/)
   assert.equal(start(handler, box, call('Write', { file_path: join(repo, 'notes.txt'), content: 'x' })).decision, null, 'and says nothing about any other file')
 })
+
+test('a gates hook that cannot start stops the call instead of letting it through, and a gates hook with nothing to say is not a failure: it exits 0 at once and prints nothing', (t) => {
+  const entries = registered('gates.mjs')
+  assert.ok(entries.length >= 1, 'the gates hook is registered')
+  // Claude Code lets a call go ahead when its hook fails to start or runs out of time, unless the entry says otherwise.
+  for (const handler of entries) {
+    assert.equal(handler.onFailure, 'block', `the gates entry for ${handler.matcher} stops the call when the hook cannot start or does not answer in time`)
+    assert.equal(handler.timeout, 30, 'and is given 30 seconds to answer, which is what the README says')
+  }
+  for (const tool of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+    assert.ok(entries.some((handler) => runsFor(handler, tool) && handler.onFailure === 'block'), `no entry lets a ${tool} call through when the hook is broken`)
+  }
+
+  // The setting bites only when the hook is broken. With nothing to say, and with input it cannot read, the hook is a success with no answer.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const call = (tool_name, tool_input) => ({ session_id: 's', cwd: repo, hook_event_name: 'PreToolUse', tool_name, tool_input, permission_mode: 'bypassPermissions' })
+  const quiet = [
+    ['an ungated Bash command', JSON.stringify(bash(repo, 'ls -la'))],
+    ['a file written in the repository', JSON.stringify(call('Write', { file_path: join(repo, 'notes.txt'), content: 'x' }))],
+    ['an edit in the repository', JSON.stringify(call('Edit', { file_path: join(repo, 'note.txt'), old_string: 'first', new_string: 'second' }))],
+    ['a tool it knows nothing of', JSON.stringify(call('SomeOtherTool', { anything: true }))],
+    ['input that is not JSON', 'not json'],
+    ['no input at all', ''],
+  ]
+  for (const handler of entries) {
+    const args = handler.args.map((arg) => arg.replace(ROOT, PLUGIN_ROOT))
+    for (const [what, input] of quiet) {
+      const began = Date.now()
+      const done = spawnSync(handler.command, args, { input, env: box.env, encoding: 'utf8', cwd: repo })
+      const took = Date.now() - began
+      assert.equal(done.status, 0, `${what}: exit 0, which Claude Code reads as a hook that worked; stderr: ${done.stderr}`)
+      assert.equal(done.stdout, '', `${what}: nothing printed, so there is no answer to parse`)
+      assert.equal(done.stderr, '', `${what}: nothing on stderr`)
+      assert.ok(took < (handler.timeout * 1000) / 10, `${what}: answered in ${took} ms, a small part of its ${handler.timeout} s`)
+    }
+  }
+})
