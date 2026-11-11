@@ -1199,12 +1199,13 @@ test('a commit that failed, or one made where the session is, does not move a su
 })
 
 test('a HARNESS-TASK line that opens a session\'s first prompt files the session, and the subagents that worked in its directory, under the task it names', (t) => {
+  // The session runs in another repository than the one its line names, so
+  // the line names the host too. Ruling of 2026-11-11: the host is part of
+  // the key, a line takes it from the checkout the agent is in or commits
+  // to, and the `host/owner/repo` form is for the rest.
+  const work = { brief: 'Look at the worktree and report.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) }
   const box = sandbox(t)
-  const session = orchestrated(box, {
-    sessionPrompt: 'HARNESS-TASK acme/tools#7\nBuild the fix from here.',
-    brief: 'Look at the worktree and report.',
-    calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')),
-  })
+  const session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.', ...work })
 
   ended(session.subagentStop())
   ended(session.stop())
@@ -1212,6 +1213,21 @@ test('a HARNESS-TASK line that opens a session\'s first prompt files the session
   assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'nothing is filed under the branch the session happened to be on')
   assert.deepEqual(rolesIn(box, 'receipts/github.com/acme/tools/7.json').sort(), ['main', 'subagent'])
   assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').counts.user_prompts, 1)
+  assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').branch, 'wt/7-fix', 'the checkout the subagent found says the branch for both')
+
+  // Without the host in the line each agent is filed by what it can tell.
+  // The subagent worked in a checkout, whose remote says the host. The
+  // session's own agent did not, so nothing tells it the host: it is filed by
+  // owner and name alone, and still not under the branch it happened to be on.
+  const other = sandbox(t)
+  const unnamed = orchestrated(other, { sessionPrompt: 'HARNESS-TASK acme/tools#7\nBuild the fix from here.', ...work })
+  ended(unnamed.subagentStop())
+  assert.deepEqual(other.receiptFiles(), ['receipts/github.com/acme/tools/7.json'])
+  ended(unnamed.stop())
+  assert.deepEqual(other.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/github.com/acme/tools/7.json'])
+  assert.deepEqual(rolesIn(other, 'receipts/github.com/acme/tools/7.json'), ['subagent'])
+  assert.deepEqual(rolesIn(other, 'receipts/acme/tools/7.json'), ['main'])
+  assert.deepEqual([other.readReceipt('receipts/acme/tools/7.json').host, other.readReceipt('receipts/acme/tools/7.json').counts.user_prompts], [null, 1])
 })
 
 test('a subagent that only inherits its session\'s HARNESS-TASK line is filed where its commits landed when that is another repository, and its own line still comes first', (t) => {
