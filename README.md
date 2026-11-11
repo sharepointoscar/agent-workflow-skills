@@ -472,7 +472,9 @@ with a top-level key for each concern.
 An agent that runs a failed command again and gets the same failure is not trying anything new. The
 harness counts the failures of each Bash command, for the session and its subagents together, and
 once the same command has failed three times in a row with the same error it refuses the next
-identical attempt before it runs. The agent reads this where the command's output would have been:
+identical attempt before it runs. A command that keeps failing with different errors is stopped by a
+backstop, after ten failures in a row. The agent reads this where the command's output would have
+been:
 
 ```
 Refused by the harness: this command was not run.
@@ -487,10 +489,27 @@ A refused attempt is not a failure, so every further identical attempt is refuse
 success of the command starts its count again. So does a failure with a different error, which
 counts as the first of its kind. A new session starts at zero.
 
-A command that Claude Code moved to the background has neither failed nor succeeded, so its count
-stays where it was. That is a command the agent started in the background, and a command that ran
-out of time, which Claude Code moves there without reporting a failure. However it ends there, it is
-not counted, because no hook is told.
+**The backstop** stops a command that keeps failing whatever its errors are. Once the same command
+has failed 10 times in a row, with any errors, the next attempt is refused as well, and the refusal
+says which of the two stopped it:
+
+```
+Refused by the harness: this command was not run.
+
+Retry backstop: this command has failed 10 times in a row in this session, and the backstop is 10, so it is not tried again. The errors were not all the same, which is why the limit of 3 identical attempts did not stop it.
+Command: make deploy
+Last error: Exit code 1 Error: listen EADDRINUSE: address already in use 127.0.0.1:51951
+Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach. A reply from the person lets it be tried again.
+```
+
+A success of the command starts the ten again, and a person's reply releases it exactly as it
+releases the limit of three.
+
+A command that ran out of time has failed, with `timed out` as its error, so three in a row stop it.
+Claude Code moves such a command to the background and reports it done, with the time it was given;
+the harness counts that as a failure. A command the agent started in the background has neither
+failed nor succeeded, so its count stays where it was: however it ends there, no hook is told. A
+command the person interrupts is not counted either.
 
 **The same command** is the same line in the same directory, whatever its spacing outside quotes.
 `ls  x` and `ls x` are one command; `ls "a  b"` and `ls "a b"` are two; `npm test` in `api/` and
@@ -519,7 +538,8 @@ written any other way. Only the first 64,000 characters of an error are compared
 **A person replying** is what lets a stopped command be tried again. The refusal sends the agent to
 a person; when that person sends the next message in the session, each command that was stopped
 before the message gets its attempts back the next time it is asked for, and three more failures
-with the same error stop it again. A command that was not yet stopped keeps its count. A reply
+with the same error, or ten in a row, stop it again. A command that was not yet stopped keeps its
+count. A reply
 releases only what failed before it, so the prompt that starts a run releases nothing that fails
 during the run: a headless session stays stopped until it is resumed with a new prompt,
 `claude -p --resume <session-id> "…"`.
@@ -550,22 +570,47 @@ releases nothing, however many arrive.
 { "retry": { "limit": 3 } }
 ```
 
-It is read each time a command that has failed before is asked for again, so a change holds at once.
-A repository's `.claude/harness.json` can lower the limit for that repository and can never raise it
-or switch it off, because it is a file an agent working there can write. A setting that cannot be
-used leaves the limit where it was: a repository asking for more, a value that is not a limit, a
-mistyped key, a file that is not JSON. The next refusal says what was not used and tells the agent to
-tell you.
+The backstop is another, `retry.backstop`, with the same values, and both can stand in the one
+`retry` object:
+
+```json
+{ "retry": { "backstop": 10 } }
+```
+
+Each is read each time a command that has failed before is asked for again, so a change holds at
+once. A repository's `.claude/harness.json` can lower either for that repository and can never raise
+one or switch it off, because it is a file an agent working there can write. A setting that cannot be
+used leaves the number where it was: a repository asking for more, a value that is neither a whole
+number of 1 or more nor `"off"`, a mistyped key, a file that is not JSON. The next refusal says what
+was not used and tells the agent to tell you.
 
 **To let a stopped command run again** in the same session, reply in it. Without replying, raise
-`retry.limit` in `~/.claude/harness/config.json`, or delete the session's record.
+`retry.limit` in `~/.claude/harness/config.json`, or `retry.backstop` when that is what stopped it,
+or delete the session's record.
 
 **The record** of a session is one file, `~/.claude/harness/retry/<session>.json`, readable by you
 alone; nothing is written in the repository. It keeps the first 240 characters of each command and
 the first 300 of its last error, for the hundred commands that failed most recently, and a mark of
-fixed length in place of the error that is compared. For up to eight prompts it has not yet told
-apart it keeps the id, the time and the path of the transcript, never the text. Records that have
-not changed for more than a week are removed when a new session makes its first Bash call.
+fixed length in place of the error that is compared. For each it counts `failures`, the failures in
+a row with its last error, and `in_a_row`, the failures in a row with any error. For up to eight
+prompts it has not yet told apart it keeps the id, the time and the path of the transcript, never
+the text. Records that have not changed for more than a week are removed when a new session makes
+its first Bash call. A record written before the backstop existed keeps working: each command in it
+is read as having failed in a row as many times as it failed with the same error.
+
+**When the harness home cannot be written in**, nothing is counted, and the error log, which is
+kept in that same home, gets nothing either. So the first Bash call of each session shows you a
+message, once in each session, which the agent does not read:
+
+```
+The harness cannot write in its home, ~/.claude/harness (EACCES), so the retry limit counts no failures in this session, and nothing goes into the harness error log, which is kept there too. Commands still run. Make the folder writable, or set HARNESS_HOME to one that is.
+```
+
+When only the folder of counts is the trouble and the error log can still be written, the message
+says where the error is instead. Commands still run, and a command stopped before the home became
+read-only stays refused. To say it only once, the hook leaves an empty file named
+`claude-harness-told-<hash>` in the system's temporary folder; where even that cannot be made, the
+message comes with every Bash call rather than never.
 
 Things that look wrong and aren't, for the retry limit:
 
@@ -574,19 +619,23 @@ Things that look wrong and aren't, for the retry limit:
 - **A test command is refused although the code changed in between.** Its last three runs failed
   with the same error, so the edits did not change the outcome. A run that fails differently starts
   the count again at one.
-- **A command that fails every time is never refused.** Each failure differs from the one before in
-  something that is not set aside: a count, a line number, a random port, a time written with no
-  unit, an id that is neither a UUID nor a long hexadecimal number. Or two errors take turns. The
-  limit stops the same failure repeating; it does not stop a command that keeps failing in new ways.
-- **A command that hangs is never refused.** Claude Code moves a command that ran out of time to the
-  background and reports no failure, so there is nothing to count. The same holds for a command the
-  agent starts in the background.
+- **A command that fails every time is refused only after ten.** Each failure differs from the one
+  before in something that is not set aside: a count, a line number, a random port, a time written
+  with no unit, an id that is neither a UUID nor a long hexadecimal number. Or two errors take turns.
+  The limit of three stops the same failure repeating; a command that keeps failing in new ways runs
+  until the backstop stops it.
+- **A command is refused after it ran out of time three times, though it printed no error.** Running
+  out of time is a failure, and its error is `timed out` whatever time was given. A longer `timeout`
+  is the same command, because the time is not part of the command line. A command that ran out of
+  time and then finishes in the background does not start its count again: no hook is told how it
+  ended.
 - **Two errors that read differently count as the same.** They differ only in what is set aside:
   `timeout after 5s` and `timeout after 30s` are one error, and so are two files in any folder named
   `tmp`, two request ids, and two digests. A test that compares digests and fails with a different
   wrong one after every edit reads as the same failure three times.
 - **A stopped command ran again and nobody changed a setting.** A person replied in the session. The
-  record says so: the command has `released_at`, and `failures` is 0 until it fails again.
+  record says so: the command has `released_at`, and `failures` and `in_a_row` are 0 until it fails
+  again.
 - **You replied and the command is still refused.** It was stopped after your reply, which releases
   only what failed before it; or the transcript did not show that a person sent the prompt, and
   `~/.claude/harness/logs/errors.log` says so. Reply again.
@@ -601,7 +650,8 @@ Things that look wrong and aren't, for the retry limit:
   a new session makes a Bash call.
 - **Nothing was refused when the hook broke, or when the record was damaged.** A retry hook that
   cannot count lets the command run and writes why to `~/.claude/harness/logs/errors.log`. A record
-  it cannot read is started again from zero.
+  it cannot read is started again from zero. A home it cannot write in is said once in each session,
+  as above.
 
 ### Settings
 
