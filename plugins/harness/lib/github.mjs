@@ -9,20 +9,23 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 
 const USE_CASE_MAX = 300
+const SENTENCE_MAX = 600
 
 /**
- * `text` if it fits in `max` characters; otherwise as many whole sentences as
- * fit, or, when even the first is too long, its words up to the limit.
+ * `text` cut to whole sentences: the first one always, then as many more as
+ * keep the total within `max` characters. Only a first sentence longer than
+ * `SENTENCE_MAX` is cut inside, at a word.
  */
 function fit(text, max = USE_CASE_MAX) {
   if (text.length <= max) return text
-  let kept = ''
-  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-    const next = kept ? `${kept} ${sentence}` : sentence
-    if (next.length > max) break
-    kept = next
+  const [first, ...rest] = text.split(/(?<=[.!?])\s+/)
+  if (first.length > SENTENCE_MAX) return `${first.slice(0, first.lastIndexOf(' ', SENTENCE_MAX))}…`
+  let kept = first
+  for (const sentence of rest) {
+    if (kept.length + 1 + sentence.length > max) break
+    kept = `${kept} ${sentence}`
   }
-  return kept || `${text.slice(0, text.lastIndexOf(' ', max))}…`
+  return kept
 }
 
 /**
