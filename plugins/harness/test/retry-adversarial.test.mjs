@@ -219,3 +219,32 @@ test('an agent in a real loop is stopped although every failure carries a fresh 
     assert.equal(agent.ask('make release'), null, `${what}: so the next attempt is let through`)
   })
 })
+
+test('two commands that differ only inside quotes are two commands: an agent stopped on one is not stopped on the other, whether what differs is a word, the case of a letter, a tab for a space, or spacing beside a quote mark that is part of the text', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const NOT_FOUND = 'Exit code 2\ngrep: app.log: No such file or directory'
+  const pairs = {
+    'another word': ['grep "cart total" app.log', 'grep "cart totals" app.log'],
+    'the case of a letter': ['grep "Error" app.log', 'grep "error" app.log'],
+    'two spaces for one, in double quotes': ['grep "cart  total" app.log', 'grep "cart total" app.log'],
+    'two spaces for one, in single quotes': ["grep 'cart  total' app.log", "grep 'cart total' app.log"],
+    'a tab for a space': ['grep "cart\ttotal" app.log', 'grep "cart total" app.log'],
+    'spacing after a quote mark written with a backslash': ['grep "say \\"hi\\"  there" app.log', 'grep "say \\"hi\\" there" app.log'],
+    'spacing after an apostrophe inside double quotes': ['grep "it\'s  here" app.log', 'grep "it\'s here" app.log'],
+  }
+
+  Object.entries(pairs).forEach(([what, [first, second]], n) => {
+    const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    agent.failed(first, 3, { error: NOT_FOUND })
+    agent.refused(first, `${what}: the first command is stopped`)
+    assert.equal(agent.ask(second), null, `${what}: the second is another command, and is let through`)
+    agent.failed(second, 2, { error: NOT_FOUND })
+    assert.equal(agent.ask(second), null, `${what}: it has a count of its own, which stands at two`)
+  })
+
+  // Outside the quotes, spacing is no difference at all.
+  const agent = session(box, repo)
+  agent.failed('grep "cart total" app.log', 3, { error: NOT_FOUND })
+  agent.refused('grep   "cart total"\tapp.log  ', 'the same command however it is spaced outside the quotes')
+})
