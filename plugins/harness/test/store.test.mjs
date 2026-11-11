@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -394,3 +394,72 @@ test('twenty writers started together each add to the same file, and not one add
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 200 })
   assert.deepEqual(readdirSync(dirname(file)), ['7.json'], 'no lock and no temporary file is left beside it')
 })
+
+test('a lock left by a writer that is gone, which cannot be removed, neither holds the next writer nor makes it spin: it gives up at once, says which lock could not be removed and what to do, and a session\'s stop writes that to the error log', async (t) => {
+  // Receipts, state and the retry records are all written through this lock.
+  // A left-over lock is taken over by removing it. Where that cannot be done,
+  // trying again changes nothing: the writer has to stop, well inside the time
+  // it was told to wait, and leave a reason a person can act on.
+  const cannotBeRemoved = {
+    // The lock folder lets nothing in it be removed. (An account that may do anything is not stopped by that, so this one is left out for it.)
+    ...(process.getuid?.() === 0 ? {} : {
+      'a lock folder that is read-only': async (file) => {
+        const dead = holder(file)
+        await dead.held
+        dead.child.kill('SIGKILL')
+        await dead.ended
+        chmodSync(`${file}.lock`, 0o500)
+        // Given back before the sandbox is cleared away, which could not remove it either.
+        return () => chmodSync(`${file}.lock`, 0o700)
+      },
+    }),
+    // What is named like an owner record is a folder: it cannot be read as one, and cannot be removed as a file.
+    'an owner record that is a folder': async (file) => {
+      mkdirSync(join(`${file}.lock`, 'owner-999999-0123456789ab'), { recursive: true })
+      age(`${file}.lock`)
+      return () => {}
+    },
+  }
+
+  for (const [what, leave] of Object.entries(cannotBeRemoved)) {
+    const box = sandbox(t)
+    const file = lockedFile(box)
+    const giveBack = await leave(file)
+    try {
+      check(what, box, file)
+    } finally {
+      giveBack()
+    }
+  }
+})
+
+/** What the next writer, and then the stop of a session, do about the lock of `file` that cannot be removed. */
+function check(what, box, file) {
+  const before = readdirSync(`${file}.lock`)
+
+  const next = addOne(file, { waitMs: 4000 })
+
+  assert.equal(next.hung, false, `${what}: the writer ended by itself (signal ${next.signal})`)
+  assert.equal(next.status, 1, `${what}: and it failed, since nothing could be written`)
+  assert.ok(next.tookMs < 2000, `${what}: at once, not after trying for all the time it was given (${next.tookMs} ms of 4000)`)
+  assert.ok(next.stderr.startsWith(`could not lock ${file}: `), `${what}: the reason is a sentence about the lock, not the system's own error: ${next.stderr}`)
+  assert.ok(next.stderr.includes(`${file}.lock`), `${what}: it names the lock: ${next.stderr}`)
+  assert.match(next.stderr, /could not be removed \(E[A-Z]+: /, `${what}: says it could not be removed, and why: ${next.stderr}`)
+  assert.match(next.stderr, /Remove it, and the next write goes through\./, `${what}: and what to do: ${next.stderr}`)
+  assert.equal(existsSync(file), false, `${what}: nothing was written without the lock`)
+  assert.deepEqual(readdirSync(`${file}.lock`), before, `${what}: the lock is left as it was`)
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json.lock'], `${what}: and the writer left nothing of its own beside it`)
+
+  // The same lock, met by the stop of a session.
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  const payload = stopPayload({ sessionId: SESSION, transcriptPath: session.paths.main, cwd: repo })
+  const stopped = spawnSync(process.execPath, [RECEIPT_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: repo, timeout: LIMIT_MS })
+  assert.equal(stopped.signal, null, `${what}: the hook ended by itself within ${LIMIT_MS} ms`)
+  ended(stopped)
+  assert.equal(existsSync(file), false, what)
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(log.length, 1, `${what}: one line in the error log`)
+  assert.equal(log[0].hook, 'receipt', what)
+  assert.ok(log[0].error.startsWith(`could not lock ${file}: `) && /could not be removed/.test(log[0].error), `${what}: and it says the lock could not be removed: ${log[0].error}`)
+}
