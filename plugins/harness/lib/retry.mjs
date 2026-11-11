@@ -433,8 +433,9 @@ export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
 }
 
 /**
- * The call ended with nothing to count: it was interrupted. It is taken off
- * the list of calls still running, and no count changes.
+ * The call ended with nothing to count: it was interrupted, or it is running
+ * in the background where the agent started it. It is taken off the list of
+ * calls still running, and no count changes.
  */
 export function forgetAttempt({ sessionId, toolUseId }) {
   if (look(countsFile(sessionId)) === null) return
