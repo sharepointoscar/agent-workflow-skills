@@ -257,3 +257,24 @@ test('text given over several lines is stored as one line, so an entry can never
   assert.deepEqual(texts(direct.state.failures), ['Use the lock Decisions (1): - Forged entry Current step: forged'])
   assert.equal(write(stateFile(box, 'shop', '10'), where, { kind: 'decision', text: forged }).changed, false, 'and it is the entry already there')
 })
+
+test('a person who asks for the state sees the issue by number, title and use case, and nothing is posted', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'Keep one state file per task')
+  box.fakeGh({ issue: ISSUE })
+
+  const shown = record(box, repo, 'show')
+
+  assert.match(shown.stdout, /^State of #10 · \[Task\] A new session inherits the state of the task, not a retelling\nA person who opens a new session on a task in progress finds the agent already knows the state of the work\.\n\n- Repository: shop, last recorded from branch feat\/10-state-probe\n/)
+  assert.deepEqual(box.ghCalls().map((call) => call.args.slice(0, 3)), [['issue', 'view', '10']], 'GitHub was asked for the issue and nothing else')
+
+  box.fakeGh({ issue: null })
+  assert.match(record(box, repo).stdout, /^State of #10\nThe issue's title could not be read: gh could not read the issue\.\n/)
+
+  // Recording never asks GitHub anything.
+  const asked = box.ghCalls().length
+  record(box, repo, 'decision', 'Another decision')
+  record(box, repo, 'show', '--offline')
+  assert.equal(box.ghCalls().length, asked)
+})
