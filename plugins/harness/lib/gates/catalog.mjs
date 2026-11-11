@@ -2,9 +2,9 @@
  * The gates the harness holds an agent at, by name.
  *
  * A gate is about an action the person has to live with when it was a
- * mistake: merging, closing, destroying, opening a pull request, pushing to
- * the default branch, deploying to production, and changing the settings
- * that could switch any of those off. Each has a name, which is what
+ * mistake: merging, closing, deleting, destroying, opening a pull request,
+ * pushing to the default branch, deploying to production, and changing the
+ * settings that could switch any of those off. Each has a name, which is what
  * a person sets its mode under and what a prompt or a refusal cites, and a
  * `text`, which is the gate in one sentence and is quoted word for word
  * whenever it holds a command.
@@ -32,6 +32,18 @@ export const GATES = {
   'pr-create': {
     mode: 'ask',
     text: 'A pull request is opened only when a person approves opening it.',
+  },
+  'pr-close': {
+    mode: 'ask',
+    text: 'A pull request is closed without being merged only when a person approves closing it.',
+  },
+  'issue-delete': {
+    mode: 'ask',
+    text: 'An issue is deleted only when a person approves it: a deleted issue cannot be brought back.',
+  },
+  'repo-delete': {
+    mode: 'ask',
+    text: 'A repository is deleted on GitHub only when a person approves it.',
   },
   'card-done': {
     mode: 'ask',

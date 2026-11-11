@@ -1,6 +1,7 @@
 /**
- * The gates about GitHub, through the `gh` CLI: merging a pull request,
- * closing an issue, opening a pull request, moving a project card to Done.
+ * The gates about GitHub, through the `gh` CLI: merging, opening or closing
+ * a pull request, closing or deleting an issue, deleting a repository,
+ * moving a project card to Done.
  *
  * A `gh` command is known by the words that are its command, wherever flags
  * sit among them: `gh pr merge 12`, `gh pr --repo o/r merge 12`. What is read
@@ -18,8 +19,8 @@
  *     with the document typed on the line, and `fieldId` and
  *     `singleSelectOptionId` written in it or passed as `-f`/`-F` variables
  *
- * Not seen here: merging, closing or opening a pull request through `gh api`
- * (REST or GraphQL), and anything done to GitHub without the `gh` program.
+ * Not seen here: any of these done through `gh api` (REST or GraphQL), other
+ * than moving a card, and anything done to GitHub without the `gh` program.
  */
 
 import { execFileSync } from 'node:child_process'
@@ -47,8 +48,9 @@ function namedWords(args) {
 
 /** The gates a `gh <group> <command>` belongs to. */
 const COMMANDS = {
-  pr: { merge: 'pr-merge', create: 'pr-create', new: 'pr-create' },
-  issue: { close: 'issue-close' },
+  pr: { merge: 'pr-merge', create: 'pr-create', new: 'pr-create', close: 'pr-close' },
+  issue: { close: 'issue-close', delete: 'issue-delete' },
+  repo: { delete: 'repo-delete' },
 }
 const gatesOf = (...groups) => [...new Set(groups.flatMap((actions) => Object.values(actions)))]
 
@@ -196,7 +198,7 @@ export function githubGates(command) {
   if (!group) return []
 
   // `gh "$GROUP" …` or `gh pr "$ACTION"`: the command is made when the line runs, and may be any of the gated ones.
-  if (!group.exact) return unjudged([...gatesOf(...Object.values(COMMANDS)), 'card-done'], command, "gh's command is made when the line runs, so it cannot be told apart from a merge, a close, a new pull request or a card moved to Done.")
+  if (!group.exact) return unjudged([...gatesOf(...Object.values(COMMANDS)), 'card-done'], command, "gh's command is made when the line runs, so it cannot be told apart from a merge, a close, a delete, a new pull request or a card moved to Done.")
   if (group.text === 'api') return apiGates(command, command.args.slice(command.args.indexOf(group) + 1))
   if (group.text === 'project') {
     if (action?.exact) return action.text === 'item-edit' ? itemEdit(command) : []
