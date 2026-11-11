@@ -55,24 +55,24 @@ const write = (path, text = 'content\n') => {
 
 /**
  * A repository as a person has it after `git clone`: a bare `origin` whose
- * default branch is `main`, with one commit, and a clone of it checked out on
- * `branch`, one commit ahead of origin, or level with it when `level` is set.
- * `files` are committed to origin first.
+ * default branch is `defaultBranch`, with one commit, and a clone of it
+ * checked out on `branch`, one commit ahead of origin, or level with it when
+ * `level` is set. `files` are committed to origin first.
  */
-function cloned(box, name, { branch = 'main', files = {}, level = false } = {}) {
+function cloned(box, name, { defaultBranch = 'main', branch = defaultBranch, files = {}, level = false } = {}) {
   const origin = join(box.root, `${name}-origin.git`)
   const seed = join(box.root, `${name}-seed`)
   const repo = join(box.root, name)
-  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', origin)
+  box.git(box.root, 'init', '-q', '--bare', '-b', defaultBranch, origin)
   mkdirSync(seed)
-  box.git(seed, 'init', '-q', '-b', 'main', '.')
+  box.git(seed, 'init', '-q', '-b', defaultBranch, '.')
   write(join(seed, 'note.txt'), 'first\n')
   for (const [path, text] of Object.entries(files)) write(join(seed, path), text)
   box.git(seed, 'add', 'note.txt', ...Object.keys(files))
   box.git(seed, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: first commit')
-  box.git(seed, 'push', '-q', origin, 'main')
+  box.git(seed, 'push', '-q', origin, defaultBranch)
   box.git(box.root, 'clone', '-q', origin, repo)
-  if (branch !== 'main') box.git(repo, 'checkout', '-q', '-b', branch)
+  if (branch !== defaultBranch) box.git(repo, 'checkout', '-q', '-b', branch)
   if (!level) box.commit(repo)
   return { repo, origin }
 }
@@ -436,5 +436,40 @@ test('the folder the person-wide settings live in is not moved aside or removed 
   // Putting something into such a folder, and removing something else in it, run as before.
   for (const command of [`mv notes.txt ${above}/`, `mv notes.txt ${above}`, `mv -t ${above} notes.txt`, `rm -rf ${above}/scratch`, `rmdir ${above}/empty`, `ls -la ${above}`, `cp -r ${repo}/docs ${above}/docs`, `du -sh ${above}`]) {
     assertFree(box, repo, command)
+  }
+})
+
+test('a command aimed at a folder that is not there yet is not waved through: a hard reset, a push and a production command after `cd` into a folder the line has still to make are held', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS })
+  const onMain = cloned(box, 'released', { files: DEPLOYS, level: true }).repo
+  const onTrunk = cloned(box, 'trunked', { defaultBranch: 'trunk' }).repo
+  const missing = join(box.root, 'not-there')
+
+  // What a person can count on: a `cd` that goes nowhere, or into a folder made a moment before, does not hide which branch a command lands on.
+  for (const [cwd, command, gate] of [
+    [repo, 'git worktree add ../wt main && cd ../wt && git reset --hard HEAD~1', 'reset-hard-default-branch'],
+    [onMain, `cd ${missing}; git reset --hard HEAD~1`, 'reset-hard-default-branch'],
+    [onMain, `cd ${missing}\ngit reset --hard origin/feat/x`, 'reset-hard-default-branch'],
+    [repo, `cd ${missing}; ./scripts/deploy.sh prod`, 'production-deploy'],
+    [repo, `cd ${missing}; make deploy`, 'production-deploy'],
+    [onMain, 'git worktree add ../wt2 -b feat/y && cd ../wt2 && ./scripts/deploy.sh prod', 'production-deploy'],
+  ]) {
+    assert.match(assertHeld(box, cwd, command, gate).reason, /Could not be judged: .*is not there yet/, `${command}: held, and said why`)
+  }
+  // A push that names the default branch of the repository the line started in is refused, whatever that branch is called.
+  assertRefused(box, onTrunk, `cd ${missing}; git push origin trunk`, 'push-default-branch')
+  assertRefused(box, onTrunk, `cd ${missing}\ngit push origin HEAD:trunk`, 'push-default-branch')
+
+  // Making a worktree and pushing its feature branch, and building in a folder made on the line, run as before.
+  for (const [cwd, command] of [
+    [repo, 'git worktree add ../wt3 -b fix/y && cd ../wt3 && git push -u origin fix/y'],
+    [onTrunk, 'git worktree add ../wt4 -b fix/z && cd ../wt4 && git push -u origin fix/z'],
+    [repo, 'mkdir -p build && cd build && cmake ..'],
+    [repo, `git clone ${repo} ../copy && cd ../copy && git status`],
+    [repo, `cd ${missing} && make build`],
+    [repo, `cd ${missing} && git reset --soft HEAD~1`],
+  ]) {
+    assertFree(box, cwd, command)
   }
 })
