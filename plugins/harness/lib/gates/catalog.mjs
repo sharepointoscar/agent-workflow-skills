@@ -32,6 +32,10 @@ export const GATES = {
     mode: 'ask',
     text: 'A pull request is opened only when a person approves opening it.',
   },
+  'card-done': {
+    mode: 'ask',
+    text: 'A project card is moved to Done only when a person approves it.',
+  },
   'force-push': {
     mode: 'ask',
     text: 'A branch on a remote is overwritten only when a person approves it: a push with `--force`, `-f`, `--force-with-lease` or a `+refspec`.',
