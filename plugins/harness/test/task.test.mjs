@@ -7,7 +7,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileSafe, issueFromBranch, taskFor } from '../lib/task.mjs'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 test('a branch names an issue only where the number comes right after a work prefix, so a date or a team number in a branch name is never taken for one', () => {
   const rows = [
@@ -116,4 +120,47 @@ test('a repository is filed in a folder for its owner and one inside it for its 
     assert.doesNotMatch(folder, /\.json/i, `${folder} cannot be a task's file, its lock or its temporary file`)
     assert.equal(decodeURIComponent(folder), name.split('/').pop(), 'and the name can still be read back')
   }
+})
+
+test('on a detached HEAD nothing names the task, so asking for one is refused with the reason instead of filing under a commit', async () => {
+  const { NoTask } = await import('../lib/task.mjs')
+  assert.equal(typeof NoTask, 'function', 'the refusal can be told from any other failure')
+  for (const head of ['16353efda02b9c1d'.padEnd(40, '0'), null]) {
+    assert.throws(
+      () => taskFor({ branch: null, head }),
+      (error) => error instanceof NoTask && /HEAD is on no branch/.test(error.message) && /HARNESS-TASK/.test(error.message) && !/detached-/.test(error.message),
+    )
+  }
+})
+
+test('on a detached HEAD no state is recorded for a task and none is handed to a new session', (t) => {
+  // What the state code of #10 · [Task] A new session inherits the state of
+  // the task, not a retelling (a person who opens a new session on a task in
+  // progress finds the agent already knows the step, decisions, failures and
+  // pending approvals) does once a detached HEAD names no task. Its command
+  // and its hook are run as they are; neither is changed for this.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const stateCommand = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
+  const stateHook = join(PLUGIN_ROOT, 'hooks', 'state.mjs')
+  const run = (script, options) => spawnSync(process.execPath, script, { cwd: repo, env: box.env, encoding: 'utf8', ...options })
+
+  assert.equal(run([stateCommand, 'decision', 'Recorded on the branch']).status, 0)
+  assert.deepEqual(box.files(), ['state/shop/10.json'])
+  const before = readFileSync(join(box.harnessHome, 'state/shop/10.json'), 'utf8')
+  box.git(repo, 'checkout', '-q', '--detach')
+
+  const recorded = run([stateCommand, 'decision', 'Recorded on no branch'])
+  assert.notEqual(recorded.status, 0, 'the agent is not told its entry was recorded')
+  assert.match(recorded.stderr, /HEAD is on no branch/)
+  assert.deepEqual(box.files(), ['state/shop/10.json'], 'no state file is made for a commit')
+  assert.equal(readFileSync(join(box.harnessHome, 'state/shop/10.json'), 'utf8'), before, 'and the state of the branch it left is untouched')
+
+  const payload = { session_id: 'a-session', transcript_path: join(box.projects, 'none.jsonl'), cwd: repo, hook_event_name: 'SessionStart', source: 'startup' }
+  const started = run([stateHook], { input: JSON.stringify(payload) })
+  assert.equal(started.status, 0, 'the session still starts')
+  assert.equal(started.stdout, '', 'and is handed no state')
+  const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(entry.hook, 'state')
+  assert.match(entry.error, /HEAD is on no branch/, 'the reason is in the log')
 })

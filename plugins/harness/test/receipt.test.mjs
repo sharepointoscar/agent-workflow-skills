@@ -825,3 +825,56 @@ test('the result of a test run is known only when the exit status of the whole c
   for (const command of known) assert.equal(unknownResultReason(command), null, `known: ${command}`)
   for (const [command, why] of unknown) assert.match(unknownResultReason(command) ?? 'known', why, `unknown: ${command}`)
 })
+
+/** Every line of the error log under the harness home, oldest first. */
+const logged = (box) => {
+  const file = join(box.harnessHome, 'logs', 'errors.log')
+  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+}
+
+test('a session on a detached HEAD leaves no receipt, its turn still ends, and the log says why', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  box.git(repo, 'checkout', '-q', '--detach')
+  // Claude Code records the branch of a detached HEAD as "HEAD" (seen live on 2.1.311).
+  const session = shortSession(box, repo, 'HEAD')
+
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), [], 'nothing is filed under the commit, or anywhere else')
+  const log = logged(box)
+  assert.equal(log.length, 2, 'one line for the stop of the subagent and one for the stop of the session')
+  for (const entry of log) {
+    assert.equal(entry.hook, 'receipt')
+    assert.match(entry.error, /HEAD is on no branch/, 'the reason is the detached HEAD')
+    assert.match(entry.error, /HARNESS-TASK/, 'and it names what would have filed the work')
+  }
+  assert.deepEqual(log.map((entry) => entry.event), ['SubagentStop', 'Stop'])
+
+  const asked = box.command(repo, ['--offline'])
+  assert.equal(asked.status, 1)
+  assert.match(asked.stderr, /^HEAD is on no branch/, 'a person asking for the receipt there is told the same thing')
+  assert.match(asked.stderr, /name the task/i)
+  assert.doesNotMatch(asked.stderr, /\n\s+at /, 'in a sentence, not as a stack trace')
+  assert.match(box.command(repo, ['7', '--offline']).stderr, /^No receipt yet for #7 in shop\. /, 'and can still ask for a task by its number')
+})
+
+test('a subagent that worked on a branch is still filed when the session that sent it is on a detached HEAD', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const worktree = join(box.root, 'shop.worktrees', '8-other')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'fix/8-other', worktree)
+  box.git(repo, 'checkout', '-q', '--detach')
+
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'HEAD' }).prompt('send a builder to the other task').agent({ agentId: AGENT, agentType: 'general-purpose' }).write(paths.main)
+  new Transcript({ sessionId: SESSION, cwd: worktree, branch: 'HEAD', agentId: AGENT, agentType: 'general-purpose' }).prompt('build task 8 in its worktree').bash('npm test', { result: 'all passing' }).say('built').write(paths.subagent(AGENT))
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/8.json'], 'the session leaves no receipt, and its subagent still does')
+  assert.deepEqual(rolesIn(box, 'receipts/shop/8.json'), ['subagent'])
+  assert.equal(logged(box).length, 1, 'the one thing that was not filed is logged once')
+})
