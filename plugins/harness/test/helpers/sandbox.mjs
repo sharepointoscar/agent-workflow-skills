@@ -113,6 +113,26 @@ if (args[0] === 'issue' && args[1] === 'view') {
       )
     },
 
+    /**
+     * Make git slow from here on: put a wrapper first on PATH that waits
+     * `delayMs` and then runs the real git with the same arguments. Git still
+     * gives its real answer, only late, which is what a stalled machine looks
+     * like to the hook. Call it after the repository is set up.
+     */
+    slowGit(delayMs) {
+      const realGit = process.env.PATH.split(':').map((dir) => join(dir, 'git')).find((candidate) => existsSync(candidate))
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process')
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${Number(delayMs)})
+const run = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), { stdio: 'inherit' })
+process.exit(run.status ?? 1)
+`,
+        { mode: 0o755 },
+      )
+    },
+
     /** Every call made to the stand-in `gh`, in order. */
     ghCalls() {
       const log = join(bin, 'gh-calls.jsonl')

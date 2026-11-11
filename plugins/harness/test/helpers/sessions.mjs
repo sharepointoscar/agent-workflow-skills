@@ -28,7 +28,7 @@ export function shortSession(box, repo, branch, { sessionId = SESSION, agentId =
 
   const subagentStop = (lastMessage = 'done') =>
     box.hook(subagentStopPayload({ sessionId, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(agentId), cwd: repo, agentId, agentType, lastMessage }))
-  const stop = (lastMessage = 'finished') => box.hook(stopPayload({ sessionId, transcriptPath: paths.main, cwd: repo, lastMessage }))
+  const stop = (lastMessage = 'finished', env = {}) => box.hook(stopPayload({ sessionId, transcriptPath: paths.main, cwd: repo, lastMessage }), env)
 
   /** The subagent's last message reaches its transcript, and its report reaches the parent. */
   const finish = (report = 'done') => {

@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
@@ -274,4 +274,46 @@ test('when the transcript named by the stop is missing the turn still ends, no r
   ended(run)
   assert.deepEqual(box.files(), ['logs/errors.log'])
   assert.match(readFileSync(join(box.harnessHome, 'logs/errors.log'), 'utf8'), /transcript/)
+})
+
+test('when git stalls the turn still ends, and no receipt is filed under the wrong task', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  box.slowGit(1500)
+
+  // Git answers after 1.5 s; the hook is told to wait 300 ms for it.
+  const stopped = session.stop('finished', { HARNESS_GIT_TIMEOUT_MS: '300' })
+
+  ended(stopped)
+  assert.deepEqual(box.receiptFiles(), [], 'a git that did not answer is not a branch with no issue, a detached HEAD or a folder outside git')
+  const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(entry.hook, 'receipt')
+  assert.match(entry.error, /git .* did not answer within 300 ms/)
+})
+
+test('when git is only slow the receipt is still filed under the right task', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  box.slowGit(150)
+
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+  assert.equal(box.readReceipt('receipts/shop/7.json').branch, 'feat/7-receipt-probe')
+})
+
+test('when git cannot read the repository the turn still ends and the reason is logged, instead of the folder being taken for one outside git', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  writeFileSync(join(repo, '.git', 'config'), 'this is not a git config\n')
+
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), [])
+  const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(entry.hook, 'receipt')
+  assert.match(entry.error, /git rev-parse failed: .*bad config/)
 })
