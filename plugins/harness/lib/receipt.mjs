@@ -29,6 +29,9 @@ export const RULES_PATH = '~/.claude/CLAUDE.md'
 /** What Claude Code writes into a transcript when a person interrupts a turn. */
 const INTERRUPT_MARKER = '[Request interrupted by user'
 
+/** How a transcript records a person typing this plugin's receipt command. */
+const RECEIPT_COMMAND = /<command-name>\/harness:receipt<\/command-name>/
+
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const clip = (text, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text)
 const sortKeys = (object) => Object.fromEntries(Object.entries(object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
@@ -85,6 +88,9 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   let rejections = 0
   let corrections = 0
   let openRejections = 0 // refusals not yet matched to the interrupt marker that follows them
+  // Inside a turn that only prints the receipt. Such a turn is not part of the
+  // work: nothing in it is counted, or reading a receipt would change it.
+  let looking = false
 
   // A refused tool call and the "interrupted for tool use" marker written right
   // after it are one act by the person. A refusal with nothing after it (the
@@ -99,6 +105,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
     if (typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd
 
     if (entry.type === 'assistant') {
+      if (looking) return
       settle()
       addOnce(models, entry.message?.model)
       addOnce(efforts, entry.effort)
@@ -121,6 +128,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : [].concat(content ?? [])
       const results = blocks.filter((b) => b?.type === 'tool_result')
       if (results.length) {
+        if (looking) return
         for (const result of results) failed.set(result.tool_use_id, result.is_error === true)
         if (entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use') {
           for (const result of results) refused.add(result.tool_use_id)
@@ -133,14 +141,17 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       }
       const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
       if (text.startsWith(INTERRUPT_MARKER)) {
+        if (looking) return
         interrupts += 1
         corrections += 1
         if (text.includes('for tool use')) openRejections = 0
         else settle()
         return
       }
-      settle()
       if (entry.isMeta === true) return
+      settle()
+      looking = RECEIPT_COMMAND.test(text)
+      if (looking) return
       // One prompt is one promptId, however many lines Claude Code writes for it.
       if (typeof entry.promptId === 'string') prompts.add(entry.promptId)
       else unnumberedPrompts += 1
@@ -221,6 +232,11 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       transcript: tildify(transcriptPath),
     },
   }
+}
+
+/** Whether a run holds any work: a prompt from a person or a tool call. */
+export function didWork(run) {
+  return run.user_prompts > 0 || Object.keys(run.tools).length > 0
 }
 
 /**

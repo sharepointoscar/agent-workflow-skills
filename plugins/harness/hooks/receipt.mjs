@@ -18,7 +18,7 @@
 import { repoContext, rollbackPoint, uncommittedCount } from '../lib/git.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
-import { buildRun, localize, mergeReceipt, receiptPath, rulesVersion } from '../lib/receipt.mjs'
+import { buildRun, didWork, localize, mergeReceipt, receiptPath, rulesVersion } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
 import { taskFor } from '../lib/task.mjs'
 import { listSubagents } from '../lib/transcript.mjs'
@@ -50,6 +50,8 @@ function onStop(input) {
     const built = buildRun({ transcriptPath: subagent.path, role: 'subagent', sessionId: input.session_id, agentId: subagent.agentId, agentType: subagent.agentType })
     if (built.found && belongs(built.cwd)) runs.push(built.run)
   }
+  // A session that did nothing but print the receipt leaves it as it was.
+  if (runs.length === 1 && !didWork(main.run)) return
   save(ctx, task, runs)
 }
 
