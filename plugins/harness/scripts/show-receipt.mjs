@@ -9,7 +9,9 @@
  * `/harness:receipt` command runs.
  *
  * `--post` also posts the summary as a comment on the task's GitHub issue.
- * Nothing is ever posted without it.
+ * Nothing is ever posted without it. Posting again replaces that comment
+ * instead of adding one: the harness knows its own comment by its last line,
+ * `<!-- harness:receipt -->`, and touches no other.
  *
  * `--args-stdin`, given alone, reads the arguments above from standard input
  * instead, separated by spaces. The slash command passes what the person typed
@@ -32,7 +34,8 @@ const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
   task          an issue number (7 or #7) or a branch name; default: the current branch
   --json        print the receipt itself instead of the summary
   --offline     do not ask GitHub for the issue's title
-  --post        also post the summary as a comment on the task's GitHub issue
+  --post        also post the summary as a comment on the task's GitHub issue;
+                posting again replaces that comment instead of adding one
   --args-stdin  read the arguments above from standard input instead of the command line
 `
 
@@ -117,6 +120,6 @@ process.stdout.write(summary)
 
 if (post) {
   const sent = postIssueComment(ctx.root, receipt.issue, summary)
-  if (!sent.ok) fail(`\nNot posted: gh could not comment on #${receipt.issue}: ${sent.error}`)
-  process.stdout.write(`\nPosted as a comment on #${receipt.issue}${sent.url ? `: ${sent.url}` : ''}\n`)
+  if (!sent.ok) fail(`\nNot posted: ${sent.error}`)
+  process.stdout.write(`\n${sent.replaced ? 'Replaced the receipt comment' : 'Posted as a comment'} on #${receipt.issue}${sent.url ? `: ${sent.url}` : ''}\n`)
 }
