@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PLUGIN_ROOT, RECEIPT_HOOK, sandbox, stopPayload } from './helpers/sandbox.mjs'
@@ -317,6 +318,62 @@ test('a writer that gives up on a lock another process holds says which process,
   assert.ok(run.stderr.includes(`process ${busy.child.pid}`), `the reason names the holder: ${run.stderr}`)
   assert.match(run.stderr, /still running/)
   assert.equal(existsSync(file), false)
+})
+
+/** When process `pid` started, as `ps` tells it: the question the lock asks, put here by other means than the lock's own code. */
+const startedAt = (pid) => spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).stdout.trim().replace(/\s+/g, ' ')
+
+test('the owner record of a lock says which process took it and when that process started', async (t) => {
+  // Ruling of 2026-11-11: a lock's owner record carries the process's start time as well as its id.
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  const busy = holder(file)
+  t.after(() => busy.child.kill('SIGKILL'))
+  await busy.held
+
+  const [record] = readdirSync(`${file}.lock`)
+  const owner = JSON.parse(readFileSync(join(`${file}.lock`, record), 'utf8'))
+  assert.equal(owner.pid, busy.child.pid)
+  assert.equal(owner.host, hostname())
+  assert.match(startedAt(busy.child.pid), /\d{2}:\d{2}:\d{2} \d{4}$/, 'this machine can say when a process started')
+  assert.equal(owner.started_at, startedAt(busy.child.pid), 'the record says when its process started')
+  assert.deepEqual(Object.keys(owner), ['pid', 'host', 'started_at', 'taken_at'])
+})
+
+test('a lock whose process number now belongs to another process is taken over at once: the number is alive, but it started at another time than the lock says', async (t) => {
+  // Ruling of 2026-11-11: a lock is taken for dead when the id is alive but
+  // its start time differs. No age limit is added.
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  // A process that runs for the whole test and never took the lock. It stands
+  // for the process that was given the number of a writer that died holding it.
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  t.after(() => bystander.kill('SIGKILL'))
+  const leftBy = (startedAtSaid) => {
+    mkdirSync(`${file}.lock`)
+    writeFileSync(join(`${file}.lock`, `owner-${bystander.pid}-0123456789ab`), `${JSON.stringify({ pid: bystander.pid, host: hostname(), ...startedAtSaid, taken_at: new Date().toISOString() })}\n`)
+  }
+
+  leftBy({ started_at: 'Thu Jan 1 00:00:00 1970' })
+  const next = addOne(file, { waitMs: 1500 })
+  assert.equal(next.hung, false)
+  assert.equal(next.status, 0, `the next writer got the lock: ${next.stderr}`)
+  assert.ok(next.tookMs < 1000, `and did not wait for it (${next.tookMs} ms)`)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 1 })
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json'], 'nothing is left beside the file')
+
+  // The same number with the start time it really has is its owner, and is never robbed.
+  leftBy({ started_at: startedAt(bystander.pid) })
+  const kept = addOne(file, { waitMs: 600, staleMs: 100 })
+  assert.equal(kept.status, 1, 'a lock whose owner is the process the lock says is left alone')
+  assert.ok(kept.stderr.includes(`process ${bystander.pid}`) && /still running/.test(kept.stderr), kept.stderr)
+
+  // A record that does not say when its owner started, as one written before this did, is judged by the number alone.
+  writeFileSync(join(`${file}.lock`, `owner-${bystander.pid}-0123456789ab`), `${JSON.stringify({ pid: bystander.pid, host: hostname() })}\n`)
+  const unsaid = addOne(file, { waitMs: 600, staleMs: 100 })
+  assert.equal(unsaid.status, 1, 'with nothing to compare, a running process keeps its lock')
+  assert.match(unsaid.stderr, /still running/)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 1 })
 })
 
 test('twenty writers started together each add to the same file, and not one addition is lost', async (t) => {
