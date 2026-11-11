@@ -17,7 +17,8 @@
  * `master` both treated as the default, with `init.defaultBranch` when set.
  * That record is what every gate here protects by, so the commands of git
  * that rewrite or remove it are refused under the push gate: see
- * `rewritesDefault`. The file behind the record is not watched.
+ * `rewritesDefault` and `forgetsDefault`. The file behind the record is not
+ * watched.
  */
 
 import { existsSync } from 'node:fs'
@@ -135,8 +136,27 @@ export function defaultBranches(root, remote = 'origin') {
     const head = git(root, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${name}/HEAD`)
     if (head?.startsWith(`${name}/`)) return new Set([head.slice(name.length + 1)])
   }
+  // Neither has a record: one kept under another remote's name still says which branch is the default, as after `git remote rename`.
+  const recorded = recordedDefaults(root)
+  return recorded.size ? new Set(recorded.values()) : unrecordedDefaults(root)
+}
+
+/** The branches taken to be the default where no remote records one. */
+function unrecordedDefaults(root) {
   const configured = root ? git(root, 'config', '--get', 'init.defaultBranch') : null
   return new Set([...FALLBACK_DEFAULTS, ...(configured ? [configured] : [])])
+}
+
+/** The default branch each remote of the repository at `root` records, by the remote's name. */
+function recordedDefaults(root) {
+  const recorded = new Map()
+  const listed = root ? git(root, 'for-each-ref', '--format=%(refname) %(symref)', 'refs/remotes/*/HEAD') : null
+  for (const row of (listed ?? '').split('\n')) {
+    const [ref, target] = row.split(' ')
+    const name = /^refs\/remotes\/([^/]+)\/HEAD$/.exec(ref ?? '')?.[1]
+    if (name && target?.startsWith(`refs/remotes/${name}/`)) recorded.set(name, target.slice(`refs/remotes/${name}/`.length))
+  }
+  return recorded
 }
 
 const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
@@ -508,6 +528,25 @@ function rewritesDefault(call) {
   return call.subcommand === 'update-ref' && record !== -1
 }
 
+/**
+ * The branch that would lose its protection if `call` ran, or `null`: `git
+ * remote remove <remote>` takes the remote's record of its default branch
+ * with it, and that matters when no other remote records the same branch and
+ * it is not one protected without a record.
+ */
+function forgetsDefault(call, repos) {
+  if (call.subcommand !== 'remote') return null
+  const [verb, remote] = call.args.filter((arg) => !typedStart(arg).startsWith('-'))
+  if (!verb?.exact || !['remove', 'rm'].includes(verb.text) || !remote?.exact) return null
+  const root = call.dirRead && existsSync(call.dir) ? repos.rootOf(call.dir) : null
+  if (root === null) return null
+  const recorded = recordedDefaults(root)
+  const branch = recorded.get(remote.text)
+  if (branch === undefined) return null
+  recorded.delete(remote.text)
+  return [...recorded.values()].includes(branch) || unrecordedDefaults(root).has(branch) ? null : branch
+}
+
 /* git reset */
 
 /** `--hard`, under any beginning of the name that git takes for it. */
@@ -556,6 +595,13 @@ export function gitGates(command, repos) {
     findings.push(...resetHard(call, repos))
   } else if (rewritesDefault(call)) {
     findings.push(...found('push-default-branch', call, 'would rewrite what this repository records as its default branch, which is the branch this gate protects; `git remote set-head <remote> --auto` asks the remote which branch that is'))
+  } else {
+    findings.push(
+      ...judged('push-default-branch', call, () => {
+        const branch = forgetsDefault(call, repos)
+        return branch === null ? [] : found('push-default-branch', call, `would remove the remote that holds what this repository records as its default branch, \`${branch}\`, which is the branch this gate protects; \`git remote set-url\` points a remote somewhere else and keeps the record`)
+      }),
+    )
   }
   settle(call, repos)
   return findings
