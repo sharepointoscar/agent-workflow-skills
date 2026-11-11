@@ -104,7 +104,8 @@ test('an agent that asks for `git add .`, `git add -A` or `git add --all` is ref
     const asked = attempt(box, repo, command)
     assert.equal(asked.refused, true, command)
     assert.match(asked.reason, /`git-add-all`/, 'the reason names the rule')
-    assert.ok(asked.reason.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), `the reason quotes the rule: ${asked.reason}`)
+    // Ruling 1 widened the rule, so the words quoted are the wider rule.
+    assert.ok(asked.reason.includes('"Files are added by explicit path. `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *` and `git commit -a` are refused."'), `the reason quotes the rule: ${asked.reason}`)
     assert.ok(asked.reason.includes(command), 'the reason shows the command that was refused')
     assert.match(asked.reason, /git add path\/to\/file/, 'the reason says what to do instead')
     assert.equal(asked.ran, null, 'a refused command is never run')
@@ -178,7 +179,8 @@ test('staging everything is refused wherever it sits in the line and however it 
     assert.match(decision.reason, /`git-add-all`/, command)
   }
 
-  const allowed = ['git add a.txt', 'git add src/', 'git add -u', 'git add -p a.txt', 'git add -N a.txt', 'git add "$FILE"', 'git add *.txt', 'git add -- a.txt', 'git add ..hidden', 'git add .a', 'git status', 'git diff .', 'git log -A1 .', 'git commit -m "x" .']
+  // Ruling 1 took `git add -u` off this list: it stages every tracked change, and is refused.
+  const allowed = ['git add a.txt', 'git add src/', 'git add -p a.txt', 'git add -N a.txt', 'git add "$FILE"', 'git add *.txt', 'git add -- a.txt', 'git add ..hidden', 'git add .a', 'git status', 'git diff .', 'git log -A1 .', 'git commit -m "x" .']
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
 
@@ -271,7 +273,7 @@ test('a rule a person set to `off` lets the command run; one set to `warn` lets 
   const warned = attempt(box, repo, 'git add .')
   assert.equal(warned.refused, false)
   assert.match(warned.toldAgent, /`git-add-all`/, 'the warning names the rule')
-  assert.ok(warned.toldAgent.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), 'and quotes it')
+  assert.ok(warned.toldAgent.includes('"Files are added by explicit path. `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *` and `git commit -a` are refused."'), 'and quotes it (the wider rule, ruling 1)')
   assert.ok(warned.toldAgent.includes('git add .'), 'and shows the command')
   assert.match(warned.toldAgent, /not stopped.*set to warn/s, 'and says the command was let through because the rule is set to warn')
   assert.equal(warned.toldPerson, warned.toldAgent, 'the person is shown what the agent is told')
@@ -835,4 +837,53 @@ test('a banned command in a script handed to a shell on the same line is refused
     assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
   }
   assert.deepEqual(staged(box, feature), ['a.txt'], 'only the named file was staged')
+})
+
+test('staging every tracked change is refused too: `git add -u`, a bare `git add *`, and `git commit -a`; a named directory or a pattern still runs', (t) => {
+  // Ruling 1. Each of these stages files nobody named, as `git add .` does.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'note.txt'), 'changed\n') // a tracked file, modified
+  write(join(repo, 'src', 'a.txt'))
+  write(join(repo, 'b.md'))
+
+  const refused = [
+    'git add -u',
+    'git add --update',
+    'git add --u',
+    'git add --upd',
+    'git add -uv',
+    'git add -vu',
+    'git add -u -- src',
+    'git add *',
+    "git add '*'",
+    'git add -- *',
+    'git stage -u',
+    'git commit -a -m x',
+    'git commit -am x',
+    'git commit -vam x',
+    'git commit --all -m x',
+    'git commit -m x -a',
+    'git commit -u -a -m x',
+    'git commit -F msg.txt -a',
+    'git commit --message=x --all',
+    'rtk git commit -am "feat: everything"',
+  ]
+  for (const command of refused) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`git-add-all`/, command)
+    assert.ok(asked.reason.includes('"Files are added by explicit path. `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *` and `git commit -a` are refused."'), `the reason quotes the rule: ${asked.reason}`)
+    assert.equal(asked.ran, null, 'a refused command is never run')
+    assert.deepEqual(staged(box, repo), [], `${command}: nothing is staged`)
+  }
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'chore: first commit', 'nothing was committed')
+  assert.match(decide(box, repo, 'git commit -am x').reason, /git add path\/to\/file && git commit/, 'the commit is told to add by path and then commit')
+
+  // A directory named by its path, a pattern that names some files, and words that are only the value of an option.
+  const allowed = ['git add src/', 'git add *.md', "git add 'src/*'", 'git add src/*', 'git commit -m "-a"', 'git commit -ma', 'git commit -m x note.txt', 'git commit --allow-empty -m x', 'git commit -uall -m x', 'git commit -S -m x', 'git commit -Sa -m x', 'git commit --dry-run -a', 'git commit -m x -- -a']
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+  const directory = attempt(box, repo, 'git add src/')
+  assert.equal(directory.ran.status, 0, directory.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['src/a.txt'], 'the named directory was staged and nothing else')
 })
