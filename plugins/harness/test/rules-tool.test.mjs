@@ -297,7 +297,8 @@ test("a repository's own setting wins over the person-wide one, and a mode set f
 test('one line that breaks a blocking rule and a warning rule is refused, and the reason carries both', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
-  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+  // Ruling 6 moved this setting from the repository file to the person-wide one: only the person may soften a rule.
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
 
   const decision = decide(box, repo, 'git add . && git commit -m "everything"')
   assert.equal(decision.refused, true)
@@ -1308,4 +1309,54 @@ test('a pull request merged through `gh api` with a squash or rebase method is r
     'gh api graphql -f query="$QUERY"', // a query made at run time is not read
   ]
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+})
+
+test("a repository's settings can make a rule stricter but never softer: a softer mode there is ignored and named, and the rule holds", (t) => {
+  // Ruling 6: only the person-wide settings may soften or switch off a rule. A repository is often written by whoever works in it, an agent included.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+
+  // The person said nothing, so every rule is at `block`, and `warn` or `off` in the repository is a softening.
+  for (const mode of ['warn', 'off']) {
+    set(repoSettings(repo), { rules: { 'git-add-all': mode } })
+    const decision = decide(box, repo, 'git add .')
+    assert.equal(decision.refused, true, `repository ${mode}: still refused`)
+    assert.match(decision.reason, /`git-add-all`/)
+    assert.ok(decision.reason.includes(`${repoSettings(repo)} sets the rule "git-add-all" to "${mode}", which is softer than "block"`), decision.reason)
+    assert.match(decision.reason, /a repository may only make a rule stricter, so it stays at "block"/, decision.reason)
+    assert.match(decision.reason, /only .* may soften a rule/i, decision.reason)
+    assert.match(decision.reason, /tell the person/i)
+  }
+
+  // An old name in the repository is no way around it.
+  set(repoSettings(repo), { rules: { 'commit-on-main': 'off' } })
+  box.git(repo, 'switch', '-q', 'main')
+  const old = decide(box, repo, 'git commit -m x')
+  assert.equal(old.refused, true)
+  assert.match(old.reason, /sets the rule "commit-on-main" to "off", which is softer than "block"/, old.reason)
+  box.git(repo, 'switch', '-q', 'feat/8-rules')
+
+  // The person softened it to `warn`: the repository cannot take it further, to `off`.
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  set(repoSettings(repo), { rules: { 'git-add-all': 'off' } })
+  const warned = decide(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.equal(warned.silent, false, 'warn holds: the agent is told, it is not let through in silence')
+  assert.match(warned.toldAgent, /`git-add-all`/)
+  assert.match(warned.toldAgent, /sets the rule "git-add-all" to "off", which is softer than "warn"/, warned.toldAgent)
+
+  // Stricter, or the same, is taken from the repository, and nothing is said about it.
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+  const raised = decide(box, repo, 'git add .')
+  assert.equal(raised.refused, false)
+  assert.match(raised.toldAgent, /`git-add-all`/, 'the repository raised off to warn')
+  assert.doesNotMatch(raised.toldAgent, /softer/)
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  assert.doesNotMatch(decide(box, repo, 'git add .').toldAgent, /softer|mistake/, 'the same mode in both files is no problem')
+
+  // The person's own file softens as it always did.
+  set(repoSettings(repo), {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  assert.equal(decide(box, repo, 'git add .').silent, true)
 })

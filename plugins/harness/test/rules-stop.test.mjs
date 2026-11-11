@@ -243,7 +243,8 @@ test('a turn that breaks both end-of-turn rules is sent back once, with both in 
   assert.match(both.reason, /^\?\? new\.txt$/m)
   assert.ok(both.reason.includes('#12 in "fixed #12"'))
 
-  set(repoSettings(repo), { rules: { 'uncommitted-files': 'warn' } })
+  // Ruling 6 moved this setting from the repository file to the person-wide one: only the person may soften a rule.
+  set(personSettings(box), { rules: { 'uncommitted-files': 'warn' } })
   const mixed = endTurn(box, repo, { message: 'fixed #12' })
   assert.equal(mixed.sentBack, true, 'the rule still blocking holds the turn')
   assert.match(mixed.reason, /`bare-issue-number`[\s\S]*set to warn[\s\S]*`uncommitted-files`/, 'what holds the turn comes first, the warning after')
@@ -273,4 +274,18 @@ test('a stop that carries no last message ends the turn', (t) => {
     assert.equal(stop.silent, true, `last message ${JSON.stringify(message)}`)
   }
   assert.equal(existsSync(join(box.harnessHome, 'logs', 'errors.log')), false, 'and none of them is an error')
+})
+
+test('a repository cannot switch an end-of-turn rule off: the turn is still sent back, and the ignored setting is named', (t) => {
+  // Ruling 6: only the person-wide settings may soften a rule, at the end of a turn as at a tool call.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  set(repoSettings(repo), { rules: { 'bare-issue-number': 'off', 'uncommitted-files': 'warn' } })
+  write(join(repo, 'new.txt'))
+
+  const turn = endTurn(box, repo, { message: 'fixed #12' })
+  assert.equal(turn.sentBack, true)
+  assert.match(turn.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/, 'both rules still hold the turn')
+  assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "bare-issue-number" to "off", which is softer than "block"`), turn.reason)
+  assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "uncommitted-files" to "warn", which is softer than "block"`), turn.reason)
 })

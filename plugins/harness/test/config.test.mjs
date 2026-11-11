@@ -158,3 +158,22 @@ test('a key named __proto__ in a settings file is not a way to change what every
   // Asked in the process that read the file: what an object inherits is not printed as JSON, so the lines above cannot see it.
   assert.deepEqual(read.inherits, { config: null, rules: null, plain: true }, 'the settings inherit nothing the file put there')
 })
+
+test('the loader also says what each file holds on its own, so a concern can tell who set what', (t) => {
+  // Ruling 6: a repository may only tighten what the person set, which a merged view alone cannot show.
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'feat/8-rules')
+  const blog = box.repo('blog', 'main')
+  const notes = box.folder('notes')
+  write(personFile(box), { rules: { 'git-add-all': 'warn' }, retry: { limit: 3 } })
+  write(repoFile(shop), { rules: { 'git-add-all': 'block' } })
+  write(repoFile(blog), '{ not json')
+
+  const read = settings(box, shop)
+  assert.deepEqual(read.own, { person: { rules: { 'git-add-all': 'warn' }, retry: { limit: 3 } }, repo: { rules: { 'git-add-all': 'block' } } })
+  assert.deepEqual(read.config, { rules: { 'git-add-all': 'block' }, retry: { limit: 3 } }, 'the merged view is still there')
+  assert.deepEqual(settings(box, blog).own, { person: { rules: { 'git-add-all': 'warn' }, retry: { limit: 3 } }, repo: null }, 'an ignored file holds nothing')
+  assert.deepEqual(settings(box, notes).own, { person: { rules: { 'git-add-all': 'warn' }, retry: { limit: 3 } }, repo: null }, 'outside a repository there is no repository file')
+  write(personFile(box), '')
+  assert.deepEqual(settings(box, shop).own, { person: null, repo: { rules: { 'git-add-all': 'block' } } })
+})
