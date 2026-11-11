@@ -478,3 +478,46 @@ test('the README tells a person that a tool call they refused is still a tool ca
     assert.ok(section.includes(needle), `the section says: ${needle}`)
   }
 })
+
+test('a person who asks for a task\'s receipt from its checkout is told where work on it was filed without a host, instead of only that there is no receipt', (t) => {
+  // A session started outside the repository, whose HARNESS-TASK line names
+  // no host, is filed by owner and name alone. Nothing says which host that
+  // is, so it is not shown as the checkout's receipt. It is there all the
+  // same, and "no receipt yet" alone sends a person away from work that was
+  // recorded.
+  const box = sandbox(t)
+  const checkout = box.repo('tools-checkout', 'wt/7-fix')
+  box.git(checkout, 'remote', 'add', 'origin', 'https://github.com/acme/tools.git')
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate' }).prompt('HARNESS-TASK Acme/Tools#7\nPlan the fix.').bash('echo planning', { result: 'planning' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })))
+  assert.deepEqual(box.receiptFiles(), ['receipts/Acme/Tools/7.json'])
+  const filed = join(box.harnessHome, 'receipts', 'Acme', 'Tools', '7.json')
+  const before = readFileSync(filed, 'utf8')
+
+  for (const args of [['7', '--offline'], ['--offline'], ['7', '--json'], ['7', '--post']]) {
+    const asked = box.command(checkout, args)
+    assert.equal(asked.status, 1, args.join(' '))
+    assert.equal(asked.stdout, '', `${args.join(' ')}: it is not printed as this repository's receipt`)
+    assert.match(asked.stderr, /^No receipt yet for #7 in github\.com\/acme\/tools\. /, args.join(' '))
+    assert.ok(asked.stderr.includes(join(box.harnessHome, 'receipts', 'github.com', 'acme', 'tools', '7.json')), 'it still says where it looked')
+    assert.ok(asked.stderr.includes(`filed without a host at ${filed}`), `${args.join(' ')}: and where the work filed without a host is: ${asked.stderr}`)
+    assert.ok(asked.stderr.includes('HARNESS-TASK github.com/acme/tools#7'), `${args.join(' ')}: and the line that files such work here: ${asked.stderr}`)
+  }
+  assert.deepEqual(box.ghCalls(), [], 'nothing was posted, and GitHub was not asked')
+  assert.equal(readFileSync(filed, 'utf8'), before, 'the file is read by nobody and left as it is')
+
+  // Another task, and a repository nothing is filed for without a host: nothing more is said.
+  assert.doesNotMatch(box.command(checkout, ['9', '--offline']).stderr, /without a host/)
+  const other = box.repo('other-checkout', 'wt/7-fix')
+  box.git(other, 'remote', 'add', 'origin', 'https://github.com/globex/tools.git')
+  assert.doesNotMatch(box.command(other, ['7', '--offline']).stderr, /without a host/)
+
+  // Comparing two harness homes says the same of the home that has only that.
+  const empty = join(box.home, 'harness-empty')
+  const compared = box.command(checkout, ['7', '--compare', box.harnessHome, empty, '--offline'])
+  assert.equal(compared.status, 1)
+  assert.ok(compared.stderr.startsWith(`No receipt for #7 in github.com/acme/tools under ${box.harnessHome}`), compared.stderr)
+  assert.ok(compared.stderr.includes(`filed without a host at ${filed}`), compared.stderr)
+})
