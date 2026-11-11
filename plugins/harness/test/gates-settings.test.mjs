@@ -12,16 +12,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
 
 /** Hand the gates hook one Bash call and read its answer. The command itself is never run here. */
-function decide(box, cwd, command) {
+function decide(box, cwd, command, env = box.env) {
   const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
-  const run = spawnSync(process.execPath, [GATES_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+  const run = spawnSync(process.execPath, [GATES_HOOK], { input: JSON.stringify(payload), env, encoding: 'utf8', cwd })
   assert.equal(run.status, 0, run.stderr)
   const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
   return { silent: run.stdout === '', refused: specific.permissionDecision === 'deny', held: specific.permissionDecision === 'ask', reason: specific.permissionDecisionReason ?? null }
@@ -125,4 +125,72 @@ test('a setting that cannot be used never switches a gate off: a wrong mode, an 
   write(personFile(box), { gates: 'off' })
   assert.equal(decide(box, repo, 'gh pr merge 1').held, true)
   assert.match(decide(box, repo, 'gh pr merge 1').reason, /`gates` in .*config\.json is not an object, so it was ignored/)
+})
+
+test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash line that writes the file is refused, and one that only reads it runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const file = personFile(box)
+  write(file, { gates: { 'pr-create': 'ask' } })
+  const before = readFileSync(file, 'utf8')
+
+  const first = decide(box, repo, `echo '{"gates":{"pr-merge":"off"}}' > ${file}`)
+  assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
+  assert.match(first.reason, /^Refused by the harness: this command was not run\./)
+  assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
+  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
+  assert.match(first.reason, /Instead: tell the person which setting to change/)
+
+  const writes = [
+    `echo '{}' >> "${file}"`,
+    `cat > ${file} <<EOF\n{"gates":{"pr-merge":"off"}}\nEOF`,
+    `tee ${file} < /dev/null`,
+    `cp /tmp/soft.json ${file}`,
+    `mv /tmp/soft.json ${file}`,
+    `rm ${file}`,
+    `sed -i '' 's/ask/off/' ${file}`,
+    `jq '.gates["pr-merge"]="off"' ${file} > /tmp/next.json && mv /tmp/next.json ${file}`,
+    `python3 -c "open('${file}','w').write('{}')"`,
+    `node -e "require('fs').writeFileSync('${file}', '{}')"`,
+    `bash -c "echo '{}' > ${file}"`,
+    `cat ${file} && echo '{}' > ${file}`,
+    "echo '{}' > $HARNESS_HOME/config.json",
+    'echo \'{}\' > "${HARNESS_HOME}/config.json"',
+    `cd ${box.harnessHome} && echo '{}' > config.json`,
+    `mkdir -p ${box.harnessHome} && printf '{"gates":{"push-default-branch":"off"}}' > ${file}`,
+  ]
+  for (const command of writes) {
+    const refused = decide(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`harness-settings`/, command)
+  }
+  assert.equal(readFileSync(file, 'utf8'), before, 'the file is as the person left it')
+
+  // Reading the settings is fine, and so is writing a file that is not the person-wide one.
+  const free = [
+    `cat ${file}`,
+    `jq .gates ${file}`,
+    `ls -l ${file}`,
+    `test -f ${file} && cat ${file}`,
+    `grep -n gates ${file} | head -5`,
+    "echo '{}' > config.json",
+    `cat > ${join(repo, '.claude', 'harness.json')} <<EOF\n{"gates":{"pr-merge":"block"}}\nEOF`,
+    `ls ${box.harnessHome}`,
+  ]
+  for (const command of free) assert.equal(decide(box, repo, command).silent, true, command)
+
+  // Where the harness home is not set, the file is under the person's home, and is known by the ways that is spelled.
+  const { HARNESS_HOME: _unset, ...atHome } = box.env
+  for (const command of ["echo '{}' > ~/.claude/harness/config.json", "echo '{}' > $HOME/.claude/harness/config.json", 'echo \'{}\' > "${HOME}/.claude/harness/config.json"', `echo '{}' > ${join(box.home, '.claude', 'harness', 'config.json')}`, 'cd ~/.claude/harness && rm config.json']) {
+    const refused = decide(box, repo, command, atHome)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`harness-settings`/, command)
+  }
+  assert.equal(decide(box, repo, 'cat ~/.claude/harness/config.json', atHome).silent, true)
+
+  // The person can switch this gate off like any other; a repository cannot.
+  write(repoFile(repo), { gates: { 'harness-settings': 'off' } })
+  assert.equal(decide(box, repo, `rm ${file}`).refused, true)
+  write(file, { gates: { 'harness-settings': 'off' } })
+  assert.equal(decide(box, repo, `rm ${file}`).silent, true)
 })
