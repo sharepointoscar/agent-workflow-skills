@@ -309,3 +309,23 @@ test('the counts of sessions idle for more than a week are removed when a new se
   assert.equal(tell(box, asked({ cwd: repo, command: 'ls /nonexistent', id: 'toolu_other', sessionId: 'eeeeeeee-0000-4000-8000-000000000005' })), null)
   assert.equal(existsSync(later), false, 'the next new session does')
 })
+
+test('a call whose id is not an ordinary word is counted all the same, and its id is never used to file anything under', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+
+  // Names every object already answers to. Used as a key they would find something that was never put there.
+  ;['__proto__', 'constructor', 'toString', '', '../x', 'a'.repeat(200)].forEach((id, n) => {
+    const sessionId = `ffffffff-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const call = { cwd: repo, command: 'ls /nonexistent', id, sessionId }
+    for (const attempt of [1, 2, 3]) {
+      assert.equal(tell(box, asked(call)), null, `${JSON.stringify(id)}: attempt ${attempt} is let through`)
+      assert.equal(tell(box, failure(call)), null)
+    }
+    assert.match(tell(box, asked(call)), /3 identical attempts/, `${JSON.stringify(id.slice(0, 20))}: three failures stop the command`)
+    const record = counts(box, sessionId)
+    assert.deepEqual(Object.values(record.commands).map((entry) => entry.typed_as), [[]], 'nothing was taken for the line that was typed')
+    assert.deepEqual(record.attempts, {}, 'and nothing is left waiting')
+  })
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
