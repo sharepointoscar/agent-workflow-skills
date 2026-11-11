@@ -313,3 +313,90 @@ test('what a person types after /harness:receipt is read as text and never run b
 
   for (const file of ['RAN-ONE', 'RAN-TWO', 'RAN-THREE']) assert.equal(existsSync(join(repo, file)), false, `${file} was not created`)
 })
+
+/**
+ * Bear's ruling of 2026-11-11 on posting: a second --post replaces the
+ * harness's earlier receipt comment on that issue instead of adding one, and
+ * only ever touches a comment the harness wrote itself, recognised by a marker.
+ */
+const MARKER = '<!-- harness:receipt -->'
+const editsIn = (box) => box.ghCalls().filter((call) => call.args[0] === 'api')
+
+test('a person who posts a receipt a second time finds one comment on the issue, holding the later receipt', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  const first = box.command(repo, ['--post'])
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(box.ghComments().length, 1)
+  const summary = first.stdout.slice(0, first.stdout.indexOf('\nPosted as a comment'))
+  assert.equal(box.ghComments()[0].body, `${summary}\n${MARKER}\n`, 'what is posted is what is printed, and a last line that marks it as the harness\'s')
+  assert.ok(!first.stdout.includes(MARKER), 'the marker is not printed to the person')
+
+  // More work on the task, then the receipt is posted again.
+  const later = '33333333-4444-4555-8666-777777777777'
+  const paths = transcriptPaths(join(box.projects, 'project'), later)
+  new Transcript({ sessionId: later, cwd: repo, branch: 'feat/7-receipt-probe' }).prompt('one more thing').bash('npm run lint', { result: 'clean' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: later, transcriptPath: paths.main, cwd: repo })))
+  const second = box.command(repo, ['--post'])
+
+  assert.equal(second.status, 0, second.stderr)
+  assert.equal(box.ghComments().length, 1, 'still one comment')
+  assert.match(box.ghComments()[0].body, /- Sessions: 2, /, 'and it is the later receipt')
+  assert.ok(box.ghComments()[0].body.endsWith(`\n${MARKER}\n`))
+  assert.equal(commentsIn(box).length, 1, 'no second comment was added')
+  assert.deepEqual(editsIn(box).map((call) => call.args), [['api', '--method', 'PATCH', 'repos/{owner}/{repo}/issues/comments/1', '--input', '-']])
+  assert.equal(editsIn(box)[0].cwd, repo, 'gh runs in the repository, so it edits that repository\'s comment')
+  assert.match(second.stdout, /\nReplaced the receipt comment on #7: https:\/\/github\.com\/example\/shop\/issues\/7#issuecomment-1\n$/)
+})
+
+test('posting a receipt never touches a comment the harness did not write: one by a person, one by somebody else, one that only quotes the marker', (t) => {
+  const { box, repo } = withReceipt(t)
+  const others = [
+    { id: 'IC_1', url: 'https://github.com/example/shop/issues/7#issuecomment-1', body: 'My own notes on this issue.', viewerDidAuthor: true, author: { login: 'the-viewer' } },
+    { id: 'IC_2', url: 'https://github.com/example/shop/issues/7#issuecomment-2', body: `Somebody else's receipt\n${MARKER}\n`, viewerDidAuthor: false, author: { login: 'somebody-else' } },
+    { id: 'IC_3', url: 'https://github.com/example/shop/issues/7#issuecomment-3', body: `> Change receipt for #7\n> ${MARKER}\n\nI read the receipt above and it looks right.`, viewerDidAuthor: true, author: { login: 'the-viewer' } },
+    { id: 'IC_4', url: 'https://github.com/example/shop/issues/7#issuecomment-4', body: `The marker is ${MARKER} and it goes last.`, viewerDidAuthor: true, author: { login: 'the-viewer' } },
+  ]
+  box.fakeGh({ issue: ISSUE, comments: others })
+
+  const posted = box.command(repo, ['--post'])
+
+  assert.equal(posted.status, 0, posted.stderr)
+  assert.deepEqual(box.ghComments().slice(0, 4), others, 'the four comments are as they were')
+  assert.equal(box.ghComments().length, 5, 'and the receipt is a comment of its own')
+  assert.deepEqual(editsIn(box), [])
+  assert.match(posted.stdout, /\nPosted as a comment on #7: /)
+})
+
+test('of several receipt comments the harness left on an issue, the latest is the one replaced', (t) => {
+  const { box, repo } = withReceipt(t)
+  const mine = (number) => ({ id: `IC_${number}`, url: `https://github.com/example/shop/issues/7#issuecomment-${number}`, body: `Change receipt for #7, as posted earlier (${number})\n${MARKER}\n`, viewerDidAuthor: true, author: { login: 'the-viewer' } })
+  box.fakeGh({ issue: ISSUE, comments: [mine(11), mine(12)] })
+
+  assert.equal(box.command(repo, ['--post']).status, 0)
+
+  assert.equal(box.ghComments().length, 2)
+  assert.deepEqual(box.ghComments()[0], mine(11), 'the older one is left as it was')
+  assert.match(box.ghComments()[1].body, /^Change receipt for #7 · \[Task\] Every finished task/)
+  assert.deepEqual(editsIn(box).map((call) => call.args[3]), ['repos/{owner}/{repo}/issues/comments/12'])
+})
+
+test('when the comments on the issue cannot be read, or the earlier comment cannot be replaced, nothing is posted and the person is told', (t) => {
+  const unread = withReceipt(t)
+  unread.box.fakeGh({ issue: ISSUE, failComments: true })
+  const first = unread.box.command(unread.repo, ['--post'])
+  assert.equal(first.status, 1)
+  assert.match(first.stdout, /^Change receipt for #7/, 'the summary is still printed')
+  assert.match(first.stderr, /Not posted: .*comments on #7 could not be read/)
+  assert.deepEqual([commentsIn(unread.box), editsIn(unread.box), unread.box.ghComments()], [[], [], []], 'a comment is not added blind, or a second receipt comment could pile up')
+
+  const unedited = withReceipt(t)
+  const earlier = { id: 'IC_1', url: 'https://github.com/example/shop/issues/7#issuecomment-1', body: `an earlier receipt\n${MARKER}\n`, viewerDidAuthor: true, author: { login: 'the-viewer' } }
+  unedited.box.fakeGh({ issue: ISSUE, comments: [earlier], failEdit: true })
+  const second = unedited.box.command(unedited.repo, ['--post'])
+  assert.equal(second.status, 1)
+  assert.match(second.stderr, /Not posted: gh could not replace the receipt comment on #7/)
+  assert.match(second.stderr, /HTTP 404/, "with gh's own reason")
+  assert.deepEqual(unedited.box.ghComments(), [earlier], 'and no second comment is added in its place')
+})

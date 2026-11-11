@@ -85,9 +85,16 @@ export function sandbox(t) {
      * `gh issue comment` unless `failComment`, and records every call so a
      * test can say exactly what GitHub was asked. The tests may not talk to
      * GitHub, and must be able to prove that nothing was posted.
+     *
+     * It keeps the issue's comments the way GitHub does: `comments` are the
+     * ones already there, `gh issue comment` adds one written by the viewer,
+     * `gh issue view --json comments` lists them (unless `failComments`), and
+     * `gh api --method PATCH repos/{owner}/{repo}/issues/comments/<id>`
+     * replaces the body of one (unless `failEdit`). `ghComments()` reads them.
      */
-    fakeGh({ issue = null, failComment = false } = {}) {
-      writeFileSync(join(bin, 'gh-config.json'), JSON.stringify({ issue, failComment }))
+    fakeGh({ issue = null, failComment = false, comments = [], failComments = false, failEdit = false } = {}) {
+      writeFileSync(join(bin, 'gh-config.json'), JSON.stringify({ issue, failComment, failComments, failEdit }))
+      writeFileSync(join(bin, 'gh-comments.json'), JSON.stringify(comments))
       writeFileSync(
         join(bin, 'gh'),
         `#!/usr/bin/env node
@@ -98,12 +105,30 @@ let stdin = ''
 try { stdin = fs.readFileSync(0, 'utf8') } catch {}
 fs.appendFileSync(path.join(__dirname, 'gh-calls.jsonl'), JSON.stringify({ args, stdin, cwd: process.cwd() }) + '\\n')
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'gh-config.json'), 'utf8'))
+const store = path.join(__dirname, 'gh-comments.json')
+const comments = JSON.parse(fs.readFileSync(store, 'utf8'))
+const refuse = (message) => { console.error(message); process.exit(1) }
 if (args[0] === 'issue' && args[1] === 'view') {
-  if (!config.issue) { console.error('GraphQL: Could not resolve to an Issue'); process.exit(1) }
-  console.log(JSON.stringify(config.issue))
+  if (!config.issue) refuse('GraphQL: Could not resolve to an Issue')
+  const fields = (args[args.indexOf('--json') + 1] || '').split(',')
+  if (!fields.includes('comments')) console.log(JSON.stringify(config.issue))
+  else if (config.failComments) refuse('GraphQL: Could not resolve the comments')
+  else console.log(JSON.stringify({ ...config.issue, comments }))
 } else if (args[0] === 'issue' && args[1] === 'comment') {
-  if (config.failComment) { console.error('HTTP 403: Resource not accessible'); process.exit(1) }
-  console.log('https://github.com/example/shop/issues/' + args[2] + '#issuecomment-1')
+  if (config.failComment) refuse('HTTP 403: Resource not accessible')
+  const number = comments.length + 1
+  const url = 'https://github.com/example/shop/issues/' + args[2] + '#issuecomment-' + number
+  comments.push({ id: 'IC_stand_in_' + number, url, body: stdin, viewerDidAuthor: true, author: { login: 'the-viewer' } })
+  fs.writeFileSync(store, JSON.stringify(comments))
+  console.log(url)
+} else if (args[0] === 'api' && args.includes('PATCH')) {
+  if (config.failEdit) refuse('gh: Not Found (HTTP 404)')
+  const edited = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/issues\\/comments\\/(\\d+)$/.exec(args.find((arg) => arg.startsWith('repos/')) || '')
+  const comment = edited && comments.find((c) => c.url.endsWith('#issuecomment-' + edited[1]))
+  if (!comment) refuse('gh: Not Found (HTTP 404)')
+  comment.body = JSON.parse(stdin).body
+  fs.writeFileSync(store, JSON.stringify(comments))
+  console.log(JSON.stringify({ html_url: comment.url }))
 } else {
   console.error('unexpected gh call: ' + args.join(' '))
   process.exit(2)
@@ -111,6 +136,11 @@ if (args[0] === 'issue' && args[1] === 'view') {
 `,
         { mode: 0o755 },
       )
+    },
+
+    /** The comments on the issue as the stand-in `gh` holds them now. */
+    ghComments() {
+      return JSON.parse(readFileSync(join(bin, 'gh-comments.json'), 'utf8'))
     },
 
     /**
