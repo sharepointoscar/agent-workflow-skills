@@ -638,3 +638,38 @@ test('a session on a branch whose name is too long for a file name still leaves 
     assert.ok(shown.stdout.startsWith(`Change receipt for branch ${branch}\n`))
   }
 })
+
+test('a receipt damaged deep inside one entry is rebuilt at the next stop too, and asking for it meanwhile gives a sentence, not a stack trace', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  session.finish()
+  ended(session.stop())
+  const file = join(box.harnessHome, 'receipts', 'shop', '7.json')
+  const whole = JSON.parse(readFileSync(file, 'utf8'))
+  const askedFor = (label) => {
+    const asked = box.command(repo, ['--offline'])
+    assert.equal(asked.status, 1, label)
+    assert.equal(asked.stdout, '', label)
+    assert.match(asked.stderr, /^The receipt at .*7\.json is damaged/, `${label}: said in a sentence`)
+    assert.doesNotMatch(asked.stderr, /\n\s+at /, `${label}: and not as a stack trace`)
+  }
+
+  // The rules version is no longer text.
+  writeFileSync(file, JSON.stringify({ ...whole, rules: { ...whole.rules, sha256: 12345 } }))
+  askedFor('the rules version replaced by a number')
+
+  // An earlier session's entry has lost one of its test runs.
+  const earlier = { ...whole.agents.find((a) => a.role === 'main'), session_id: 'an-earlier-session', test_commands: [null] }
+  writeFileSync(file, JSON.stringify({ ...whole, agents: [earlier, ...whole.agents] }))
+  askedFor('a test run replaced by nothing')
+
+  ended(session.stop())
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  assert.deepEqual(receipt.session_ids, whole.session_ids, 'the receipt is rebuilt from this stop')
+  assert.deepEqual(receipt.counts, whole.counts)
+  const logged = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(logged.at(-1).note, 'the existing receipt could not be read and was rebuilt from this stop', 'and the log says what happened to the old one')
+  assert.equal(box.command(repo, ['--offline']).status, 0)
+})
