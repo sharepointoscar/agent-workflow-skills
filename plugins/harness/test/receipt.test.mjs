@@ -557,3 +557,23 @@ test('a subagent that ended in a folder outside any repository is filed under th
     assert.deepEqual(rolesIn(box, 'receipts/shop/7.json').sort(), ['main', 'subagent'], `its own stop ${ownStopSeen ? 'seen' : 'not seen'}`)
   }
 })
+
+test('a subagent whose worktree is gone by the time the session stops stays where its own stop filed it, and is not filed a second time', (t) => {
+  // Seen live on 2.1.311: a subagent given a worktree of its own is filed
+  // under that worktree's branch when it stops, and Claude Code removes the
+  // worktree before the session stops.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const worktree = join(box.root, 'shop.worktrees', 'agent-a1')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'worktree-agent-a1', worktree)
+  const session = sessionWithSubagentIn(box, repo, worktree, 'worktree-agent-a1')
+
+  ended(session.subagentStop())
+  box.git(repo, 'worktree', 'remove', '--force', worktree)
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/worktree-agent-a1.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/worktree-agent-a1.json'), ['subagent'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'], 'the same run is not counted in two receipts')
+  assert.deepEqual(box.files().filter((f) => f.startsWith('logs/')), [], 'and nothing is logged as an error')
+})
