@@ -26,6 +26,14 @@
  * with every `guard`. Once a gate has recognised a call, nothing lets it
  * through unasked: a gate that cannot judge it, and a fault in putting the
  * answer together, both hold it for a person.
+ *
+ * What this code cannot answer for is not being run at all. So the hook is
+ * registered with `onFailure` set to `block` (`hooks/hooks.json`): when it
+ * cannot start, or does not answer within its 30 seconds, Claude Code stops
+ * the call. That makes the exit code of this script part of the gate. It
+ * exits 0 whenever it ran, with an answer or with none (`guard`); any other
+ * way of ending stops every Bash command and every file write until the
+ * plugin is repaired or disabled.
  */
 
 import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
