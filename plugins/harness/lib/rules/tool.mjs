@@ -54,16 +54,30 @@ const DETACHED = ''
 
 const isBranch = (root, name) => git(root, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`) !== null
 
+/** The words that stand for "the branch this repository was on before": `git checkout -`, `git switch @{-1}`. */
+const BACK = new Set(['-', '@{-1}'])
+
+/**
+ * The branch the work tree at `dir` was on before the one it is on, as git
+ * remembers it: `DETACHED` when that was no branch, `null` when there was none.
+ */
+function previousBranch(dir) {
+  const ref = git(dir, 'rev-parse', '--symbolic-full-name', '@{-1}')
+  if (ref === null) return null
+  return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : DETACHED
+}
+
 /**
  * The branch a `git checkout` or `git switch` leaves its repository on, when
  * the line says so plainly; `null` when the branch stays as it is or cannot be
  * known, in which case a later commit is judged by the branch the repository
- * is on now.
+ * is on now. `previous` answers what `-` means at this point of the line.
  */
-function branchAfter(call, root) {
+function branchAfter(call, root, previous) {
   const args = call.args.slice(1)
   const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
   const before = dashes === -1 ? args : args.slice(0, dashes)
+  const pathsFollow = dashes !== -1 && args.length > dashes + 1 // `git checkout <tree> -- <paths>` restores files and moves nowhere
 
   for (const [i, { text }] of before.entries()) {
     const name = before[i + 1]
@@ -73,10 +87,12 @@ function branchAfter(call, root) {
   }
   if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
 
-  // Moving to a branch that exists: the line names one thing, and it is a branch.
-  // Anything else (a file to restore, `-`, a name made at run time) changes nothing that can be known.
-  const named = before.filter((arg) => !arg.text.startsWith('-'))
-  if (named.length !== 1 || !named[0].exact || (dashes !== -1 && args.length > dashes + 1)) return null
+  // Moving to a branch that exists: the line names one thing, and it is a branch
+  // or the way back to the one before. Anything else (a file to restore, a name
+  // made at run time) changes nothing that can be known.
+  const named = before.filter((arg) => BACK.has(arg.text) || !arg.text.startsWith('-'))
+  if (named.length !== 1 || !named[0].exact || pathsFollow) return null
+  if (BACK.has(named[0].text)) return previous()
   return isBranch(root, named[0].text) ? named[0].text : null
 }
 
@@ -97,14 +113,19 @@ function commitOnMain(calls) {
     return roots.get(dir)
   }
   const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
+  const cameFrom = new Map() // work tree → the branch it was on before that, which is where `-` goes back to
   const findings = []
 
   for (const call of calls) {
     const root = call.program === 'git' && call.subcommand ? rootOf(call.dir) : null
     if (!root) continue
     if (call.subcommand === 'checkout' || call.subcommand === 'switch') {
-      const branch = branchAfter(call, root)
-      if (branch !== null) leftOn.set(root, branch)
+      const now = leftOn.has(root) ? leftOn.get(root) : (git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED)
+      const branch = branchAfter(call, root, () => (cameFrom.has(root) ? cameFrom.get(root) : previousBranch(call.dir)))
+      if (branch !== null) {
+        cameFrom.set(root, now)
+        leftOn.set(root, branch)
+      }
     } else if (call.subcommand === 'commit') {
       const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
       if (branch !== PROTECTED_BRANCH) continue
