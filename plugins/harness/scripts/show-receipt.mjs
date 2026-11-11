@@ -10,8 +10,14 @@
  *
  * `--post` also posts the summary as a comment on the task's GitHub issue.
  * Nothing is ever posted without it.
+ *
+ * `--args-stdin`, given alone, reads the arguments above from standard input
+ * instead, separated by spaces. The slash command passes what the person typed
+ * that way, as text no shell reads: on a command line `#7 --post` is a
+ * comment, and `$(…)` is a command.
  */
 
+import { readFileSync } from 'node:fs'
 import { repoContext } from '../lib/git.mjs'
 import { issueInfo, postIssueComment } from '../lib/github.mjs'
 import { harnessHome } from '../lib/home.mjs'
@@ -21,21 +27,32 @@ import { renderSummary } from '../lib/summary.mjs'
 import { issueFromBranch, taskFor } from '../lib/task.mjs'
 
 const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
+       show-receipt.mjs --args-stdin
 
-  task        an issue number (7 or #7) or a branch name; default: the current branch
-  --json      print the receipt itself instead of the summary
-  --offline   do not ask GitHub for the issue's title
-  --post      also post the summary as a comment on the task's GitHub issue
+  task          an issue number (7 or #7) or a branch name; default: the current branch
+  --json        print the receipt itself instead of the summary
+  --offline     do not ask GitHub for the issue's title
+  --post        also post the summary as a comment on the task's GitHub issue
+  --args-stdin  read the arguments above from standard input instead of the command line
 `
 
 const FLAGS = new Set(['--json', '--offline', '--post', '--help', '-h'])
+const ARGS_STDIN = '--args-stdin'
 
 function fail(message, code = 1) {
   process.stderr.write(`${message}\n`)
   process.exit(code)
 }
 
-const args = process.argv.slice(2)
+/** The arguments: the command line's, or the words on standard input when `--args-stdin` asks for that. */
+function readArgs(given) {
+  if (!given.includes(ARGS_STDIN)) return given
+  if (given.length > 1) fail(`${ARGS_STDIN} takes the arguments from standard input, so it is given alone.\n\n${USAGE}`, 2)
+  return readFileSync(0, 'utf8').split(/\s+/).filter(Boolean)
+}
+
+const args = readArgs(process.argv.slice(2))
+if (args.includes(ARGS_STDIN)) fail(`${ARGS_STDIN} cannot be given on standard input.\n\n${USAGE}`, 2)
 const flags = new Set(args.filter((a) => a.startsWith('-')))
 const positional = args.filter((a) => !a.startsWith('-'))
 const unknown = [...flags].filter((f) => !FLAGS.has(f))

@@ -11,7 +11,7 @@
     "receipt": {
       "description": "Print the change receipt of the task on the current branch: how its result was produced. With --post, also post it to the task's GitHub issue.",
       "argumentHint": "[issue number or branch] [--json] [--offline] [--post]",
-      "content": "Run this command with the Bash tool, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" $ARGUMENTS\n\nPass the arguments through exactly as the user typed them, and add none of your own. In particular, never add --post: it writes a comment on a GitHub issue, and only the user may ask for that, by typing it. If the command exits with an error, show the error as printed and stop."
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" --args-stdin <<'HARNESS_RECEIPT_ARGS'\n$ARGUMENTS\nHARNESS_RECEIPT_ARGS\n\nThe middle line is what the user typed after the command. It is handed to the script as text so that the shell reads none of it: on a command line `#7` would be a comment. Leave that line exactly as it is, even when it is empty, do not move it onto the command line, and add nothing of your own to it. In particular, never add --post: it writes a comment on a GitHub issue, and only the user may ask for that, by typing it. If the command exits with an error, show the error as printed and stop."
     }
   }
 }
