@@ -7,8 +7,10 @@
  * file itself is replaced in one step so a reader never sees half of it.
  */
 
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { dirname, join } from 'node:path'
 
 /**
  * What the harness keeps holds command lines, file paths and stack traces, so
@@ -39,73 +41,157 @@ export function writeJsonAtomic(path, value) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
-/** What is said when the lock's path holds something the harness did not put there. */
-const inTheWay = (lock, what) =>
-  new Error(`could not lock: ${lock} is in the way and is not a lock (a lock is an empty folder, and this is ${what}). It was left as it is. Remove it, and the next write goes through.`)
+/** Run `fn`, and let it fail for any of the reasons in `codes`. Returns whether it ran. */
+function attempt(fn, ...codes) {
+  try {
+    fn()
+    return true
+  } catch (error) {
+    if (codes.includes(error.code)) return false
+    throw error
+  }
+}
 
 /**
- * Whether the lock at `lock` is gone: released by its holder since it was
- * found, or older than `staleMs` and removed here.
+ * A lock is a folder beside the file, `<file>.lock`, that holds one file: the
+ * record of the process that owns it, named `owner-<pid>-<random>` and saying
+ * which process on which machine took it.
  *
- * Only an empty folder is ever removed, because that is all a lock is.
- * Anything else at the lock's path was not put there by the harness and
- * cannot be waited out, so it is thrown as the reason: a file or a link at
- * once, a folder with something in it once it is older than a lock may be.
+ * The folder is made somewhere else, record and all, and moved into place in
+ * one step, so a lock is never seen without its owner. The record's name is
+ * that one taking of the lock: whoever removes a lock removes that record by
+ * its name, and so can never remove a lock taken after the one it looked at.
  */
-function lockIsGone(lock, staleMs) {
+const OWNER_RECORD = /^owner-\d+-[0-9a-f]{12}$/
+
+/** The reasons a folder cannot be moved onto the lock's path because something is already there. */
+const TAKEN = ['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'ENOTDIR']
+
+/** What is said when the lock's path holds something the harness did not put there. */
+const inTheWay = (lock, what) =>
+  new Error(`could not lock: ${lock} is in the way and is not a lock (a lock is a folder that holds one owner record, and this is ${what}). It was left as it is. Remove it, and the next write goes through.`)
+
+/** Whether process `pid` of this machine is running: `true`, `false`, or `null` when that cannot be told. */
+function isRunning(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null
+  try {
+    process.kill(pid, 0) // signal 0 sends nothing: it only asks whether the process is there
+    return true
+  } catch (error) {
+    if (error.code === 'ESRCH') return false
+    if (error.code === 'EPERM') return true // it is there, and belongs to another account
+    return null
+  }
+}
+
+/**
+ * What is at the lock's path right now:
+ *
+ * - `free`: nothing. The lock can be taken.
+ * - `held`: a lock whose owner is a running process of this machine.
+ * - `gone`: a lock whose owner is a process of this machine that is not running.
+ * - `unknown`: a lock whose owner cannot be checked: a folder with no record,
+ *   a record that cannot be read, or one taken on another machine. `ageMs` is
+ *   how long it has been there.
+ * - `changed`: it was released or taken over while it was being looked at.
+ *
+ * Anything else was not put there by the harness and cannot be waited out, so
+ * it is thrown as the reason: a file, a link, or a folder that holds something
+ * other than one owner record.
+ */
+function look(lock) {
   let found
+  let entries
   try {
     found = lstatSync(lock)
+    if (!found.isDirectory()) throw inTheWay(lock, found.isSymbolicLink() ? 'a link' : 'a file')
+    entries = readdirSync(lock)
   } catch (error) {
-    if (error.code === 'ENOENT') return true // the holder released it between the two calls
+    if (error.code === 'ENOENT') return { state: 'free' }
     throw error
   }
-  if (!found.isDirectory()) throw inTheWay(lock, found.isSymbolicLink() ? 'a link' : 'a file')
-  if (Date.now() - found.mtimeMs <= staleMs) return false
+  const ageMs = Date.now() - found.mtimeMs
+  if (entries.length === 0) return { state: 'unknown', record: null, ageMs, why: 'it does not say which process holds it' }
+  if (entries.length > 1 || !OWNER_RECORD.test(entries[0])) throw inTheWay(lock, 'a folder with something else in it')
+
+  const record = entries[0]
+  let owner
   try {
-    rmdirSync(lock)
+    owner = JSON.parse(readFileSync(join(lock, record), 'utf8'))
   } catch (error) {
-    if (error.code === 'ENOENT') return true // another waiter took it over first
-    if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') throw inTheWay(lock, 'a folder with something in it')
-    throw error
+    if (error.code === 'ENOENT') return { state: 'changed' }
+    return { state: 'unknown', record, ageMs, why: 'its owner record cannot be read' }
   }
-  return true
+  if (owner?.host !== hostname()) return { state: 'unknown', record, ageMs, why: `it was taken on another machine (${String(owner?.host).slice(0, 80)})` }
+  const running = isRunning(owner.pid)
+  if (running === null) return { state: 'unknown', record, ageMs, why: 'its owner record names no process that can be checked' }
+  return running ? { state: 'held', why: `it is held by process ${owner.pid}, which is still running` } : { state: 'gone', record }
+}
+
+/**
+ * Remove the lock that `look()` found, and only that one: its owner record by
+ * name, then the folder if nothing is in it. A lock taken since by someone
+ * else has another record, so neither step can touch it.
+ */
+function remove(lock, record) {
+  if (record) attempt(() => unlinkSync(join(lock, record)), 'ENOENT', 'ENOTDIR')
+  attempt(() => rmdirSync(lock), 'ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR')
 }
 
 /**
  * Run `fn` while holding the lock for `path`, and return what it returns.
+ * Keep `fn` short: do the slow work before asking for the lock.
  *
- * The lock is a directory beside the file, because creating a directory either
- * succeeds or fails as one step. A lock older than `staleMs` belonged to a
- * process that died holding it and is taken over; `waitMs` is longer than
- * `staleMs` so a waiter always outlasts a dead holder. Keep `fn` short: do the
- * slow work before asking for the lock.
+ * A lock another writer holds is waited for, up to `waitMs`. How long depends
+ * on what can be told about its owner:
+ *
+ * - The owner is a running process of this machine: the lock is never taken
+ *   from it, however long it holds it. A writer that is alive is never robbed.
+ * - The owner is a process of this machine that is gone, as when a hook is
+ *   killed half-way: the lock is taken over at once.
+ * - The owner cannot be checked: the lock is taken over once it has been there
+ *   for `staleMs`, about two seconds.
+ *
+ * A process number can be given to a new process after its first owner is
+ * gone. A lock left by the first then looks held for as long as the second
+ * runs, and writers give up after `waitMs` saying which process that is.
  *
  * It never waits without end. The time left is checked on every pass, whatever
  * the pass found, and something at the lock's path that is not a lock is
  * thrown as the reason instead of being waited for.
  */
-export function withLock(path, fn, { waitMs = 15000, staleMs = 10000 } = {}) {
+export function withLock(path, fn, { waitMs = 15000, staleMs = 2000 } = {}) {
   const lock = `${path}.lock`
   mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR })
+
+  // The lock is built beside its place, owner record and all.
+  const record = `owner-${process.pid}-${randomBytes(6).toString('hex')}`
+  const built = `${lock}.${record.slice('owner-'.length)}.tmp`
+  mkdirSync(built, { mode: PRIVATE_DIR })
+  writeFileSync(join(built, record), `${JSON.stringify({ pid: process.pid, host: hostname(), taken_at: new Date().toISOString() })}\n`, { mode: PRIVATE_FILE })
+
   const deadline = Date.now() + waitMs
-  for (;;) {
-    try {
-      mkdirSync(lock)
-      break
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
+  let why = 'another writer took it first each time it was free'
+  try {
+    for (;;) {
+      const found = look(lock)
+      // Moving the built folder into place takes the lock in one step, and
+      // fails when a lock is there.
+      if (found.state === 'free' && attempt(() => renameSync(built, lock), ...TAKEN)) break
+      const isOver = found.state === 'gone' || (found.state === 'unknown' && found.ageMs > staleMs)
+      if (isOver) remove(lock, found.record)
+      else if (found.why) why = found.why
+      if (Date.now() > deadline) throw new Error(`could not lock ${path} within ${waitMs} ms: ${why}`)
+      if (!isOver && found.state !== 'changed') sleep(25) // held, or lost the race for a free lock: wait; otherwise look again at once
     }
-    if (Date.now() > deadline) throw new Error(`could not lock ${path} within ${waitMs} ms`)
-    if (!lockIsGone(lock, staleMs)) sleep(25) // held: wait; gone: try again at once
+  } catch (error) {
+    remove(built, record)
+    throw error
   }
+
   try {
     return fn()
   } finally {
-    try {
-      rmdirSync(lock)
-    } catch {
-      // Already gone: a waiter judged this lock stale and took it over.
-    }
+    remove(lock, record)
   }
 }
