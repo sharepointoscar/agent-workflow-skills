@@ -22,6 +22,10 @@
  * 3. A subagent with neither is filed by the repository and branch its last
  *    commit landed in, when that is not the directory it ran in.
  * 4. Otherwise the directory it worked in names the task, by its branch.
+ *
+ * A run filed by its directory is cut by branch: what it did on each branch
+ * goes on that branch's task, so a session that changes branch leaves each
+ * task only its own work. A run filed by a line or by its commits is whole.
  */
 
 import { existsSync } from 'node:fs'
@@ -117,27 +121,77 @@ function notCheckedOut(ctx, branch) {
 }
 
 /**
- * Where a run is filed: `{ ctx, task }`, or `null` when nothing names a task
- * for it. `session` is what is known of the session it belongs to: its
- * directory `cwd`, that directory's repository `ctx`, the task `line` of its
- * first prompt, and `placeOf`, which gives the repository of a directory.
+ * Where a run is filed: a list of `{ ctx, task, run }`, one for each task it
+ * worked on, empty when nothing names a task for it. `session` is what is
+ * known of the session it belongs to: its directory `cwd`, that directory's
+ * repository `ctx`, the task `line` of its first prompt, `startRoot`, the
+ * work tree it started in, and `placeOf`, which gives the repository of a
+ * directory.
  */
-function filingOf(built, isMain, session) {
+function filingsOf(built, isMain, session) {
+  const whole = (filing) => (filing ? [{ ...filing, run: built.run }] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")
-  if (own) return byLine(own, dirs)
-  if (isMain) return byPlace(session.ctx)
+  if (own) return whole(byLine(own, dirs))
 
-  const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-  if (here && session.line) return byLine(session.line, dirs)
+  if (!isMain) {
+    const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
+    if (here && session.line) return whole(byLine(session.line, dirs))
 
-  // No line: the work tree its last commit landed in, when that is not the one it ran in.
-  const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
-  if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
-    const ctx = contextOf(landed)
-    if (ctx?.branch) return { ctx, task: taskFor(ctx) }
+    // No line: the work tree its last commit landed in, when that is not the one it ran in.
+    const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
+    if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
+      const ctx = contextOf(landed)
+      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) })
+    }
   }
-  return byPlace(session.placeOf(built.cwd))
+  const place = isMain ? session.ctx : session.placeOf(built.cwd)
+  if (!place) return []
+  // A subagent that ended outside any repository falls to the session's task, and is not in its work tree.
+  const ranIn = isMain ? place.root : workTreeOf(built.cwd ?? session.cwd)
+  return byBranch(built, place, ranIn === session.startRoot ? session.startRoot : null)
+}
+
+/**
+ * A run filed by the directory `place`, cut by the branch that was checked
+ * out there when each of its tool calls ran.
+ *
+ * The branch recorded on a transcript line is that of the work tree the
+ * session started in, `startRoot`. A run in any other directory is not cut
+ * (`startRoot` is `null` for it): it is filed whole under the branch checked
+ * out in its place now, as git says.
+ *
+ * Each branch the run was on is filed as that branch is. Branches that name
+ * one task are one entry in its receipt. A branch that is not the one checked
+ * out now is recorded at its own commit. What was done on a detached HEAD
+ * names no task and is not filed. A branch on which nothing was done gets no
+ * entry, unless it is the only one.
+ */
+function byBranch(built, place, startRoot) {
+  const now = place.branch ?? 'HEAD'
+  const cut = startRoot !== null && place.root === startRoot ? built.split({ startRoot, nowBranch: now }) : null
+  if (!cut || (cut.branches.length === 1 && cut.branches[0] === now)) {
+    const filing = byPlace(place)
+    return filing ? [{ ...filing, run: built.run }] : []
+  }
+
+  const groups = new Map() // receipt file -> the branches filed there
+  for (const branch of cut.branches) {
+    const names = new Set([branch])
+    if (cut.branches.length > 1 && !cut.hasWork(names)) continue
+    const ctx = branch === now ? place : branch === 'HEAD' ? { ...place, branch: null, head: null, left: true } : notCheckedOut(place, branch)
+    const filing = byPlace(ctx)
+    if (!filing) continue
+    const file = receiptPath(harnessHome(), ctx.name, filing.task.key)
+    if (!groups.has(file)) groups.set(file, { ...filing, names })
+    else groups.get(file).names.add(branch)
+    // Of two branches that name one task, the receipt records the one checked out now, else the later.
+    if (groups.get(file).ctx.left) groups.get(file).ctx = ctx
+  }
+  // What belongs to the run as a whole goes with the branch it ended on, or the last one it worked on.
+  const filed = [...groups.values()]
+  const last = filed.find(({ names }) => names.has(cut.final)) ?? filed.at(-1)
+  return filed.map(({ ctx, task, names }) => ({ ctx, task, run: cut.runFor(names, names === last.names) }))
 }
 
 /** The session's own agent stopped: record its run and refresh its subagents'. */
@@ -153,29 +207,28 @@ function onStop(input) {
   if (!main.found) throw new Error(`transcript not found: ${input.transcript_path}`)
 
   const ctx = repoContext(input.cwd)
-  const session = { cwd: input.cwd, ctx, line: taskLine(main.firstPrompt, "the session's first prompt"), placeOf: placer(input.cwd, ctx) }
+  const session = { cwd: input.cwd, ctx, line: taskLine(main.firstPrompt, "the session's first prompt"), startRoot: workTreeOf(main.startCwd ?? input.cwd), placeOf: placer(input.cwd, ctx) }
 
   // One receipt per task: the session's own first, then one for each other
   // task a subagent of this session belongs to.
   const receipts = new Map()
-  const file = (filing, run) => {
-    if (!filing) return null
-    const path = receiptPath(harnessHome(), filing.ctx.name, filing.task.key)
-    if (!receipts.has(path)) receipts.set(path, { ...filing, runs: [] })
+  const file = ({ ctx, task, run }) => {
+    const path = receiptPath(harnessHome(), ctx.name, task.key)
+    if (!receipts.has(path)) receipts.set(path, { ctx, task, runs: [] })
     const receipt = receipts.get(path)
-    // What one agent could not find, another may have: the checkout a line names.
-    if (receipt.ctx.root === null && filing.ctx.root !== null) receipt.ctx = filing.ctx
+    // What one agent could not find, another may have: the checkout a line
+    // names, or the branch as it is checked out now.
+    if ((receipt.ctx.root === null && ctx.root !== null) || (receipt.ctx.left && !ctx.left && ctx.root !== null)) receipt.ctx = ctx
     receipt.runs.push(run)
-    return receipt
   }
-  const own = file(filingOf(main, true, session), main.run)
+  filingsOf(main, true, session).forEach(file)
   for (const subagent of listSubagents(input.transcript_path)) {
     const built = buildRun({ transcriptPath: subagent.path, role: 'subagent', sessionId: input.session_id, agentId: subagent.agentId, agentType: subagent.agentType })
-    if (built.found) file(filingOf(built, false, session), built.run)
+    if (built.found) filingsOf(built, false, session).forEach(file)
   }
   for (const receipt of receipts.values()) {
     // A session that did nothing but print the receipt leaves it as it was.
-    if (receipt === own && own.runs.length === 1 && !didWork(main.run)) continue
+    if (receipt.runs.length === 1 && receipt.runs[0].role === 'main' && !didWork(receipt.runs[0])) continue
     save(receipt.ctx, receipt.task, receipt.runs)
   }
 }
@@ -195,16 +248,17 @@ function onSubagentStop(input) {
   })
   if (!built.found) throw new Error(`subagent transcript not found: ${input.agent_transcript_path}`)
 
-  // The session's first prompt is at the top of its transcript: only that much of it is read.
-  const first = input.transcript_path ? firstPromptOf(input.transcript_path) : { text: null }
+  // The session's first prompt and the directory it started in are at the top
+  // of its transcript: only that much of it is read.
+  const first = input.transcript_path ? firstPromptOf(input.transcript_path) : { text: null, cwd: null }
   const session = {
     cwd: input.cwd,
     ctx: repoContext(input.cwd),
     line: taskLine(first.text, "the session's first prompt"),
+    startRoot: workTreeOf(first.cwd ?? input.cwd),
     placeOf: (cwd) => (cwd && cwd !== input.cwd ? repoContext(cwd) : null) ?? session.ctx,
   }
-  const filing = filingOf(built, false, session)
-  if (filing) save(filing.ctx, filing.task, [built.run])
+  for (const { ctx, task, run } of filingsOf(built, false, session)) save(ctx, task, [run])
 }
 
 /**
@@ -271,6 +325,11 @@ function save(ctx, task, runs) {
       rebuilt(error)
       receipt = fresh()
     }
+    // A branch that is not checked out can only be told what its commit is,
+    // not what is uncommitted on it. When its work is as the receipt already
+    // has it, the receipt is left exactly as it was, with what was recorded
+    // while the branch was checked out.
+    if (ctx.left && JSON.stringify(receipt.agents) === JSON.stringify(existing.agents)) return
     writeJsonAtomic(file, receipt)
   })
 }
