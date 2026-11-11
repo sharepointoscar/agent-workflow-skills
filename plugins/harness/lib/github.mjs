@@ -8,11 +8,27 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 
-const clip = (text, max = 400) => (text.length > max ? `${text.slice(0, max)}…` : text)
+const USE_CASE_MAX = 300
 
 /**
- * The first paragraph under an issue's `## Use case` heading, on one line, or
- * `null` when the issue has no such section.
+ * `text` if it fits in `max` characters; otherwise as many whole sentences as
+ * fit, or, when even the first is too long, its words up to the limit.
+ */
+function fit(text, max = USE_CASE_MAX) {
+  if (text.length <= max) return text
+  let kept = ''
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    const next = kept ? `${kept} ${sentence}` : sentence
+    if (next.length > max) break
+    kept = next
+  }
+  return kept || `${text.slice(0, text.lastIndexOf(' ', max))}…`
+}
+
+/**
+ * The first paragraph under an issue's `## Use case` heading, on one line and
+ * cut to whole sentences when long, or `null` when the issue has no such
+ * section.
  */
 export function useCaseOf(body) {
   const lines = String(body ?? '').split(/\r?\n/)
@@ -27,7 +43,7 @@ export function useCaseOf(body) {
     }
     paragraph.push(line.trim())
   }
-  return paragraph.length ? clip(paragraph.join(' ')) : null
+  return paragraph.length ? fit(paragraph.join(' ')) : null
 }
 
 /**

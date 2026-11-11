@@ -21,8 +21,8 @@ function modelsAndEffort(runs) {
 function headline(receipt, issue) {
   if (receipt.issue !== null) {
     if (issue?.title) return [`Change receipt for #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
-    const why = issue?.error ?? 'GitHub was not asked'
-    return [`Change receipt for #${receipt.issue}`, `The issue's title could not be read: ${why}.`]
+    if (!issue) return [`Change receipt for #${receipt.issue}`, "The issue's title was not looked up (--offline)."]
+    return [`Change receipt for #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
   if (receipt.branch) {
     return [`Change receipt for branch ${receipt.branch}`, 'No issue number was found in the branch name, so this receipt is filed under the branch name.']
