@@ -68,7 +68,8 @@ function decide(box, cwd, command, extra = {}, env = {}) {
   const failedBefore = hookFailures(box).length
   const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT, ...env }, encoding: 'utf8', cwd })
   assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
-  if (!('HARNESS_GIT_TIMEOUT_MS' in env)) assert.deepEqual(hookFailures(box).slice(failedBefore), [], `the hook could not judge \`${command}\`, so what it answered proves nothing`)
+  const failures = hookFailures(box).slice(failedBefore)
+  if (!('HARNESS_GIT_TIMEOUT_MS' in env)) assert.deepEqual(failures, [], `the hook could not judge \`${command}\` (${failures.join('; ')}), so what it answered proves nothing`)
   const answer = hook.stdout ? JSON.parse(hook.stdout) : null
   const specific = answer?.hookSpecificOutput ?? {}
   return {
