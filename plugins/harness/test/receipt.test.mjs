@@ -480,3 +480,80 @@ test('a subagent that works in another worktree is filed under that worktree\'s 
   assert.deepEqual(own.agents.map((a) => a.role), ['main'], 'the session\'s receipt holds the session, and not the subagent that worked elsewhere')
   assert.deepEqual(own.tools, { Agent: 1 })
 })
+
+/**
+ * A session in `repo` that sends one subagent to work in `elsewhere`. The
+ * subagent starts where the session is and moves, as the test above has it.
+ * Returns the two stops, to fire or not.
+ */
+function sessionWithSubagentIn(box, repo, elsewhere, branchThere) {
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.prompt('send a builder elsewhere').agent({ agentId: AGENT, agentType: 'general-purpose' }).write(paths.main)
+  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe', agentId: AGENT, agentType: 'general-purpose' })
+  sub.prompt('build it there')
+  sub.cwd = elsewhere
+  sub.branch = branchThere
+  sub.bash('npm test', { result: 'all passing' }).say('built')
+  sub.write(paths.subagent(AGENT))
+  return {
+    subagentStop: () => box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose' })),
+    stop: () => box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })),
+  }
+}
+
+const rolesIn = (box, receipt) => box.readReceipt(receipt).agents.map((a) => a.role)
+
+test('a subagent that worked in another worktree and whose own stop was never seen is still filed under that worktree\'s task when the session stops', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const worktree = join(box.root, 'shop.worktrees', '8-other')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'wt/8-other', worktree)
+  const session = sessionWithSubagentIn(box, repo, worktree, 'wt/8-other')
+
+  // Only the session's stop is seen: the subagent's own stop was lost, to a
+  // git that stalled at that moment for instance.
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/8.json'], 'the work done for task 8 is not lost')
+  const other = box.readReceipt('receipts/shop/8.json')
+  assert.equal(other.branch, 'wt/8-other')
+  assert.deepEqual(other.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
+  assert.equal(other.counts.test_commands, 1)
+  assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'], 'and it is not filed under the session\'s task instead')
+
+  // Stopping again, and the subagent's stop arriving late, add nothing twice.
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/8.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/8.json'), ['subagent'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'])
+})
+
+test('a subagent that worked in another repository and whose own stop was never seen is filed under that repository\'s task when the session stops', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const library = box.repo('library', 'fix/3-typo')
+  const session = sessionWithSubagentIn(box, repo, library, 'fix/3-typo')
+
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/library/3.json', 'receipts/shop/7.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/library/3.json'), ['subagent'])
+  assert.equal(box.readReceipt('receipts/library/3.json').repo, 'library')
+  assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'])
+})
+
+test('a subagent that ended in a folder outside any repository is filed under the session\'s task, whether or not its own stop was seen', (t) => {
+  for (const ownStopSeen of [true, false]) {
+    const box = sandbox(t)
+    const repo = box.repo('shop', 'feat/7-receipt-probe')
+    const session = sessionWithSubagentIn(box, repo, box.folder('scratch-folder'), 'HEAD')
+
+    if (ownStopSeen) ended(session.subagentStop())
+    ended(session.stop())
+
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+    assert.deepEqual(rolesIn(box, 'receipts/shop/7.json').sort(), ['main', 'subagent'], `its own stop ${ownStopSeen ? 'seen' : 'not seen'}`)
+  }
+})
