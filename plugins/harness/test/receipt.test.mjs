@@ -454,7 +454,7 @@ test('a subagent that works in another worktree is filed under that worktree\'s 
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/7-receipt-probe')
   const worktree = join(box.root, 'shop.worktrees', '8-other')
-  box.git(repo, 'worktree', 'add', '-q', '-b', 'wt/8-other', worktree)
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'fix/8-other', worktree)
 
   const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
   const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
@@ -463,7 +463,7 @@ test('a subagent that works in another worktree is filed under that worktree\'s 
   const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe', agentId: AGENT, agentType: 'general-purpose' })
   sub.prompt('build task 8 in its worktree')
   sub.cwd = worktree
-  sub.branch = 'wt/8-other'
+  sub.branch = 'fix/8-other'
   sub.bash('npm test', { result: 'all passing' }).say('built')
   sub.write(paths.subagent(AGENT))
 
@@ -473,7 +473,7 @@ test('a subagent that works in another worktree is filed under that worktree\'s 
 
   assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/8.json'], 'both worktrees file under the one repository')
   const other = box.readReceipt('receipts/shop/8.json')
-  assert.equal(other.branch, 'wt/8-other')
+  assert.equal(other.branch, 'fix/8-other')
   assert.deepEqual(other.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
   assert.equal(other.counts.test_commands, 1)
   const own = box.readReceipt('receipts/shop/7.json')
@@ -508,8 +508,8 @@ test('a subagent that worked in another worktree and whose own stop was never se
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/7-receipt-probe')
   const worktree = join(box.root, 'shop.worktrees', '8-other')
-  box.git(repo, 'worktree', 'add', '-q', '-b', 'wt/8-other', worktree)
-  const session = sessionWithSubagentIn(box, repo, worktree, 'wt/8-other')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'fix/8-other', worktree)
+  const session = sessionWithSubagentIn(box, repo, worktree, 'fix/8-other')
 
   // Only the session's stop is seen: the subagent's own stop was lost, to a
   // git that stalled at that moment for instance.
@@ -517,7 +517,7 @@ test('a subagent that worked in another worktree and whose own stop was never se
 
   assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/8.json'], 'the work done for task 8 is not lost')
   const other = box.readReceipt('receipts/shop/8.json')
-  assert.equal(other.branch, 'wt/8-other')
+  assert.equal(other.branch, 'fix/8-other')
   assert.deepEqual(other.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
   assert.equal(other.counts.test_commands, 1)
   assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'], 'and it is not filed under the session\'s task instead')

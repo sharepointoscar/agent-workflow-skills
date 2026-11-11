@@ -120,13 +120,13 @@ test('the state is filed under the same task as the receipt, so every branch nam
   const repo = box.repo('shop', 'feat/10-state-probe')
   record(box, repo, 'decision', 'Recorded from the feature branch')
 
-  box.git(repo, 'checkout', '-q', '-b', 'wt/10-state')
+  box.git(repo, 'checkout', '-q', '-b', 'fix/10-state')
   record(box, repo, 'decision', 'Recorded from the worktree branch')
 
   assert.deepEqual(box.files(), ['state/shop/10.json'], 'one file, where the receipt of the same task is receipts/shop/10.json')
   const stored = readState(box, 'shop', '10')
   assert.deepEqual(texts(stored.decisions), ['Recorded from the feature branch', 'Recorded from the worktree branch'])
-  assert.equal(stored.branch, 'wt/10-state', 'the branch is the one last recorded from')
+  assert.equal(stored.branch, 'fix/10-state', 'the branch is the one last recorded from')
 
   // A branch named for no issue is its own task, under its own name.
   box.git(repo, 'checkout', '-q', '-b', 'chore/tidy-docs')
