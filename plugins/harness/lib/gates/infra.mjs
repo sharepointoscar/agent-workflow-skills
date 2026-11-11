@@ -7,6 +7,11 @@
  * typed: `terraform apply -var-file="$ENV.tfvars"` cannot be a destroy and is
  * left alone, `terraform apply $FLAGS` can, and is held as not judged.
  *
+ * Terraform also takes options from two variables, `TF_CLI_ARGS` and
+ * `TF_CLI_ARGS_apply`, and adds them to its command line. They are read where
+ * the line shows them: typed in front of the command, or set or exported
+ * earlier on the line. Set before the session started, they are not seen.
+ *
  * Not seen here: applying a plan file that was saved by `terraform plan
  * -destroy`, `kubectl delete -f` on a manifest that holds a namespace, and
  * the same programs under another name (`tofu`, `terragrunt`, an alias `k`).
@@ -18,6 +23,12 @@ import { found, unjudged } from './finding.mjs'
 /* terraform */
 
 const DESTROY_FLAGS = ['-destroy', '--destroy']
+/** Every way Terraform reads "true" in `-destroy=<value>`. Anything else is false, or an error that applies nothing. */
+const TRUE = ['1', 't', 'T', 'true', 'TRUE', 'True']
+/** Every way of typing an option that makes an apply a destroy: `-destroy`, `--destroy`, `-destroy=true`. */
+const DESTROYS = DESTROY_FLAGS.flatMap((flag) => [flag, ...TRUE.map((value) => `${flag}=${value}`)])
+/** The variables whose words Terraform adds to the command line of an apply. */
+const APPLY_OPTIONS_FROM = ['TF_CLI_ARGS', 'TF_CLI_ARGS_apply']
 /** A word that is an option as far as it is typed: `-auto-approve`, and `-chdir="$STACK"` too. */
 const isOption = (word) => typedStart(word).startsWith('-')
 
@@ -41,9 +52,15 @@ export function terraformGates(command) {
 
   if (action.text === 'destroy') return found('terraform-destroy', command)
   if (action.text === 'apply') {
-    if (rest.some((word) => word.exact && DESTROY_FLAGS.includes(word.text))) return found('terraform-destroy', command)
-    const maybe = rest.find((word) => !word.exact && mayBe(word, DESTROY_FLAGS))
-    return maybe ? unjudged('terraform-destroy', command, `\`${maybe.raw}\` is made when the line runs and may be \`-destroy\`.`) : []
+    if (rest.some((word) => word.exact && DESTROYS.includes(word.text))) return found('terraform-destroy', command)
+    // Options Terraform is handed in a variable are split into words by Terraform itself.
+    const handed = APPLY_OPTIONS_FROM.flatMap((name) => [command.set.get(name), command.env.get(name)].filter(Boolean).map((value) => ({ name, ...value })))
+    const destroys = handed.find((value) => value.exact && value.text.split(/\s+/).some((option) => DESTROYS.includes(option.replace(/["']/g, ''))))
+    if (destroys) return found('terraform-destroy', command, `\`${destroys.name}\` is set to \`${destroys.text}\` on the line, and Terraform adds it to the command`)
+    const maybe = rest.find((word) => !word.exact && mayBe(word, DESTROYS))
+    if (maybe) return unjudged('terraform-destroy', command, `\`${maybe.raw}\` is made when the line runs and may be \`-destroy\`.`)
+    const unread = handed.find((value) => !value.exact)
+    return unread ? unjudged('terraform-destroy', command, `\`${unread.name}\` is made when the line runs, Terraform adds it to the command, and it may hold \`-destroy\`.`) : []
   }
   if (action.text === 'state') {
     const operation = rest.find((word) => !isOption(word))

@@ -66,6 +66,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  * @property {Word[]} words    the program as typed and every word after it
  * @property {Word[]} args     every word after the program
  * @property {Map<string, { text: string, exact: boolean }>} env  the variables typed in front of it, by name
+ * @property {Map<string, { text: string, exact: boolean }>} set  the variables the line sets or exports before it runs (`export A=b; …`, `A=b; …`), by name, each with its last value
  * @property {string} dir      the directory it runs in: the last one that could be read off the line
  * @property {boolean} dirRead false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
  * @property {string} shown    the command as it was typed, for quoting back to a person
@@ -79,14 +80,19 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
 export function commands(line, cwd) {
   const found = []
   const fed = [] // where a shell is started with no script of its own, so that it reads one from its input
-  walk(readLine(line), { dir: cwd, dirRead: true }, found, fed)
+  walk(readLine(line), { dir: cwd, dirRead: true, set: new Map() }, found, fed)
   // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
   if (fed.length) {
     const scripts = scriptsOn(line, found)
-    for (const place of fed) for (const script of scripts) walk(readLine(script), { ...place }, found, [])
+    for (const place of fed) for (const script of scripts) walk(readLine(script), within(place), found, [])
   }
   return found
 }
+
+/** A place of its own for what runs inside a subshell or another shell: what it sets and where it moves stay inside. */
+const within = (place) => ({ ...place, set: new Map(place.set) })
+/** The shell's own words for setting a variable. Whether the variable reaches the programs started after it is not told apart: it may. */
+const SETTERS = new Set(['export', 'declare', 'typeset', 'readonly', 'local'])
 
 const HERE_DOCUMENT = /(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))/g
 const HERE_STRING = /<<<[ \t]*(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|([^\s;&|<>()]+))/g
@@ -129,7 +135,7 @@ function scriptsOn(line, found) {
 function walk(steps, place, found, fed) {
   const outer = [] // the places to come back to when a subshell or a substitution ends
   for (const step of steps) {
-    if (step.type === 'enter') outer.push({ ...place })
+    if (step.type === 'enter') outer.push(within(place))
     else if (step.type === 'leave') Object.assign(place, outer.pop())
     else run(unwrap(step.words), place, found, fed)
   }
@@ -137,9 +143,14 @@ function walk(steps, place, found, fed) {
 
 /** One simple command, already unwrapped: `words[0]` is the program. */
 function run({ words, env }, place, found, fed) {
-  if (!words.length) return
+  if (!words.length) {
+    // `A=b` with no command after it sets `A` for the rest of the line.
+    for (const [name, value] of env) place.set.set(name, value)
+    return
+  }
   const program = programName(words[0])
   const args = words.slice(1)
+  if (SETTERS.has(program)) for (const arg of args) if (ASSIGNMENT.test(arg.text)) place.set.set(ASSIGNMENT.exec(arg.text)[1], { text: arg.text.slice(arg.text.indexOf('=') + 1), exact: arg.exact })
 
   if (program === 'cd' || program === 'pushd') {
     Object.assign(place, moved(place, args, program))
@@ -151,7 +162,7 @@ function run({ words, env }, place, found, fed) {
   } else if (SHELLS.has(program)) {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1) {
-      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, found, fed)
+      if (args[flag + 1]) walk(readLine(args[flag + 1].text), within(place), found, fed)
     } else {
       // No `-c`: the first word that is not an option is a script, and the script is what runs.
       // With `-s`, or with no script named, the shell reads its script from its input.
@@ -161,7 +172,7 @@ function run({ words, env }, place, found, fed) {
         if (/^-[A-Za-z]*s[A-Za-z]*$/.test(args[i].text)) fromInput = true
         i += SHELL_OPTIONS_WITH_VALUE.has(args[i].text) ? 2 : 1
       }
-      if (fromInput || !args[i]) fed.push({ ...place })
+      if (fromInput || !args[i]) fed.push(within(place))
       else add(args.slice(i), env, place, found)
     }
   } else if (program === 'source' || program === '.') {
@@ -170,14 +181,14 @@ function run({ words, env }, place, found, fed) {
     add(words, env, place, found)
     // `aws-vault exec prod -- terraform destroy`: what follows `--` is a command of its own for any program that runs one.
     const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
-    if (dashes !== -1 && args[dashes + 1] && !NAMES_FILES_AFTER_DASHES.has(program)) run(unwrap(args.slice(dashes + 1)), { ...place }, found, fed)
+    if (dashes !== -1 && args[dashes + 1] && !NAMES_FILES_AFTER_DASHES.has(program)) run(unwrap(args.slice(dashes + 1)), within(place), found, fed)
   }
 }
 
 /** Record a command, unless there is none or its program is named only when the line runs. */
 function add(words, env, place, found) {
   if (!words[0]?.exact) return
-  found.push({ program: programName(words[0]), words, args: words.slice(1), env, dir: place.dir, dirRead: place.dirRead, shown: shown(words) })
+  found.push({ program: programName(words[0]), words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, shown: shown(words) })
 }
 
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)
