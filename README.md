@@ -487,6 +487,11 @@ A refused attempt is not a failure, so every further identical attempt is refuse
 success of the command starts its count again. So does a failure with a different error, which
 counts as the first of its kind. A new session starts at zero.
 
+A command that Claude Code moved to the background has neither failed nor succeeded, so its count
+stays where it was. That is a command the agent started in the background, and a command that ran
+out of time, which Claude Code moves there without reporting a failure. However it ends there, it is
+not counted, because no hook is told.
+
 **The same command** is the same line in the same directory, whatever its spacing outside quotes.
 `ls  x` and `ls x` are one command; `ls "a  b"` and `ls "a b"` are two; `npm test` in `api/` and
 `npm test` in `web/` are two. When another plugin's hook rewrites a command before it runs, as `rtk`
@@ -500,14 +505,16 @@ stopped; one that gets the same failure three times in a row is. Before two erro
 - colour and other terminal escape codes are removed;
 - the rest of a path from `/tmp/`, `/var/tmp/` or `/var/folders/` on is read as one temporary path,
   with or without `/private` in front;
+- a UUID is read as an id, and so is a run of 12 or more hexadecimal digits with both a digit and a
+  letter in it (a request id, a digest, a container id);
 - a number written `0x…` is read as an address;
 - a date (`2026-11-11`, with or without a time after it), a clock time (`19:42:25`) and a number
   followed by a unit of time (`12ms`, `1.5 s`, `0m1.920s`, `2 minutes`) are read as a time;
 - the number after `pid` or `process` is read as a process id;
 - every run of spaces and line breaks is read as one space.
 
-Everything else is the error: a count, a line number, an exit code, a port, a request id, a file
-name. Only the first 64,000 characters of an error are compared.
+Everything else is the error: a count, a line number, an exit code, a port, a file name, an id
+written any other way. Only the first 64,000 characters of an error are compared.
 
 **A person replying** is what lets a stopped command be tried again. The refusal sends the agent to
 a person; when that person sends the next message in the session, each command that was stopped
@@ -562,12 +569,16 @@ Things that look wrong and aren't, for the retry limit:
   with the same error, so the edits did not change the outcome. A run that fails differently starts
   the count again at one.
 - **A command that fails every time is never refused.** Each failure differs from the one before in
-  something that is not set aside: a count, a line number, a port, a request id. Or two errors take
-  turns. The limit stops the same failure repeating; it does not stop a command that keeps failing
-  in new ways.
+  something that is not set aside: a count, a line number, a random port, a time written with no
+  unit, an id that is neither a UUID nor a long hexadecimal number. Or two errors take turns. The
+  limit stops the same failure repeating; it does not stop a command that keeps failing in new ways.
+- **A command that hangs is never refused.** Claude Code moves a command that ran out of time to the
+  background and reports no failure, so there is nothing to count. The same holds for a command the
+  agent starts in the background.
 - **Two errors that read differently count as the same.** They differ only in what is set aside:
   `timeout after 5s` and `timeout after 30s` are one error, and so are two files in any folder named
-  `tmp`.
+  `tmp`, two request ids, and two digests. A test that compares digests and fails with a different
+  wrong one after every edit reads as the same failure three times.
 - **A stopped command ran again and nobody changed a setting.** A person replied in the session. The
   record says so: the command has `released_at`, and `failures` is 0 until it fails again.
 - **You replied and the command is still refused.** It was stopped after your reply, which releases
