@@ -1246,10 +1246,12 @@ test('a HARNESS-TASK line that opens a session\'s first prompt files the session
  * `checkoutOf()` is a checkout of a repository on some host, with a worktree
  * on `branch`. `outside()` is a session in the repository `shop`, which has
  * no remote, whose first prompt names a task of `acme/tools` with no host. In
- * its first turn its own agent works alone. `sendSubagent()` is its second
- * turn: it sends a subagent that reads a file in `worktree`.
+ * its first turn its own agent works alone. `sendSubagent()` is a later
+ * turn: it sends a subagent that reads a file in `worktree`, or in the place
+ * it is given, or in `shop` itself.
  */
 const FOURTH_SESSION = '44444444-5555-4666-8777-888888888888'
+const SECOND_AGENT = 'b2c3d4e5f6071829'
 
 function checkoutOf(box, name, remote, branch = 'wt/7-fix') {
   const checkout = box.repo(name, 'main')
@@ -1263,13 +1265,12 @@ function outside(box, shop, { sessionId = SESSION, line = 'HARNESS-TASK acme/too
   const paths = transcriptPaths(join(box.projects, 'project'), sessionId)
   const main = new Transcript({ sessionId, cwd: shop, branch: 'feat/3-orchestrate' })
   main.prompt(`${line}\nStart on the fix.`).bash('echo planning', { result: 'planning' }).write(paths.main)
-  const brief = 'Look at the worktree and report.'
   return {
     stop: () => box.hook(stopPayload({ sessionId, transcriptPath: paths.main, cwd: shop })),
-    sendSubagent() {
-      main.prompt('Now send a builder.').agent({ agentId: AGENT, agentType: 'general-purpose', prompt: brief }).write(paths.main)
-      new Transcript({ sessionId, cwd: shop, branch: 'feat/3-orchestrate', agentId: AGENT, agentType: 'general-purpose' }).prompt(brief).read(join(worktree, 'note.txt')).say('built').write(paths.subagent(AGENT))
-      return box.hook(subagentStopPayload({ sessionId, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: shop, agentId: AGENT, agentType: 'general-purpose' }))
+    sendSubagent({ agentId = AGENT, to = worktree, brief = 'Look at the worktree and report.' } = {}) {
+      main.prompt('Now send a builder.').agent({ agentId, agentType: 'general-purpose', prompt: brief }).write(paths.main)
+      new Transcript({ sessionId, cwd: shop, branch: 'feat/3-orchestrate', agentId, agentType: 'general-purpose' }).prompt(brief).read(join(to ?? shop, 'note.txt')).say('built').write(paths.subagent(agentId))
+      return box.hook(subagentStopPayload({ sessionId, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(agentId), cwd: shop, agentId, agentType: 'general-purpose' }))
     },
   }
 }
@@ -1412,6 +1413,80 @@ test('where two hosts hold the repository, a session\'s own agent is filed with 
   const elsewhere = later.readReceipt('receipts/github.ibm.com/acme/tools/7.json')
   assert.deepEqual([elsewhere.session_ids, elsewhere.counts.sessions, elsewhere.branch], [[OTHER_SESSION], 1, 'fix/7-other'], 'the other host keeps only the session that worked there')
   assert.deepEqual(logged(later), [])
+})
+
+test('a session whose subagents work in checkouts of one owner and name on two hosts is itself filed without a host, and each subagent stays under its own host', async (t) => {
+  const { renderSummary } = await import('../lib/summary.mjs')
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  const session = outside(box, shop)
+  const files = ['receipts/acme/tools/7.json', 'receipts/github.com/acme/tools/7.json', 'receipts/github.ibm.com/acme/tools/7.json']
+  const agentsIn = (file) => box.readReceipt(file).agents.map((a) => a.agent_id)
+
+  // The session's own agent stops first and is filed without a host. The first
+  // subagent finds one host, and the session is carried there. The second
+  // finds another: now nothing tells which of the two the session means.
+  ended(session.stop())
+  ended(session.sendSubagent({ to: checkoutOf(box, 'tools-checkout', 'https://github.com/acme/tools.git') }))
+  assert.deepEqual(box.receiptFiles(), [files[1]])
+  ended(session.sendSubagent({ to: checkoutOf(box, 'tools-enterprise', 'git@github.ibm.com:acme/tools.git'), agentId: SECOND_AGENT }))
+
+  for (const stop of ['the first stop after', 'the stop after that']) {
+    ended(session.stop())
+    assert.deepEqual(box.receiptFiles(), files, stop)
+    assert.deepEqual([agentsIn(files[0]), agentsIn(files[1]), agentsIn(files[2])], [[null], [AGENT], [SECOND_AGENT]], `${stop}: each agent is in one file`)
+  }
+  assert.match(renderSummary(box.readReceipt(files[0])), /^- Repository: acme\/tools, host not known$/m)
+  assert.equal(box.readReceipt(files[0]).counts.user_prompts, 3, 'the session is counted once, whole')
+  assert.deepEqual(logged(box), [])
+})
+
+test("the carry never writes over an entry the host's file already has: the host-less copy stays while the two differ, and goes when they are the same", (t) => {
+  // As after a carry that was cut short between its two files: the host's file
+  // already has the session's own run, and the host-less file has it still.
+  const cutShort = (change) => {
+    const box = sandbox(t)
+    const session = outside(box, box.repo('shop', 'feat/3-orchestrate'), { worktree: checkoutOf(box, 'tools-checkout', 'https://github.com/acme/tools.git') })
+    ended(session.stop())
+    const hostless = JSON.parse(readFileSync(join(box.harnessHome, 'receipts/acme/tools/7.json'), 'utf8'))
+    mkdirSync(join(box.harnessHome, 'receipts/github.com/acme/tools'), { recursive: true })
+    writeFileSync(join(box.harnessHome, 'receipts/github.com/acme/tools/7.json'), `${JSON.stringify({ ...hostless, host: 'github.com', repo: 'github.com/acme/tools', agents: hostless.agents.map(change) }, null, 2)}\n`)
+    return { box, session }
+  }
+  const ownRun = (box, file) => box.readReceipt(file).agents.find((a) => a.role === 'main')
+
+  const same = cutShort((run) => run)
+  ended(same.session.sendSubagent())
+  assert.deepEqual(same.box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'the same run in both: the host-less copy goes')
+  assert.deepEqual(rolesIn(same.box, 'receipts/github.com/acme/tools/7.json').sort(), ['main', 'subagent'])
+
+  const differs = cutShort((run) => ({ ...run, user_prompts: 9 }))
+  ended(differs.session.sendSubagent())
+  assert.deepEqual(differs.box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/github.com/acme/tools/7.json'], 'two accounts of one run: neither is thrown away')
+  assert.equal(ownRun(differs.box, 'receipts/github.com/acme/tools/7.json').user_prompts, 9, "the host's file is not written over")
+  assert.equal(ownRun(differs.box, 'receipts/acme/tools/7.json').user_prompts, 1)
+  // The session's own agent stops: it is filed afresh, whole, and that settles it.
+  ended(differs.session.stop())
+  assert.deepEqual(differs.box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'])
+  assert.equal(ownRun(differs.box, 'receipts/github.com/acme/tools/7.json').user_prompts, 2)
+  assert.deepEqual([...logged(same.box), ...logged(differs.box)], [])
+})
+
+test('a subagent whose own brief names a repository and no host is filed under the one host that holds it, when it stops and when its session does', (t) => {
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  ended(shortSession(box, checkoutOf(box, 'tools-dot-com', 'https://github.com/acme/tools.git'), 'wt/7-fix', { sessionId: OTHER_SESSION }).stop())
+  // The session's own prompt names no task: it is filed by its directory.
+  const session = outside(box, shop, { line: 'Plan the week.' })
+
+  ended(session.sendSubagent({ to: null, brief: 'HARNESS-TASK acme/tools#31\nRead the note and report.' }))
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/31.json', 'receipts/github.com/acme/tools/7.json'])
+  ended(session.stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/31.json', 'receipts/github.com/acme/tools/7.json', 'receipts/shop/3.json'])
+  const filed = box.readReceipt('receipts/github.com/acme/tools/31.json')
+  assert.deepEqual([filed.host, filed.session_ids, filed.agents.map((a) => a.role)], ['github.com', [SESSION], ['subagent']])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'])
+  assert.deepEqual(logged(box), [])
 })
 
 test('the folders that hold a repository, one for each host and one for work filed without a host, are found the same way for receipts and for state', async (t) => {
