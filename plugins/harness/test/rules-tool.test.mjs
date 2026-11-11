@@ -197,6 +197,25 @@ test('a banned command inside a shell function is refused whichever way the func
   for (const command of allowed) assert.equal(decide(box, feature, command).refused, false, command)
 })
 
+test("an option git takes ahead of its command does not hide the command, when the option's value is a word of its own", (t) => {
+  // `git --attr-source HEAD add .` is `git add .`: the word after the option is its value, not the command.
+  // Every option here is one git 2.50 takes with its value as the next word (seen with `git add -n`).
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+
+  for (const option of ['--attr-source HEAD', '--namespace x', '--config-env a.b=HOME', '--git-dir .git', '--work-tree .', '-c user.name=x', '-C .']) {
+    const add = decide(box, feature, `git ${option} add .`)
+    assert.equal(add.refused, true, `git ${option} add .`)
+    assert.match(add.reason, /`git-add-all`/)
+    const commit = decide(box, main, `git ${option} commit -m x`)
+    assert.equal(commit.refused, true, `git ${option} commit -m x`)
+    assert.match(commit.reason, /`commit-on-main`/)
+  }
+  assert.equal(decide(box, feature, 'git --attr-source HEAD add note.txt').refused, false, 'a named file is still let through')
+  assert.equal(decide(box, feature, 'git --attr-source add status').refused, false, 'the word after the option is its value, even when it spells a command')
+})
+
 const personSettings = (box) => join(box.harnessHome, 'config.json')
 const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
 const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
