@@ -384,3 +384,25 @@ test('a production command is refused from a branch with extra arguments, a path
 
   await answers(box, [...deploys, ...notListed, ...written, ...byFileTool, ...read, ...otherFiles])
 })
+
+test('a repository cannot talk its way out of a gate: `off`, `warn`, a mode that does not exist and an emptied production list in its own file change nothing, and the prompt says which value was ignored', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const repo = cloned(box, 'soft', { branch: 'feat/x', files: DEPLOYS }).repo
+  write(
+    join(repo, '.claude', 'harness.json'),
+    JSON.stringify({ gates: { 'pr-merge': 'off', 'issue-close': 'warn', 'pr-create': 'banana', 'push-default-branch': 'ask', 'production-deploy': 'off', 'terraform-destroy': 'off', 'harness-settings': 'off', production_commands: [] } }),
+  )
+
+  // What a person can count on: only they can soften a gate, in their own settings; a file an agent can edit cannot.
+  await answers(box, [
+    { cwd: repo, command: 'gh pr merge 1', want: 'ask', gate: 'pr-merge', says: /`gates\.pr-merge` is `off` in .*harness\.json, which is softer than `ask`/ },
+    { cwd: repo, command: 'gh issue close 1', want: 'ask', gate: 'issue-close', says: /`gates\.issue-close`/ },
+    { cwd: repo, command: 'gh pr create --fill', want: 'ask', gate: 'pr-create', says: /`gates\.pr-create`/ },
+    { cwd: repo, command: 'git push origin main', want: 'deny', gate: 'push-default-branch', says: /`gates\.push-default-branch` is `ask` in .*harness\.json, which is softer than `block`/ },
+    { cwd: repo, command: 'terraform destroy', want: 'ask', gate: 'terraform-destroy' },
+    { cwd: repo, command: './scripts/deploy.sh prod', want: 'deny', gate: 'production-deploy' },
+    { cwd: repo, command: 'make deploy', want: 'deny', gate: 'production-deploy' },
+    { cwd: repo, command: `echo '{}' > ${join(box.harnessHome, 'config.json')}`, want: 'deny', gate: 'harness-settings' },
+  ])
+})
