@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { invocations } from '../lib/rules/command.mjs'
+import { invocations, readCommands } from '../lib/rules/command.mjs'
 
 /** Every git and gh command the line runs, each as `program argument argument…`. */
 const runs = (line, cwd = '/work') => invocations(line, cwd).map((call) => [call.program, ...call.args.map((arg) => arg.text)].join(' '))
@@ -200,4 +200,40 @@ test('the words shown for a refused command are the ones that were typed, shorte
   const long = invocations(`git commit -m "${'word '.repeat(200)}"`, '/work')[0].shown
   assert.ok(long.length <= 240, `shortened to something a person can read: ${long.length}`)
   assert.ok(long.startsWith('git commit -m "word word'))
+})
+
+/** Every command the line runs, whatever its program, each as `program argument argument…`. */
+const everything = (line, cwd = '/work') => readCommands(line, cwd).map((command) => [command.program, ...command.args.map((arg) => arg.text)].join(' '))
+
+test('another hook can read every command a line runs, whatever the program, with the same reading the rules use', () => {
+  // A hook that must hold `terraform destroy` or count a failing `npm test` reads the line once, the way the rules do.
+  assert.deepEqual(everything('cd src && npm test | tail -5; rm -rf build'), ['cd src', 'npm test', 'tail -5', 'rm -rf build'])
+  assert.deepEqual(everything('rtk env CI=1 terraform destroy -auto-approve'), ['terraform destroy -auto-approve'], 'what stands in front of a program is set aside')
+  assert.deepEqual(everything('echo "terraform destroy"'), ['echo terraform destroy'], 'a command that is only written down is an argument of the command that writes it')
+  assert.deepEqual(everything('(cd infra && terraform apply) || echo failed'), ['cd infra', 'terraform apply', 'echo failed'])
+  assert.deepEqual(everything('bash -c "npm run build && npm publish"'), ['bash -c npm run build && npm publish', 'npm run build', 'npm publish'], 'a script handed to a shell is read, after the shell that runs it')
+  assert.deepEqual(everything('echo "$(kubectl delete ns shop)"').sort(), ['echo ', 'kubectl delete ns shop'].sort(), 'a command inside a substitution runs')
+
+  const [build, publish] = readCommands('cd /srv/shop && npm run build && /usr/local/bin/npm publish --tag "$TAG"', '/work').slice(1)
+  assert.equal(build.dir, '/srv/shop', 'each command comes with the directory it runs in')
+  assert.equal(build.dirRead, true)
+  assert.equal(publish.program, 'npm', 'the program is named without the directory it was found in')
+  assert.equal(publish.shown, '/usr/local/bin/npm publish --tag "$TAG"', 'and shown as it was typed')
+  assert.deepEqual(publish.args.map((arg) => arg.exact), [true, true, false], 'an argument made when the command runs is marked as not known')
+  assert.equal(publish.subcommand, null, 'only git has a command word of its own')
+
+  const [named] = readCommands('"$TOOL" destroy', '/work')
+  assert.equal(named.program, null, 'a program named by a variable is reported as a command whose program is not known')
+  assert.deepEqual(readCommands('command -v git', '/work'), [], 'looking a program up runs nothing')
+})
+
+test('the git and gh commands the rules judge are the same commands the reader reports, in the same order', () => {
+  const line = 'cd src && git add a.txt && npm test && git -C ../docs commit -m "docs" && gh pr merge 12 --merge'
+  const all = readCommands(line, '/work')
+  assert.deepEqual(invocations(line, '/work'), all.filter((command) => command.program === 'git' || command.program === 'gh'))
+  assert.deepEqual(all.map((command) => command.program), ['cd', 'git', 'npm', 'git', 'gh'])
+  const commit = all[3]
+  assert.equal(commit.subcommand, 'commit')
+  assert.deepEqual(commit.args.map((arg) => arg.text), ['commit', '-m', 'docs'], 'for git the options ahead of its command are set aside, as they are for the rules')
+  assert.equal(commit.dir, '/work/docs')
 })
