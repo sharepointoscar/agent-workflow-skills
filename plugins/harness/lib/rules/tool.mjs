@@ -135,7 +135,9 @@ function commitOnMain(calls) {
     } else if (call.subcommand === 'commit') {
       const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
       if (branch !== PROTECTED_BRANCH) continue
-      const where = call.dirRead ? `in ${root}, which is on \`${PROTECTED_BRANCH}\`` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, which is on \`${PROTECTED_BRANCH}\``
+      // What is true of the repository: on `main` now, or moved there by this line while it is still on another branch.
+      const state = leftOn.has(root) ? `which an earlier command on this line moves to \`${PROTECTED_BRANCH}\`` : `which is on \`${PROTECTED_BRANCH}\``
+      const where = call.dirRead ? `in ${root}, ${state}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, ${state}`
       findings.push({
         rule: 'commit-on-main',
         found: `${call.shown} (${where})`,
