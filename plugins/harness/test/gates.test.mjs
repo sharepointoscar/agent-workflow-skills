@@ -200,3 +200,23 @@ test('with nobody there to approve, `gh pr create` does not run, and the agent i
     assert.equal(decide(box, repo, spelled).held, true, spelled)
   }
 })
+
+test('reading from GitHub is not gated: `gh pr view 1` and `gh issue list` run with no prompt and not a word from the hook', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/11-gates' })
+  standIns(box)
+  const reads = ['gh pr view 1', 'gh issue list', 'gh pr list --state merged', 'gh pr checks 1', 'gh pr diff 1', 'gh issue view 1 --comments', 'gh pr status', 'gh issue list --search "close in:title"', 'gh pr view 1 --json mergeable,mergeStateStatus', 'gh project item-list 1 --owner example']
+
+  for (const command of reads) {
+    const read = attempt(box, repo, command)
+    assert.equal(read.held, false, command)
+    assert.equal(read.refused, false, command)
+    assert.equal(read.silent, true, `${command}: a command no gate is about gets no answer at all, so Claude Code treats it as it would without the harness`)
+    assert.equal(read.ran.status, 0, read.ran.stderr)
+  }
+  assert.deepEqual(
+    asked(box, 'gh'),
+    reads.map((command) => command.replace(/^gh /, '').replaceAll('"', '')),
+    'every read reached gh',
+  )
+})
