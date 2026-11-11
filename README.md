@@ -312,9 +312,11 @@ The first files the work under that issue of that repository. The second is for 
 it is filed as that branch is. The third is a repository with no remote, named by its folder alone
 (`@<branch>` works there too). The fourth names the host as well, for a repository the agent is not
 in (`@<branch>` works there too); three names are always host, owner and name. It must be the first
-line that is not blank, with nothing else on it; the repository's name may be in any letter case. A
-first line that starts with `HARNESS-TASK` and is in none of these forms is logged and ignored, and
-a line further down is never read.
+line that is not blank, with nothing else on it; the repository's name may be in any letter case. The
+branch of a line is a name git lets a branch have: one with a space, a control character, `..`, `~`,
+`^`, `:`, `?`, `*`, `[` or a backslash in it is no branch, and neither is `HEAD`. A first line that
+starts with `HARNESS-TASK` and is in none of these forms is logged and ignored, and a line further
+down is never read.
 
 Which task an agent's work is filed under is decided in this order:
 
@@ -416,12 +418,17 @@ thing:
   joined by `;`, and a runner inside `$( … )` or backticks. `cd api && npm test`,
   `(cd api && npm test)` and `npm run lint; npm test` are known. A line that restores the status
   itself (`set -o pipefail`, `exit ${PIPESTATUS[0]}`) is not read for that and stays unknown. A
-  runner reached through `bash -c '…'` or `eval` is inside a quoted string and is not counted.
+  runner reached through `bash -c '…'` or `eval` is inside a quoted string and is not counted. A
+  test command the person refused at the permission prompt never ran, so it is no test run of any
+  result: the error recorded for it is the refusal, not a failing test.
 - **Retries** are calls identical to the agent's previous attempt at the same thing, made after that
-  attempt failed.
+  attempt failed. A refused call is no attempt, so the same call made once it is allowed is no
+  retry.
 - **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
   notice that a background subagent has finished, is not one. **User corrections** are the times a
-  person interrupted a turn or refused a tool call.
+  person interrupted a turn or refused a tool call. In a headless session nobody is asked: a call
+  the permission settings refuse is written to the transcript the same way (seen on Claude Code
+  2.1.311), and is counted as a refused tool call too.
 - **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
   the receipt is still written.
 
@@ -651,7 +658,9 @@ every count, and a session that did nothing else writes nothing when it stops.
 **A receipt you edited by hand was replaced.** A file that no longer reads as a receipt this version
 wrote is rebuilt at the next stop from what that stop knows; entries from earlier sessions are not
 recovered, and the error log says the old file could not be read. Until then `/harness:receipt` says
-the receipt is damaged.
+the receipt is damaged. A file that is there and holds no receipt, `null` for one, is called damaged, by
+its path, when it is shown and when it is one of the two given to `--compare`; "no receipt yet" is
+said only of a file that is not there.
 
 **The session's own entry shows `agent_type: null`.** Only subagents have a type.
 
@@ -670,8 +679,10 @@ command line runs it. One named in a quoted string, a heredoc or a comment is co
 that names no host, by an agent that worked in no checkout of that repository, and the harness home
 holds that owner and name under no host, or under more than one. It is in `receipts/acme/shop/`, not
 with the receipts of a checkout. It is carried there when an agent of the same session is filed
-under a host for that task. To have it filed there from the start, write the host in the line:
-`HARNESS-TASK github.com/acme/shop#7`.
+under a host for that task. Until then `/harness:receipt` in a checkout does not show it as that
+repository's receipt, and says where it is: after "No receipt yet" it names the file and the line
+that files such work with the checkout's. To have it filed there from the start, write the host in
+the line: `HARNESS-TASK github.com/acme/shop#7`.
 
 **A receipt that lost a session, or a file in `receipts/<owner>/<repo>/` that is gone.** One task is
 one file: the session was first filed without a host, or under the only host the harness home held,
@@ -702,7 +713,10 @@ it started, as `ps` gives it. A lock whose process is gone is taken over at once
 whose number now belongs to another process, which the start time shows; one whose owner cannot be
 checked, after about two seconds; one held by a running process, never, however old it is. Where
 the start time cannot be read, the number alone decides. Something else at that path is not waited
-for: the error names it, and removing it lets the next write through.
+for: the error names it, and removing it lets the next write through. A lock that is over and cannot
+be removed is not waited for either, as with a lock folder that is read-only: the write stops at
+once, and the error names the lock, says why it could not be removed and that removing it lets the
+next write through.
 
 ### Adding a hook to the harness
 
