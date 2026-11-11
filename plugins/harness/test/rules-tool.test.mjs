@@ -349,6 +349,36 @@ test('a line that only mentions a banned command runs: an echo, a commit message
   assert.equal(box.git(repo, 'log', '--format=%s', '-2'), 'docs: why git add . is refused\ngit add . was the mistake, see #12', 'both commits were made, with the messages as written')
 })
 
+test('a banned command named in a comment beside a real command is not refused, and a command on the line after the comment still is', (t) => {
+  // An agent can leave a note beside its command, even a note that names a banned command.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'left-alone.txt'))
+
+  const notes = [
+    'git add a.txt # not git add .',
+    'git status # done; git add .',
+    'git status # so far && git add -A',
+    '# git add .\ngit add a.txt',
+    'git add a.txt # then gh pr merge 12 --squash',
+  ]
+  for (const command of notes) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'only the named file was staged')
+
+  // A comment ends with its line, and a `#` inside a word starts none.
+  for (const command of ['git status # a note\ngit add .', 'echo a#b; git add .', 'echo "# not a comment"; git add .', 'git add . # stage it all']) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`git-add-all`/, command)
+  }
+})
+
 test('the same command is refused the same way when a subagent asks for it', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
