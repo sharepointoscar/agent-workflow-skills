@@ -1086,3 +1086,32 @@ test("the rule is named `commit-on-default-branch`, and a person's setting under
   assert.match(both.toldAgent, /`commit-on-default-branch`/, 'given two modes for one rule, the stricter one holds')
   assert.match(both.toldAgent, /"commit-on-main".*"commit-on-default-branch"/s, 'and the person is told the settings name the rule twice')
 })
+
+test('the first commit of a repository with no commits yet runs on its default branch; a second one on the same line does not', (t) => {
+  // Ruling 3: every branch starts from the first commit, so there is no other branch to make it on.
+  const box = sandbox(t)
+  const empty = box.folder('empty')
+  box.git(empty, 'init', '-q', '-b', 'main')
+  write(join(empty, 'README.txt'))
+
+  const first = attempt(box, empty, 'git add README.txt && git commit -q -m "chore: first commit"')
+  assert.equal(first.refused, false, first.reason)
+  assert.equal(first.ran.status, 0, first.ran.stderr)
+  assert.equal(box.git(empty, 'log', '--format=%s', '-1'), 'chore: first commit')
+  const held = decide(box, empty, 'git commit --allow-empty -m "feat: second"')
+  assert.equal(held.refused, true, 'once there is a commit, the default branch is held again')
+  assert.match(held.reason, /`commit-on-default-branch`/)
+
+  const fresh = box.folder('fresh')
+  box.git(fresh, 'init', '-q', '-b', 'main')
+  const twice = decide(box, fresh, 'git commit --allow-empty -m one && git commit --allow-empty -m two')
+  assert.equal(twice.refused, true, 'only the first commit of the line is the first commit of the repository')
+  assert.ok(twice.reason.includes('Found: git commit --allow-empty -m two'), twice.reason)
+  assert.ok(!twice.reason.includes('Found: git commit --allow-empty -m one'), `the first commit is not what is refused: ${twice.reason}`)
+
+  // A default branch with no commits, in a repository that has commits on another branch, is not a first commit.
+  const shop = box.repo('shop', 'feat/1-start')
+  box.git(shop, 'branch', '-D', 'main')
+  box.git(shop, 'checkout', '-q', '--orphan', 'main')
+  assert.equal(decide(box, shop, 'git commit -m x').refused, true, 'main has no commits here, but the repository has')
+})
