@@ -1,6 +1,7 @@
 /**
  * The production gate: a command a repository lists as a production build or
- * deploy runs only from the default branch, level with its upstream.
+ * deploy runs only from the default branch, level with its upstream, with
+ * everything committed.
  *
  * Which commands are production differs by project, so each repository lists
  * its own, in `.claude/harness.json`:
@@ -17,8 +18,12 @@
  * by name.
  *
  * "Level" is judged against the upstream as it was last fetched: the gate
- * does not fetch. What a script, a Makefile target or a CI job goes on to
- * run is not seen; list the command a person types.
+ * does not fetch. "Everything committed" is judged on the tree as it is
+ * before the line runs: a tracked file that is changed, staged or removed
+ * counts, and so does a new file the repository does not ignore, because a
+ * build takes its files from the disk and not from the branch. An ignored
+ * file does not count. What a script, a Makefile target or a CI job goes on
+ * to run is not seen; list the command a person types.
  */
 
 import { existsSync, realpathSync } from 'node:fs'
@@ -29,6 +34,9 @@ import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, defaultBranches } from './git.mjs'
 
 const GATE = 'production-deploy'
+/** How many uncommitted files a refusal names. The rest are counted. */
+const FILES_NAMED_MAX = 8
+const NAME_SHOWN_MAX = 80
 const real = (path) => {
   try {
     return realpathSync(path)
@@ -66,6 +74,32 @@ function isEntry(entry, command, root) {
   return maybe ?? 'yes'
 }
 
+/**
+ * The files in the work tree at `root` that are not as the last commit has
+ * them: changed, staged, removed, or new and not ignored. A folder with
+ * nothing tracked in it is one entry. Throws `Unsure` when git cannot say.
+ */
+function uncommitted(root) {
+  // Every choice is spelled out, so a person's own git settings (`status.showUntrackedFiles`, `diff.ignoreSubmodules`) cannot hide a file.
+  const listed = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none')
+  if (listed === null) throw new Unsure('git could not say whether the tree holds work that is not committed.')
+  const files = []
+  const entries = listed.split('\0')
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i].length < 4) continue
+    files.push(entries[i].slice(3))
+    // A rename or a copy is followed by the name the file had before, which is not another file.
+    if (/[RC]/.test(entries[i].slice(0, 2))) i += 1
+  }
+  return files
+}
+
+/** A file's name, fit to be quoted on one line: it is text from the repository, so it is cut short and nothing in it can end the quote. */
+const named = (file) => {
+  const plain = file.replace(/[\u0000-\u001f\u007f`]/g, '?')
+  return `\`${plain.length > NAME_SHOWN_MAX ? `${plain.slice(0, NAME_SHOWN_MAX - 1)}…` : plain}\``
+}
+
 /** What stands in the way of a production command run in the repository at `root` now: a sentence, or `null` when nothing does. */
 function obstacle(root, repos) {
   const branch = repos.branchAt(root)
@@ -80,7 +114,12 @@ function obstacle(root, repos) {
   const counts = git(root, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...${upstream}`)
   const [ahead, behind] = (counts ?? '').split(/\s+/).map(Number)
   if (!Number.isInteger(ahead) || !Number.isInteger(behind)) throw new Unsure(`git could not say how far \`${branch}\` is from \`${upstream}\`.`)
-  return ahead || behind ? `\`${branch}\` is not level with \`${upstream}\`: ${behind} behind, ${ahead} ahead` : null
+  if (ahead || behind) return `\`${branch}\` is not level with \`${upstream}\`: ${behind} behind, ${ahead} ahead`
+
+  const files = uncommitted(root)
+  if (!files.length) return null
+  const more = files.length - FILES_NAMED_MAX
+  return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 /**

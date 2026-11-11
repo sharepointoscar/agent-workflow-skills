@@ -64,8 +64,8 @@ export const GATES = {
   },
   'production-deploy': {
     mode: 'block',
-    text: 'Production is built and deployed only from the default branch, level with its upstream.',
-    instead: 'merge the work into the default branch through a pull request, switch to the default branch, pull, and run the command there.',
+    text: 'Production is built and deployed only from the default branch, level with its upstream, with everything committed.',
+    instead: 'merge the work into the default branch through a pull request, switch to the default branch, pull, and run the command there with nothing left uncommitted.',
   },
   'harness-settings': {
     mode: 'block',
