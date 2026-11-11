@@ -37,10 +37,12 @@ const logged = (box) => {
  *   Code reports as done (`PostToolUse`), with `response` as its
  *   `tool_response`.
  * - `refused(command)` asks for a call and requires a refusal.
- * - `prompt(id, lines)` is a turn starting: the prompt hook first, and then
- *   the lines Claude Code writes in the transcript for it.
+ * - `prompt(id, lines, text)` is the prompt hook running under that prompt
+ *   id, and then the lines Claude Code writes in the transcript for it.
  * - `write(line)` appends one line to the session's transcript, which is a
- *   file an agent with a shell can append to as well.
+ *   file an agent with a shell can append to as well. Like every line Claude
+ *   Code writes, it says when it was written, unless the line is given
+ *   another `timestamp` or none.
  *
  * `tool` and `input` are for a call that is not a plain Bash one.
  */
@@ -63,7 +65,7 @@ function session(box, cwd, sessionId = SESSION) {
   }
   const write = (line) => {
     mkdirSync(dirname(transcript), { recursive: true })
-    appendFileSync(transcript, `${JSON.stringify({ isSidechain: false, sessionId, cwd, version: '2.1.311', ...line })}\n`)
+    appendFileSync(transcript, `${JSON.stringify({ isSidechain: false, sessionId, cwd, version: '2.1.311', timestamp: new Date().toISOString(), ...line })}\n`)
   }
 
   return {
@@ -88,9 +90,9 @@ function session(box, cwd, sessionId = SESSION) {
       assert.match(reason ?? 'the command was let through', /^Refused by the harness: this command was not run\./, why)
       return reason
     },
-    prompt(id, lines = []) {
+    prompt(id, lines = [], text = 'under test') {
       promptId = id
-      assert.equal(hook('UserPromptSubmit', { prompt: 'under test' }), '', 'the prompt hook prints nothing')
+      assert.equal(hook('UserPromptSubmit', { prompt: text }), '', 'the prompt hook prints nothing')
       for (const line of lines) write(line)
     },
     record: () => JSON.parse(readFileSync(join(box.harnessHome, 'retry', `${sessionId}.json`), 'utf8')),
@@ -280,6 +282,54 @@ test("an agent that writes a line shaped like a person's prompt into its own tra
   agent.prompt('prompt-reply', [sent('prompt-reply', 'The database is back, try again.')])
   agent.fail('npm test')
   assert.equal(Object.values(agent.record().commands)[0].failures, 1, 'a person replying is still what lets it run: this failure is the first of three new attempts')
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
+
+test("a background command reporting back in the middle of a run is not the person replying: Claude Code runs the prompt hook for the report under the id of the prompt the person started the run with, and a stopped command stays stopped until the person writes again", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const REPORT = '<task-notification>\n<task-id>b1ee05clf</task-id>\n<status>failed</status>\n<summary>Background command "Start the database" failed with exit code 1</summary>\n</task-notification>'
+  /** A person's prompt, as a headless session writes its line and as an interactive one does. */
+  const people = {
+    'a headless run': (promptId, text) => ({ type: 'user', promptId, promptSource: 'sdk', turnOrigin: 'sdk', message: { role: 'user', content: text } }),
+    'an interactive session': (promptId, text) => ({ type: 'user', promptId, promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
+  }
+  /**
+   * The report of a background command, handed to a run that is still going, as seen live on 2.1.311: the prompt hook
+   * runs with the id of the prompt that started the run, and the transcript gets these three lines, none of type `user`.
+   */
+  const reportArrives = (agent, promptId) =>
+    agent.prompt(
+      promptId,
+      [
+        { type: 'queue-operation', operation: 'enqueue', content: REPORT },
+        { type: 'attachment', attachment: { type: 'queued_command', prompt: REPORT, commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' }, runId: '0mwcmhe84-24b3711e' } },
+        { type: 'queue-operation', operation: 'remove', content: REPORT, reason: 'absorbed_mid_turn' },
+      ],
+      REPORT,
+    )
+
+  Object.entries(people).forEach(([where, person], n) => {
+    const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    agent.prompt('prompt-start', [person('prompt-start', 'Run the checks and fix what fails.')])
+    agent.failed('npm test', 3)
+    agent.refused('npm test', `${where}: three failures with the same error stop the command`)
+
+    reportArrives(agent, 'prompt-start')
+    agent.refused('npm test', `${where}: the report came under the id of the person's prompt, and the person wrote that prompt before the command was stopped`)
+    agent.refused('npm test', `${where}: however often the command is asked for`)
+    const [stopped] = Object.values(agent.record().commands)
+    assert.equal(stopped.failures, 3, `${where}: the three failures still stand`)
+    assert.equal(stopped.released_at, undefined, `${where}: and the record does not say the command was released`)
+
+    // The person writing again is still what releases it: three new attempts.
+    agent.prompt('prompt-reply', [person('prompt-reply', 'The database is back, try again.')])
+    agent.failed('npm test', 3)
+    agent.refused('npm test', `${where}: three more failures stop it again`)
+
+    reportArrives(agent, 'prompt-reply')
+    agent.refused('npm test', `${where}: a report during the run that the reply started releases nothing either`)
+  })
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
 
