@@ -59,6 +59,7 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * @property {string} dir  the directory it runs in: the last one that could be read off the line
  * @property {boolean} dirRead  false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
  * @property {string} shown  the command as it was typed, for quoting back to an agent or a person
+ * @property {string[]} input  the text the line itself hands it on its standard input: a here-document, a here-string, or what an `echo`, `printf` or `cat` before a `|` writes. Empty when it reads nothing the line spells out
  *
  * @typedef {Command} Invocation  a command whose program is `git` or `gh`
  */
@@ -77,10 +78,12 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * of a here-document.
  *
  * A shell that is handed a script is reported, and the commands of the script
- * after it. So are `xargs` and `find`, and after them the command they are
- * told to run: what `xargs` adds from its input is not on the line, and a
- * placeholder (`{}`, or the one `-I` names) is marked as not known. A command that only looks a program up (`command -v git`) runs
- * nothing and is not reported. It never throws on a line it cannot make sense
+ * after it: the script after `-c`, or the one the line hands it on its input
+ * (`bash <<EOF`, `sh <<< '…'`, `echo '…' | sh`) when it names no script file.
+ * So are `xargs` and `find`, and after them the command they are told to run:
+ * what `xargs` adds from its input is not on the line, and a placeholder
+ * (`{}`, or the one `-I` names) is marked as not known. A command that only
+ * looks a program up (`command -v git`) runs nothing and is not reported. It never throws on a line it cannot make sense
  * of: what it can read is reported and the rest is left out.
  *
  * @returns {Command[]}
@@ -102,22 +105,34 @@ export function invocations(line, cwd) {
 
 /** Follow the steps of a line, moving `place` as the line does and collecting commands. */
 function walk(steps, place, commands) {
-  const outer = [] // the places to come back to when a subshell or a substitution ends
+  const outer = [] // what to come back to when a subshell or a substitution ends
+  let piped = null // what the command before a `|` writes, when the line spells it out
   for (const step of steps) {
-    if (step.type === 'enter') outer.push({ ...place })
-    else if (step.type === 'leave') Object.assign(place, outer.pop())
-    else run(unwrap(step.words), place, commands)
+    if (step.type === 'enter') {
+      outer.push({ place: { ...place }, piped })
+    } else if (step.type === 'leave') {
+      const back = outer.pop()
+      if (back) {
+        Object.assign(place, back.place)
+        piped = back.piped
+      }
+    } else {
+      const input = step.input.map((given) => given.text)
+      if (step.fromPipe && piped !== null) input.push(piped)
+      const command = run(unwrap(step.words), place, commands, input)
+      piped = step.pipe && command ? writes(command) : null
+    }
   }
 }
 
-/** One simple command, already unwrapped: `words[0]` is the program. */
-function run(words, place, commands) {
-  if (!words.length) return
+/** One simple command, already unwrapped: `words[0]` is the program. Returns the command, or null when there is none. */
+function run(words, place, commands, input = []) {
+  if (!words.length) return null
   const program = words[0].exact ? programName(words[0]) : null
   const args = words.slice(1)
 
-  if (program === 'git') commands.push(gitCall(words, place))
-  else commands.push({ program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words) })
+  const command = program === 'git' ? gitCall(words, place, input) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
+  commands.push(command)
 
   if (program === 'cd' || program === 'pushd') {
     Object.assign(place, moved(place, args, program))
@@ -127,13 +142,80 @@ function run(words, place, commands) {
     // eval runs its words in the shell itself, so a cd inside it stays.
     walk(readLine(args.map((arg) => arg.text).join(' ')), place, commands)
   } else if (SHELLS.has(program)) {
+    // The script runs in a shell of its own, so where it goes the rest of the line does not follow.
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
-    if (flag !== -1 && args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands)
+    if (flag !== -1) {
+      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands)
+    } else if (scriptOnInput(args)) {
+      for (const script of input) walk(readLine(script), { ...place }, commands)
+    }
   } else if (program === 'xargs') {
     run(unwrap(xargsRuns(args)), { ...place }, commands)
   } else if (program === 'find') {
     for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, commands)
   }
+  return command
+}
+
+/**
+ * Whether a shell started with these words, and no `-c`, reads its script
+ * from its input: it is told to with `-s`, or names no script file. The
+ * options that take a value (`-o pipefail`, `--rcfile x`) are read past.
+ */
+function scriptOnInput(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const { text } = args[i]
+    if (text === '--' || text === '-') return i + 1 >= args.length // after it, a word names the script file
+    if (text.startsWith('--')) {
+      if (text === '--rcfile' || text === '--init-file') i += 1
+    } else if (/^[-+][A-Za-z]+$/.test(text)) {
+      if (text[0] === '-' && text.includes('s')) return true
+      if (/[oO]$/.test(text)) i += 1
+    } else {
+      return false // the first word that is not an option names the script file
+    }
+  }
+  return true
+}
+
+const ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b', '\\': '\\' }
+
+/** `printf`'s output for a format and its arguments: the format is used again while arguments are left. */
+function printf(format, args) {
+  let out = ''
+  let next = 0
+  for (;;) {
+    let used = false
+    out += format.replace(/%(%|[-+ #0-9.]*[A-Za-z])|\\(.)/gs, (all, spec, escaped) => {
+      if (escaped !== undefined) return ESCAPES[escaped] ?? all
+      if (spec === '%') return '%'
+      used = true
+      return args[next++] ?? ''
+    })
+    if (!used || next >= args.length) return out
+  }
+}
+
+/**
+ * What a command writes, when the line spells it out: `echo` and `printf`
+ * with their words, and `cat` with no file, which writes what it is handed.
+ * `null` for anything else. Escapes are read the way `echo -e` and zsh's
+ * `echo` read them, so a line split with `\n` is read as two.
+ */
+function writes({ program, args, input }) {
+  const texts = args.map((arg) => arg.text)
+  if (program === 'echo') {
+    let i = 0
+    while (/^-[neE]+$/.test(texts[i] ?? '')) i += 1
+    return texts.slice(i).join(' ').replace(/\\(.)/gs, (all, c) => ESCAPES[c] ?? all)
+  }
+  if (program === 'printf') {
+    const from = texts[0] === '--' ? 1 : 0
+    if (texts[0] === '-v' || texts[from] === undefined) return null // `printf -v name` writes to a variable
+    return printf(texts[from], texts.slice(from + 1))
+  }
+  if (program === 'cat') return texts.every((text) => text === '-' || /^-[A-Za-z]+$/.test(text)) ? input.join('\n') : null
+  return null
 }
 
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)
@@ -285,7 +367,7 @@ function moved(place, args, program) {
 }
 
 /** A git command: the options git takes before its command are read and set aside. */
-function gitCall(words, place) {
+function gitCall(words, place, input) {
   let at = { dir: place.dir, dirRead: place.dirRead }
   let i = 1
   while (words[i]?.text.startsWith('-')) {
@@ -294,7 +376,7 @@ function gitCall(words, place) {
     i += GIT_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
   }
   const command = words[i]
-  return { program: 'git', subcommand: command?.exact ? command.text : null, args: words.slice(i), ...at, shown: shown(words) }
+  return { program: 'git', subcommand: command?.exact ? command.text : null, args: words.slice(i), ...at, shown: shown(words), input }
 }
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
