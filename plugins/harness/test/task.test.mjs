@@ -44,3 +44,20 @@ test('a task name becomes one file name that cannot collide with another task or
   for (const name of ['chore/tidy-docs', 'a b', 'ü/ñ', 'x*y', '..']) assert.equal(decodeURIComponent(fileSafe(name)), name, `${name} can be read back`)
   for (const name of ['chore/tidy-docs', '../../etc', 'a\\b']) assert.ok(!fileSafe(name).includes('/'), `${name} holds no path separator once encoded`)
 })
+
+test('a name too long for one file name is shortened without two names ever sharing a file', () => {
+  const long = `chore/${'a'.repeat(300)}`
+  const sibling = `${long}b`
+  for (const name of [long, sibling, '日'.repeat(60)]) {
+    assert.ok(Buffer.byteLength(`${fileSafe(name)}.json.99999.tmp`) <= 255, 'the file, and the lock and temporary file beside it, fit in a file name')
+    assert.ok(!fileSafe(name).includes('/'))
+    assert.equal(fileSafe(name), fileSafe(name), 'the same name always gives the same file')
+  }
+  assert.notEqual(fileSafe(long), fileSafe(sibling), 'two long names that start alike are still two files')
+  assert.ok(fileSafe(long).startsWith('chore%2Faaaa'), 'the start of the name can still be read')
+
+  // A name that fits is left exactly as it was, and no shortened name can be mistaken for one.
+  const fits = `chore/${'a'.repeat(150)}`
+  assert.equal(decodeURIComponent(fileSafe(fits)), fits)
+  assert.throws(() => decodeURIComponent(fileSafe(long)), URIError, 'a shortened name is not the encoding of any other name')
+})

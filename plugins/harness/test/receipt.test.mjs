@@ -612,3 +612,29 @@ test('a receipt file that was damaged is rebuilt at the next stop, and a person 
     assert.equal(box.command(repo, ['--offline']).status, 0, label)
   }
 })
+
+test('a session on a branch whose name is too long for a file name still leaves a receipt, and a person can still ask for it', (t) => {
+  // A file name may hold 255 bytes. A branch name is encoded to make one, and
+  // a character outside ASCII takes nine bytes once encoded.
+  for (const branch of [`chore/${'a'.repeat(240)}`, `chore/${'日'.repeat(40)}`]) {
+    const box = sandbox(t)
+    const repo = box.repo('shop', branch)
+    const session = shortSession(box, repo, branch)
+
+    session.finish()
+    ended(session.stop())
+
+    assert.equal(box.receiptFiles().length, 1, `one receipt for a branch name of ${branch.length} characters`)
+    const receipt = box.readReceipt(box.receiptFiles()[0])
+    assert.equal(receipt.branch, branch, 'the receipt itself holds the whole name')
+    assert.equal(receipt.task, branch)
+    assert.deepEqual(box.files().filter((f) => f.startsWith('logs/')), [], 'and nothing went wrong on the way')
+
+    ended(session.stop())
+    assert.equal(box.receiptFiles().length, 1, 'a second stop finds the same file')
+
+    const shown = box.command(repo, ['--offline'])
+    assert.equal(shown.status, 0, shown.stderr)
+    assert.ok(shown.stdout.startsWith(`Change receipt for branch ${branch}\n`))
+  }
+})
