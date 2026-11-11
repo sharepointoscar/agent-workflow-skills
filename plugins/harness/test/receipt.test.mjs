@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { sandbox, stopPayload } from './helpers/sandbox.mjs'
+import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
 import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
 import { MODEL, Transcript, transcriptPaths } from './helpers/transcript.mjs'
 
@@ -406,4 +406,35 @@ test('receipts and the error log can be read only by the person they belong to',
   const others = (relative) => statSync(join(box.harnessHome, relative)).mode & 0o077
   for (const path of ['', 'receipts', 'receipts/shop', 'logs']) assert.equal(others(path), 0, `the folder ${path || 'harness home'} is closed to others`)
   for (const path of ['receipts/shop/7.json', 'logs/errors.log']) assert.equal(others(path), 0, `${path} is closed to others`)
+})
+
+test('a subagent that works in another worktree is filed under that worktree\'s task, not the session\'s', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const worktree = join(box.root, 'shop.worktrees', '8-other')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'wt/8-other', worktree)
+
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.prompt('send a builder to the other task').agent({ agentId: AGENT, agentType: 'general-purpose' }).write(paths.main)
+  // The subagent starts where the session is and moves into the worktree.
+  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe', agentId: AGENT, agentType: 'general-purpose' })
+  sub.prompt('build task 8 in its worktree')
+  sub.cwd = worktree
+  sub.branch = 'wt/8-other'
+  sub.bash('npm test', { result: 'all passing' }).say('built')
+  sub.write(paths.subagent(AGENT))
+
+  // Claude Code reports the session's directory in the payload, not the subagent's.
+  ended(box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose' })))
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/8.json'], 'both worktrees file under the one repository')
+  const other = box.readReceipt('receipts/shop/8.json')
+  assert.equal(other.branch, 'wt/8-other')
+  assert.deepEqual(other.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
+  assert.equal(other.counts.test_commands, 1)
+  const own = box.readReceipt('receipts/shop/7.json')
+  assert.deepEqual(own.agents.map((a) => a.role), ['main'], 'the session\'s receipt holds the session, and not the subagent that worked elsewhere')
+  assert.deepEqual(own.tools, { Agent: 1 })
 })
