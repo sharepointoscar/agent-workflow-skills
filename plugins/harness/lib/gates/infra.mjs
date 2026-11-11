@@ -1,8 +1,10 @@
 /**
  * The gates about infrastructure: destroying what Terraform manages, making
- * Terraform forget a resource, and deleting a Kubernetes namespace.
+ * Terraform forget a resource, deleting a Terraform workspace, and three
+ * deletes in Kubernetes: of a namespace, of everything, and of whatever a
+ * file names.
  *
- * All three are read off the words of the command and ask nothing of the
+ * All of them are read off the words of the command and ask nothing of the
  * machine. A word made when the line runs is known only as far as it is
  * typed: `terraform apply -var-file="$ENV.tfvars"` cannot be a destroy and is
  * left alone, `terraform apply $FLAGS` can, and is held as not judged.
@@ -12,14 +14,17 @@
  * the line shows them: typed in front of the command, or set or exported
  * earlier on the line. Set before the session started, they are not seen.
  *
- * kubectl is read by its words too: `kubectl delete` of a namespace kind, and
- * `kubectl delete --raw` of a namespace's address in the API. A flag the
- * gate has no record of may or may not take the next word as its value, so
- * the command is read both ways and held if either way deletes a namespace.
+ * kubectl is read by its words too: `kubectl delete` of a namespace kind,
+ * `kubectl delete --raw` of a namespace's address in the API, `kubectl delete
+ * all --all` in whatever namespace scope, and `kubectl delete` handed a file
+ * or a kustomization (`-f`, `--filename`, `-k`, `--kustomize`), since what
+ * that deletes is in the file and not on the line. A flag the gates have no
+ * record of may or may not take the next word as its value, so the command is
+ * read both ways and held if either way is a gated delete.
  *
  * Not seen here: applying a plan file that was saved by `terraform plan
- * -destroy`, `kubectl delete -f` on a manifest that holds a namespace, and
- * the same programs under another name (`tofu`, `terragrunt`, an alias `k`).
+ * -destroy`, and the same programs under another name (`tofu`, `terragrunt`,
+ * an alias `k`).
  */
 
 import { mayBe, typedStart } from './commands.mjs'
@@ -34,6 +39,8 @@ const TRUE = ['1', 't', 'T', 'true', 'TRUE', 'True']
 const DESTROYS = DESTROY_FLAGS.flatMap((flag) => [flag, ...TRUE.map((value) => `${flag}=${value}`)])
 /** The variables whose words Terraform adds to the command line of an apply. */
 const APPLY_OPTIONS_FROM = ['TF_CLI_ARGS', 'TF_CLI_ARGS_apply']
+/** Terraform's command for workspaces, and the name it had before, which older versions still take. */
+const WORKSPACE = ['workspace', 'env']
 /** A word that is an option as far as it is typed: `-auto-approve`, and `-chdir="$STACK"` too. */
 const isOption = (word) => typedStart(word).startsWith('-')
 
@@ -51,8 +58,8 @@ export function terraformGates(command) {
   if (!action) return []
 
   if (!action.exact) {
-    const gates = [mayBe(action, ['destroy', 'apply']) && 'terraform-destroy', mayBe(action, ['state']) && 'terraform-state-rm'].filter(Boolean)
-    return unjudged(gates, command, "terraform's command is made when the line runs, so it cannot be told apart from a destroy or a `state rm`.")
+    const gates = [mayBe(action, ['destroy', 'apply']) && 'terraform-destroy', mayBe(action, ['state']) && 'terraform-state-rm', mayBe(action, WORKSPACE) && 'terraform-workspace-delete'].filter(Boolean)
+    return unjudged(gates, command, "terraform's command is made when the line runs, so it cannot be told apart from a destroy, a `state rm` or a `workspace delete`.")
   }
 
   if (action.text === 'destroy') return found('terraform-destroy', command)
@@ -72,6 +79,12 @@ export function terraformGates(command) {
     if (!operation) return []
     if (!operation.exact) return mayBe(operation, ['rm']) ? unjudged('terraform-state-rm', command, `\`${operation.raw}\` is made when the line runs and may be \`rm\`.`) : []
     return operation.text === 'rm' ? found('terraform-state-rm', command) : []
+  }
+  if (WORKSPACE.includes(action.text)) {
+    const operation = rest.find((word) => !isOption(word))
+    if (!operation) return []
+    if (!operation.exact) return mayBe(operation, ['delete']) ? unjudged('terraform-workspace-delete', command, `\`${operation.raw}\` is made when the line runs and may be \`delete\`.`) : []
+    return operation.text === 'delete' ? found('terraform-workspace-delete', command) : []
   }
   return []
 }
@@ -124,13 +137,15 @@ function namedEveryWay(args) {
   })
 }
 
-/** The findings for one way of reading the words of a kubectl command. */
+const KUBECTL_GATES = ['kubectl-delete-namespace', 'kubectl-delete-all', 'kubectl-delete-file']
+
+/** The namespace gate's findings for one way of reading the words of a kubectl command, and every gate's when the command itself cannot be read. */
 function namespaceDeleted(named, command) {
   const [verb, first, ...others] = named
   if (!verb) return []
   const gate = 'kubectl-delete-namespace'
 
-  if (!verb.exact) return mayBe(verb, ['delete']) ? unjudged(gate, command, "kubectl's command is made when the line runs, so it cannot be told apart from deleting a namespace.") : []
+  if (!verb.exact) return mayBe(verb, ['delete']) ? unjudged(KUBECTL_GATES, command, "kubectl's command is made when the line runs, so it cannot be told apart from a delete of a namespace, of everything, or of what a file names.") : []
   if (verb.text !== 'delete') return []
 
   // `kubectl delete --raw <address>` asks the API to delete what is at that address.
@@ -161,12 +176,77 @@ function namespaceDeleted(named, command) {
   return []
 }
 
+/** Every way of typing the flag that makes a delete take everything of the kinds it names: `--all`, `--all=true`. */
+const EVERY = ['--all', ...TRUE.map((value) => `--all=${value}`)]
+
 /**
- * The findings of the Kubernetes gate for one command, which is known to be a
- * `kubectl` command. Never throws.
+ * `kubectl delete all --all`, for one way of reading the words: the kinds
+ * named hold `all`, alone or among others, and `--all` is there. Which
+ * namespaces it reaches (`-n`, `-A`, the current one) changes nothing here.
+ */
+function everythingDeleted(named, command) {
+  const [verb, first] = named
+  if (!verb?.exact || verb.text !== 'delete' || !first) return []
+  const gate = 'kubectl-delete-all'
+  const kinds = typedStart(first).split(',')
+  // A kind is typed in full when it is followed by `,`, or by the end of a word typed in full.
+  const complete = kinds.map((kind, k) => first.exact || k < kinds.length - 1)
+  const names = kinds.some((kind, k) => complete[k] && kind.toLowerCase() === 'all')
+  const mayName = !names && kinds.some((kind, k) => !complete[k] && 'all'.startsWith(kind.toLowerCase()))
+  if (!names && !mayName) return []
+
+  const every = command.args.some((word) => word.exact && EVERY.includes(word.text))
+  if (names && every) return found(gate, command)
+  const mayEvery = every ? undefined : command.args.find((word) => !word.exact && word !== first && mayBe(word, EVERY))
+  if (!every && !mayEvery) return []
+  return unjudged(gate, command, names ? `\`${mayEvery.raw}\` is made when the line runs and may be \`--all\`.` : `\`${first.raw}\` is made when the line runs and may be \`all\`.`)
+}
+
+const FILE_FLAGS = ['--filename', '--kustomize']
+/** kubectl's one-letter flags whose value is the rest of the word or the next word, other than `-f` and `-k`. */
+const SHORT_FLAGS_WITH_VALUE = 'nsvlo'
+
+/**
+ * Whether a word hands `kubectl delete` a file or a kustomization: `'yes'`,
+ * `'no'`, or `'maybe'` for a word made when the line runs that may. The long
+ * flags are `--filename` and `--kustomize`, alone or with `=`. The short
+ * ones, `-f` and `-k`, may carry their value (`-fx.yaml`) and may stand
+ * behind others run together (`-Rf`).
+ */
+function handsFile(word) {
+  const typed = typedStart(word)
+  if (!typed.startsWith('-') || typed === '-') return !word.exact && typed === '-' ? 'maybe' : 'no'
+  if (typed.startsWith('--')) {
+    if (FILE_FLAGS.includes(typed.split('=')[0])) return 'yes'
+    return !word.exact && !typed.includes('=') && FILE_FLAGS.some((flag) => flag.startsWith(typed)) ? 'maybe' : 'no'
+  }
+  for (const letter of typed.slice(1)) {
+    if (letter === 'f' || letter === 'k') return 'yes'
+    if (letter === '=' || SHORT_FLAGS_WITH_VALUE.includes(letter)) return 'no' // the rest of the word is a value
+  }
+  return word.exact ? 'no' : 'maybe'
+}
+
+/** `kubectl delete` handed a file or a kustomization, for one way of reading the words. */
+function fileDeleted(named, command) {
+  const [verb] = named
+  if (!verb?.exact || verb.text !== 'delete') return []
+  const gate = 'kubectl-delete-file'
+  const hands = command.args.map(handsFile)
+  if (hands.includes('yes')) return found(gate, command)
+  const open = hands.indexOf('maybe')
+  return open === -1 ? [] : unjudged(gate, command, `\`${command.args[open].raw}\` is made when the line runs and may be \`-f\` or \`-k\`, which hand it a file.`)
+}
+
+/**
+ * The findings of the Kubernetes gates for one command, which is known to be
+ * a `kubectl` command. Never throws.
  */
 export function kubectlGates(command) {
-  const readings = namedEveryWay(command.args).map((named) => namespaceDeleted(named, command))
-  // A reading that finds the delete outright says more than one that could not judge it.
-  return readings.find((findings) => findings.some((finding) => !finding.unjudged)) ?? readings.find((findings) => findings.length) ?? []
+  const readings = namedEveryWay(command.args).map((named) => [...namespaceDeleted(named, command), ...everythingDeleted(named, command), ...fileDeleted(named, command)])
+  // Gate by gate, a reading that finds the delete outright says more than one that could not judge it.
+  return KUBECTL_GATES.flatMap((gate) => {
+    const byReading = readings.map((findings) => findings.filter((finding) => finding.gate === gate))
+    return byReading.find((findings) => findings.some((finding) => !finding.unjudged)) ?? byReading.find((findings) => findings.length) ?? []
+  })
 }

@@ -65,9 +65,21 @@ export const GATES = {
     mode: 'ask',
     text: '`terraform state rm` runs only when a person approves it: Terraform forgets a resource that still exists.',
   },
+  'terraform-workspace-delete': {
+    mode: 'ask',
+    text: 'A Terraform workspace is deleted only when a person approves it: its state goes with it.',
+  },
   'kubectl-delete-namespace': {
     mode: 'ask',
     text: 'A Kubernetes namespace is deleted only when a person approves it: everything in it is deleted with it.',
+  },
+  'kubectl-delete-all': {
+    mode: 'ask',
+    text: '`kubectl delete all --all` runs only when a person approves it: every workload and service in the namespace, or in every namespace, is deleted.',
+  },
+  'kubectl-delete-file': {
+    mode: 'ask',
+    text: '`kubectl delete` by file or kustomization runs only when a person approves it: what it deletes is in the file, and may be a namespace or anything else.',
   },
   'push-default-branch': {
     mode: 'block',
