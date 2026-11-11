@@ -25,7 +25,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { lstatSync, readdirSync, rmSync, rmdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { readConfig } from './config.mjs'
 import { harnessHome, logError, tildify } from './home.mjs'
 import { readJson, withLock, writeJsonAtomic } from './store.mjs'
@@ -58,6 +59,13 @@ const SHOWN_ERROR = 300
 const KEPT_COMMANDS = 100
 const KEPT_ATTEMPTS = 100
 const KEPT_TYPED = 8
+
+/**
+ * How long a session's record outlives its last Bash call. A session that is
+ * still going rewrites its record on every call, so a record this old belongs
+ * to a session nobody is in. One that is resumed later starts at zero.
+ */
+const IDLE_FOR_MS = 7 * 24 * 60 * 60 * 1000
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -167,10 +175,13 @@ function find(counts, typed) {
  * cannot be trusted must not stop a command, and must not keep the session
  * from being counted for the rest of its life either. A file that cannot be
  * read at all is another matter, and is thrown for the guard to log.
+ *
+ * The first write of a session's record is also the one moment old sessions'
+ * records are looked for, so that no later call pays for it.
  */
 function change(sessionId, alter) {
   const file = countsFile(sessionId)
-  withLock(file, () => {
+  const first = withLock(file, () => {
     let counts = null
     let damaged = false
     try {
@@ -180,12 +191,44 @@ function change(sessionId, alter) {
       damaged = true
       logError('retry', error, { file, note: 'the counts of this session could not be read and were started again' })
     }
+    const began = counts === null
     counts ??= fresh(sessionId)
-    if (alter(counts) === false && !damaged) return // nothing changed, so nothing is written
+    if (alter(counts) === false && !damaged) return false // nothing changed, so nothing is written
     dropOldest(counts.commands, KEPT_COMMANDS)
     dropOldest(counts.attempts, KEPT_ATTEMPTS)
     writeJsonAtomic(file, counts)
+    return began
   })
+  if (first) removeIdle(dirname(file))
+}
+
+/**
+ * Remove what sessions that ended long ago left in the folder of counts:
+ * every file, and every empty folder (a lock nobody holds), last written
+ * more than `IDLE_FOR_MS` ago. Done outside the lock, since it touches other
+ * sessions' files and not this one's. Never throws: an entry another process
+ * removed first, or one that cannot be removed, is passed over.
+ */
+function removeIdle(folder) {
+  const before = Date.now() - IDLE_FOR_MS
+  let names
+  try {
+    names = readdirSync(folder)
+  } catch (error) {
+    logError('retry', error, { folder, note: 'the records of old sessions could not be looked for' })
+    return
+  }
+  for (const name of names) {
+    const path = join(folder, name)
+    try {
+      const entry = lstatSync(path)
+      if (entry.mtimeMs >= before) continue
+      if (entry.isDirectory()) rmdirSync(path)
+      else rmSync(path)
+    } catch {
+      // Deliberately empty, for the reason above.
+    }
+  }
 }
 
 /** Cut a list down to its `keep` newest entries. Both lists are kept oldest first. */
