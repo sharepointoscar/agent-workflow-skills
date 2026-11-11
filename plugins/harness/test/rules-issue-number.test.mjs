@@ -82,6 +82,34 @@ test('an agent that sets the title off in brackets or quotes after the number ha
   for (const [message, numbers] of stillBare) assert.deepEqual(bare(message), numbers, message)
 })
 
+test('a title that starts with a number is a title, in a sentence and in the cell of a table, and a range of issues is still bare', () => {
+  // An issue titled "3 files at once" or "404 page on logout" can be reported in a status table without the agent being sent back.
+  const titled = [
+    '#12 · 3 files at once',
+    '#12 · 404 page on logout',
+    '#12: 2FA login',
+    '| #12 | 3 files uploaded | a person uploads three files in one go | Done |',
+    '|#12|404 page on logout|',
+    '**#12** · 3 files at once',
+    '#12 · "3 files" upload',
+  ]
+  for (const message of titled) assert.deepEqual(bare(message), [], message)
+
+  // A dash before a number is how a range is written, and a range names issues by number alone.
+  const stillBare = [
+    ['#12–14 are done', ['#12']],
+    ['#12 – 14', ['#12']],
+    ['#12 — 14', ['#12']],
+    ['#12 - 14', ['#12']],
+    ['#12 -- 14 of them', ['#12']],
+    ['#12 3 files at once', ['#12']], // a space alone still needs a capital
+    ['#12 · ', ['#12']],
+    ['| #12 | | 3 |', ['#12']],
+    ['#12 · #13', ['#12', '#13']],
+  ]
+  for (const [message, numbers] of stillBare) assert.deepEqual(bare(message), numbers, message)
+})
+
 test('code, a link address and a pull request are not an agent naming an issue, so they are not read', () => {
   const notRead = [
     '```\ngit commit -m "fix #12"\n```',
