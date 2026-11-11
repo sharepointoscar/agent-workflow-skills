@@ -70,6 +70,22 @@ export function recordFailure({ sessionId, command, error }) {
   })
 }
 
+/**
+ * The command ran and did not fail: its count starts again. Nothing is
+ * written when the command had no count, which is nearly every success.
+ */
+export function recordSuccess({ sessionId, command }) {
+  const file = countsFile(sessionId)
+  const id = commandId(command)
+  if (!readJson(file)?.commands?.[id]) return
+  withLock(file, () => {
+    const counts = readJson(file)
+    if (!counts?.commands?.[id]) return
+    delete counts.commands[id]
+    writeJsonAtomic(file, counts)
+  })
+}
+
 /** What an agent reads in place of the result of an attempt that was refused. */
 export function attemptRefused({ entry, limit }) {
   const one = entry.failures === 1

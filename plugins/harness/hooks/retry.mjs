@@ -4,6 +4,8 @@
  * subagent, and stops an agent that keeps failing the same way.
  *
  * - `PostToolUseFailure`: the command failed, and that is counted.
+ * - `PostToolUse`: the command ran and did not fail, so its count starts
+ *   again.
  * - `PreToolUse`: a command that has already failed as often as the limit
  *   allows is refused before it runs. The agent is handed the count, the
  *   command and its last error in place of a result, and told to change
@@ -17,7 +19,7 @@
  */
 
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { DEFAULT_LIMIT, attemptRefused, failed, recordFailure } from '../lib/retry.mjs'
+import { DEFAULT_LIMIT, attemptRefused, failed, recordFailure, recordSuccess } from '../lib/retry.mjs'
 
 guard('retry', (input) => {
   const command = input.tool_name === 'Bash' ? input.tool_input?.command : null
@@ -29,5 +31,6 @@ guard('retry', (input) => {
     return entry && entry.failures >= DEFAULT_LIMIT ? denyToolCall(attemptRefused({ entry, limit: DEFAULT_LIMIT })) : pass()
   }
   if (input.hook_event_name === 'PostToolUseFailure') recordFailure({ ...call, error: input.error })
+  else if (input.hook_event_name === 'PostToolUse') recordSuccess(call)
   return pass()
 })
