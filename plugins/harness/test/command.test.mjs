@@ -142,3 +142,73 @@ test('when git does not answer the command says so in one line instead of printi
   assert.equal(shown.stdout, '')
   assert.match(shown.stderr, /^git rev-parse did not answer within 300 ms\n$/)
 })
+
+const commentsIn = (box) => box.ghCalls().filter((call) => call.args[0] === 'issue' && call.args[1] === 'comment')
+
+test('writing a receipt never asks GitHub anything, and printing one never posts it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  box.fakeGh({ issue: ISSUE })
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+  assert.deepEqual(box.ghCalls(), [], 'the hook does not talk to GitHub')
+
+  assert.equal(box.command(repo).status, 0)
+  assert.equal(box.command(repo, ['7']).status, 0)
+  assert.deepEqual(commentsIn(box), [], 'nothing is posted unless the person asks')
+})
+
+test('a person who asks with --post gets the summary posted as one comment on the task\'s issue', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  const posted = box.command(repo, ['--post'])
+
+  assert.equal(posted.status, 0, posted.stderr)
+  const comments = commentsIn(box)
+  assert.equal(comments.length, 1)
+  assert.deepEqual(comments[0].args, ['issue', 'comment', '7', '--body-file', '-'])
+  assert.match(comments[0].stdin, /^Change receipt for #7 · \[Task\] Every finished task leaves a receipt of how it was produced\n/)
+  assert.match(comments[0].stdin, /- Tools: 5 calls \(Agent 1, Bash 4\)/)
+  assert.ok(posted.stdout.startsWith(comments[0].stdin), 'what is posted is exactly what is printed')
+  assert.match(posted.stdout, /Posted as a comment on #7: https:\/\/github\.com\/example\/shop\/issues\/7#issuecomment-1\n$/)
+  assert.equal(comments[0].cwd, repo, 'gh runs in the repository, so it posts to that repository\'s issue')
+})
+
+test('--post on a branch that names no issue refuses, and posts nothing', (t) => {
+  const { box, repo } = withReceipt(t, 'chore/tidy-docs')
+  box.fakeGh({ issue: ISSUE })
+
+  const posted = box.command(repo, ['--post'])
+
+  assert.equal(posted.status, 1)
+  assert.match(posted.stderr, /has no issue number, so there is no issue to post it to/)
+  assert.deepEqual(box.ghCalls(), [])
+})
+
+test('when GitHub refuses the comment the person is told it was not posted', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE, failComment: true })
+
+  const posted = box.command(repo, ['--post'])
+
+  assert.equal(posted.status, 1)
+  assert.match(posted.stdout, /^Change receipt for #7/, 'the summary is still printed')
+  assert.match(posted.stderr, /Not posted: gh could not comment on #7/)
+  assert.match(posted.stderr, /HTTP 403/, 'with gh\'s own reason')
+})
+
+test('--post cannot be combined with --offline or --json, and nothing is posted when it is', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  for (const other of ['--offline', '--json']) {
+    const refused = box.command(repo, ['--post', other])
+    assert.equal(refused.status, 2, other)
+    assert.match(refused.stderr, /--post cannot be combined with/)
+  }
+  assert.deepEqual(box.ghCalls(), [])
+})
