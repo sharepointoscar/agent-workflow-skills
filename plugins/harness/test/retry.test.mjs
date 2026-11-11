@@ -14,6 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -159,4 +160,68 @@ test('a command that succeeds starts its count again: after a success it takes t
 
   assert.equal(session.bash('true').ran.status, 0, 'another command succeeds')
   assert.equal(session.bash('ls made-later').refused, true, "and that is not this command's success: it stays stopped")
+})
+
+test('the same command typed with different spacing is the same command, and spacing inside quotes is part of the command', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+
+  for (const typed of ['ls /nonexistent', 'ls    /nonexistent', '  ls\t/nonexistent  ']) {
+    const tried = session.bash(typed)
+    assert.equal(tried.refused, false, JSON.stringify(typed))
+    assert.notEqual(tried.ran.status, 0, JSON.stringify(typed))
+  }
+  const fourth = session.bash('ls  /nonexistent ')
+  assert.equal(fourth.refused, true, 'three failures, however they were spaced, stop the fourth')
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/)
+
+  failing(session, 'ls "/nonexistent a"', 3)
+  assert.equal(session.bash('ls "/nonexistent a"').refused, true)
+  const other = session.bash('ls "/nonexistent  a"')
+  assert.equal(other.refused, false, 'two spaces inside the quotes name another file, so this is another command')
+})
+
+test('a command another hook rewrites before it runs is counted as it ran, and recognised the next time it is typed', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  // A wrapper that runs its arguments, and a hook that puts it in front of
+  // `ls` wherever `ls` starts a command: what rtk does to a Bash call.
+  writeFileSync(join(box.bin, 'rtk'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 })
+  const rewrite = (command) => command.replace(/(^|&& )ls /g, '$1rtk ls ')
+  const session = claude(box, repo, { rewrite })
+
+  failing(session, 'ls /nonexistent', 3)
+  const fourth = session.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'the hook is asked about `ls /nonexistent` and was told `rtk ls /nonexistent` failed: they are one command')
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/)
+  assert.ok(fourth.reason.includes('Command: ls /nonexistent\n'), `the reason quotes the command as the agent typed it: ${fourth.reason}`)
+  assert.ok(fourth.reason.includes('Ran as: rtk ls /nonexistent\n'), 'and as it ran')
+  assert.equal(session.bash('rtk ls /nonexistent').refused, true, 'typed with the wrapper already on it, it is the same command as it arrives')
+
+  failing(session, 'cd . && ls /nonexistent', 3)
+  assert.equal(session.bash('cd . && ls /nonexistent').refused, true, 'a rewrite in the middle of a line is followed too')
+
+  failing(session, 'ls made-later', 2)
+  assert.equal(session.bash('mkdir made-later').ran.status, 0)
+  assert.equal(session.bash('ls made-later').ran.status, 0, 'the rewritten command succeeds')
+  assert.equal(session.bash('rmdir made-later').ran.status, 0)
+  failing(session, 'ls made-later', 3)
+  assert.equal(session.bash('ls made-later').refused, true, 'and its success had started the count again')
+})
+
+test('the same command line in another directory is another command, with a count of its own', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const [api, web] = ['api', 'web'].map((name) => join(repo, name))
+  for (const dir of [api, web]) mkdirSync(dir)
+  const session = claude(box, repo)
+
+  failing(session, 'ls missing', 3, { in: api })
+  assert.equal(session.bash('ls missing', { in: api }).refused, true, 'stopped where it failed three times')
+
+  failing(session, 'ls missing', 3, { in: web })
+  const fourth = session.bash('ls missing', { in: web })
+  assert.equal(fourth.refused, true, 'and stopped in the other directory only after three failures there')
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/)
 })
