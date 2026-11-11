@@ -1,0 +1,299 @@
+/**
+ * The change receipt: one record per task of how its result was produced.
+ *
+ * A receipt is built from the transcripts Claude Code writes, never by the
+ * model. Each agent that worked on the task contributes one entry, its "run":
+ * the session's own agent, and every subagent. A run is rebuilt from its
+ * transcript each time, so writing the receipt again changes nothing unless
+ * the work did.
+ *
+ * Every count has one definition, stated where it is computed. A receipt holds
+ * no cost, price or usage figure, and none may be added.
+ */
+
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { tildify } from './home.mjs'
+import { fileSafe } from './task.mjs'
+import { testRunner } from './test-commands.mjs'
+import { readTranscript } from './transcript.mjs'
+
+export const SCHEMA = 'harness-receipt/1'
+
+/** The file whose hash is the version of the global rules. */
+export const RULES_PATH = '~/.claude/CLAUDE.md'
+
+/** What Claude Code writes into a transcript when a person interrupts a turn. */
+const INTERRUPT_MARKER = '[Request interrupted by user'
+
+const sha256 = (data) => createHash('sha256').update(data).digest('hex')
+const clip = (text, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text)
+const sortKeys = (object) => Object.fromEntries(Object.entries(object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+const addOnce = (list, value) => {
+  if (typeof value === 'string' && value && !list.includes(value)) list.push(value)
+}
+const stable = (value) =>
+  JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? sortKeys(v) : v))
+
+/** `<harness home>/receipts/<repo>/<task>.json` */
+export function receiptPath(home, repoName, taskKey) {
+  return join(home, 'receipts', fileSafe(repoName), `${fileSafe(taskKey)}.json`)
+}
+
+/** The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md`, or `null` when there is no such file. */
+export function rulesVersion() {
+  try {
+    return { path: RULES_PATH, sha256: sha256(readFileSync(join(homedir(), '.claude', 'CLAUDE.md'))) }
+  } catch {
+    return { path: RULES_PATH, sha256: null }
+  }
+}
+
+/**
+ * Build one agent's run from its transcript.
+ *
+ * `role` is `main` for the session's own agent and `subagent` otherwise.
+ * `agentType` and `effort` are what the hook was told; the transcript's own
+ * record is used where the hook was told nothing.
+ *
+ * Returns `{ found, cwd, run }`. `found` is false when the transcript does not
+ * exist. `cwd` is the last working directory the transcript records, which is
+ * where the agent's work belongs. `run.files_read` still holds absolute paths:
+ * pass the run to `localize()` once the repository is known.
+ */
+export function buildRun({ transcriptPath, role, sessionId, agentId = null, agentType = null, effort = null }) {
+  const models = []
+  const requestedModels = []
+  const efforts = []
+  const requestedEfforts = []
+  const calls = [] // every tool call, in order: { id, name, input }
+  const seenCalls = new Set()
+  const failed = new Map() // tool call id -> whether its result was an error
+  const refused = new Set() // tool call ids the person refused
+  const instructions = new Map()
+  const prompts = new Set()
+  let attributedType = null
+  let cwd = null
+  let unnumberedPrompts = 0
+  let interrupts = 0
+  let rejections = 0
+  let corrections = 0
+  let openRejections = 0 // refusals not yet matched to the interrupt marker that follows them
+
+  // A refused tool call and the "interrupted for tool use" marker written right
+  // after it are one act by the person. A refusal with nothing after it (the
+  // person refused and said why, and the turn went on) is a correction too.
+  const settle = () => {
+    corrections += openRejections
+    openRejections = 0
+  }
+
+  const stats = readTranscript(transcriptPath, (entry) => {
+    if (role === 'main' && entry.isSidechain === true) return
+    if (typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd
+
+    if (entry.type === 'assistant') {
+      settle()
+      addOnce(models, entry.message?.model)
+      addOnce(efforts, entry.effort)
+      if (!attributedType && typeof entry.attributionAgent === 'string') attributedType = entry.attributionAgent
+      for (const block of [].concat(entry.message?.content ?? [])) {
+        if (block?.type !== 'tool_use' || typeof block.name !== 'string' || seenCalls.has(block.id)) continue
+        seenCalls.add(block.id)
+        calls.push({ id: block.id, name: block.name, input: block.input ?? {} })
+      }
+      return
+    }
+
+    if (entry.type === 'user') {
+      const content = entry.message?.content
+      const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : [].concat(content ?? [])
+      const results = blocks.filter((b) => b?.type === 'tool_result')
+      if (results.length) {
+        for (const result of results) failed.set(result.tool_use_id, result.is_error === true)
+        if (entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use') {
+          for (const result of results) refused.add(result.tool_use_id)
+          rejections += 1
+          openRejections += 1
+        } else {
+          settle()
+        }
+        return
+      }
+      const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+      if (text.startsWith(INTERRUPT_MARKER)) {
+        interrupts += 1
+        corrections += 1
+        if (text.includes('for tool use')) openRejections = 0
+        else settle()
+        return
+      }
+      settle()
+      if (entry.isMeta === true) return
+      // One prompt is one promptId, however many lines Claude Code writes for it.
+      if (typeof entry.promptId === 'string') prompts.add(entry.promptId)
+      else unnumberedPrompts += 1
+      return
+    }
+
+    if (entry.type === 'attachment' && entry.attachment?.type === 'instructions') {
+      for (const file of [].concat(entry.attachment.files ?? [])) {
+        if (typeof file?.path !== 'string') continue
+        instructions.set(tildify(file.path), { path: tildify(file.path), type: file.type ?? null, loaded_sha256: sha256(String(file.content ?? '')) })
+      }
+      return
+    }
+
+    // The request is recorded before the reply, so a turn whose reply has not
+    // reached the transcript yet still names its model and effort.
+    if (entry.type === 'api-request') {
+      addOnce(requestedModels, entry.params?.model)
+      addOnce(requestedEfforts, entry.params?.output_config?.effort)
+    }
+  })
+  if (!stats.found) return { found: false, cwd: null, run: null }
+  settle()
+
+  // Tools used: every call the agent made, including ones that failed or were refused.
+  const tools = {}
+  const filesRead = {}
+  for (const call of calls) {
+    tools[call.name] = (tools[call.name] ?? 0) + 1
+    // Files read as context: the files the Read tool was pointed at.
+    if (call.name === 'Read' && typeof call.input.file_path === 'string') filesRead[call.input.file_path] = (filesRead[call.input.file_path] ?? 0) + 1
+  }
+
+  // Test commands and retries look only at calls that ran and have a result.
+  const testCommands = []
+  const attempts = new Map()
+  for (const call of calls) {
+    if (refused.has(call.id) || !failed.has(call.id)) continue
+    const didFail = failed.get(call.id)
+    const command = call.name === 'Bash' && typeof call.input.command === 'string' ? call.input.command : null
+    if (command) {
+      const runner = testRunner(command)
+      if (runner) testCommands.push({ command: clip(command), runner, passed: !didFail })
+    }
+    // A retry is a call identical to the agent's previous attempt at the same
+    // thing, made after that attempt failed. Bash calls are compared by their
+    // command; other tools by their whole input.
+    const text = command ?? stable(call.input)
+    const key = `${call.name}\u0000${text}`
+    const group = attempts.get(key) ?? { tool: call.name, input: clip(text), attempts: 0, retries: 0, lastFailed: false }
+    group.attempts += 1
+    if (group.lastFailed) group.retries += 1
+    group.lastFailed = didFail
+    attempts.set(key, group)
+  }
+
+  return {
+    found: true,
+    cwd,
+    run: {
+      session_id: sessionId,
+      agent_id: agentId,
+      role,
+      agent_type: agentType ?? attributedType ?? null,
+      models: models.length ? models : requestedModels,
+      effort: efforts.length ? efforts : requestedEfforts.length ? requestedEfforts : effort ? [effort] : [],
+      tools: sortKeys(tools),
+      files_read: filesRead,
+      instructions: [...instructions.values()],
+      test_commands: testCommands,
+      retries: [...attempts.values()].filter((g) => g.retries > 0).map(({ tool, input, attempts: made, retries }) => ({ tool, input, attempts: made, retries })),
+      // Prompts a person typed. A subagent is prompted by its parent, not by a person.
+      user_prompts: role === 'main' ? prompts.size + unnumberedPrompts : 0,
+      user_corrections: { interrupts, rejected_tool_calls: rejections, total: corrections },
+      malformed_lines: stats.malformed,
+      transcript: tildify(transcriptPath),
+    },
+  }
+}
+
+/**
+ * Name the files a run read the way a person would: relative to the
+ * repository when inside it, from `~` when under the home directory.
+ */
+export function localize(run, repoRoot) {
+  const named = {}
+  for (const [path, count] of Object.entries(run.files_read)) {
+    const inside = isAbsolute(path) ? relative(repoRoot, path) : path
+    const outside = !inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)
+    const name = outside ? tildify(path) : inside.split(sep).join('/')
+    named[name] = (named[name] ?? 0) + count
+  }
+  run.files_read = sortKeys(named)
+  return run
+}
+
+const runKey = (run) => `${run.session_id}\u0000${run.agent_id ?? ''}`
+const total = (agents, pick) => agents.reduce((sum, agent) => sum + pick(agent), 0)
+
+/**
+ * The totals across every run: the block two receipts are compared by.
+ * The keys and their order are fixed, so two receipts line up count for count.
+ */
+export function countsOf(agents) {
+  const tests = agents.flatMap((a) => a.test_commands)
+  return {
+    sessions: new Set(agents.map((a) => a.session_id)).size,
+    agents: agents.length,
+    subagents: agents.filter((a) => a.role === 'subagent').length,
+    tool_calls: total(agents, (a) => Object.values(a.tools).reduce((x, y) => x + y, 0)),
+    files_read: new Set(agents.flatMap((a) => Object.keys(a.files_read))).size,
+    test_commands: tests.length,
+    tests_passed: tests.filter((t) => t.passed).length,
+    tests_failed: tests.filter((t) => !t.passed).length,
+    retries: total(agents, (a) => a.retries.reduce((x, r) => x + r.retries, 0)),
+    user_prompts: total(agents, (a) => a.user_prompts),
+    user_corrections: total(agents, (a) => a.user_corrections.total),
+    qa_fixes: null,
+    review_findings: null,
+    rule_violations: null,
+    malformed_lines: total(agents, (a) => a.malformed_lines),
+  }
+}
+
+/**
+ * Fold freshly built runs into the task's receipt and return the new receipt.
+ *
+ * A run replaces the earlier entry for the same agent of the same session, in
+ * place; any other entry is kept as it was. What only the hook is told (the
+ * agent type, the effort) survives a rebuild that was told nothing.
+ */
+export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, now }) {
+  const entries = new Map((existing?.schema === SCHEMA ? existing.agents : []).map((run) => [runKey(run), run]))
+  for (const run of runs) {
+    const before = entries.get(runKey(run))
+    entries.set(runKey(run), {
+      ...run,
+      agent_type: run.agent_type ?? before?.agent_type ?? null,
+      effort: run.effort.length ? run.effort : (before?.effort ?? []),
+    })
+  }
+  const agents = [...entries.values()]
+
+  const tools = {}
+  for (const agent of agents) for (const [name, count] of Object.entries(agent.tools)) tools[name] = (tools[name] ?? 0) + count
+
+  return {
+    schema: SCHEMA,
+    task: task.key,
+    issue: task.issue,
+    repo: ctx.name,
+    remote: ctx.remote,
+    branch: ctx.branch,
+    updated_at: now,
+    rules,
+    accepted_commit: ctx.head,
+    rollback_commit: rollback.sha,
+    rollback_basis: rollback.basis,
+    uncommitted_files: uncommitted,
+    session_ids: [...new Set(agents.map((a) => a.session_id))],
+    counts: countsOf(agents),
+    tools: sortKeys(tools),
+    agents,
+  }
+}
