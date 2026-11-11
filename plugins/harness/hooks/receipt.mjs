@@ -26,13 +26,20 @@
  * A run filed by its directory is cut by branch: what it did on each branch
  * goes on that branch's task, so a session that changes branch leaves each
  * task only its own work. A run filed by a line or by its commits is whole.
+ *
+ * One task is one file. A line names an owner and a name, and the host is the
+ * checkout's. Where an agent worked in no checkout and its line names no host,
+ * the host is looked for (`withHost()`), and once the stop is filed, what the
+ * same session left in another file of the same task is brought into line with
+ * it (`settle()`).
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { branchTip, repoContext, rollbackPoint, uncommittedCount, workTreeOf } from '../lib/git.mjs'
-import { harnessHome, logError } from '../lib/home.mjs'
+import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
-import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, localize, mergeReceipt, receiptPath, rulesVersion, workedDirs } from '../lib/receipt.mjs'
+import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
 import { NoTask, TASK_LINE_FORMS, issueFromBranch, parseTaskLine, taskFor } from '../lib/task.mjs'
 import { listSubagents } from '../lib/transcript.mjs'
@@ -104,9 +111,12 @@ const MAX_CHECKOUTS = 24
  *
  * When none is found the work is still filed, under the names as the line
  * spells them, and the receipt says no checkout was found. It is filed under
- * the host the line names; a line that names none leaves the host unknown,
- * and the work is filed by owner and name alone. For a branch that is not
- * checked out anywhere the agent worked, the commit is the branch's.
+ * the host the line names; a line that names none leaves the host unknown
+ * here, and `withHost()` looks for it. For a branch that is not checked out
+ * anywhere the agent worked, the commit is the branch's.
+ *
+ * What is returned says it was `named` by a line: such work is filed whole,
+ * in this one place.
  */
 function byLine(line, dirs) {
   const roots = [...new Set(dirs.map(workTreeOf).filter(Boolean))].slice(0, MAX_CHECKOUTS)
@@ -123,16 +133,63 @@ function byLine(line, dirs) {
   }
   if (line.issue !== undefined) {
     const ctx = same.find((c) => issueFromBranch(c.branch) === line.issue) ?? same[0] ?? unfound
-    return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch } }
+    return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch }, named: true }
   }
   const task = taskFor({ branch: line.branch })
   const ctx = same.find((c) => c.branch === line.branch) ?? (same[0] ? notCheckedOut(same[0], line.branch) : unfound)
-  return { ctx, task }
+  return { ctx, task, named: true }
 }
 
 /** The repository of `ctx` seen as its branch `branch`, which is not the one checked out there. */
 function notCheckedOut(ctx, branch) {
   return { ...ctx, branch, head: branchTip(ctx.root, branch), left: true }
+}
+
+/** Whether nothing told the host of the repository a line names: it names an owner and a name, no host, and no checkout was found. */
+const hostUnknown = (ctx) => ctx.root === null && ctx.host === null && ctx.remote !== null
+
+/** Whether two filings are for one task of one owner and name, whatever the host and the letter case. */
+const isSameTask = (a, b) => a.ctx.remote !== null && b.ctx.remote !== null && a.ctx.remote.toLowerCase() === b.ctx.remote.toLowerCase() && a.task.key === b.task.key
+
+/** The agents this hook run files by a `HARNESS-TASK` line: each is filed whole, in one place. */
+const filedByLine = new Set()
+
+/**
+ * A filing whose host nothing told, filed under the host that can be found
+ * for it. One task must not end up in two files, so the host is looked for:
+ *
+ * 1. Among `others`, what the other agents of the session are filed under in
+ *    this hook run: the host they found for the same repository and task, by
+ *    a checkout or by a line that names it, when they found one and the same.
+ *    A session started elsewhere is then filed with the subagent it sent into
+ *    a checkout.
+ * 2. In the harness home: the one host folder that already holds that owner
+ *    and name, when exactly one does. The receipt says that is why.
+ *
+ * With neither, or when the session's agents found more than one host, the
+ * filing is returned as it is: none is guessed, the work is filed by owner and
+ * name alone, and the summary says the host is not known.
+ */
+function withHost(filing, others) {
+  if (!hostUnknown(filing.ctx)) return filing
+  const found = others.filter((other) => other.ctx.host !== null && isSameTask(other, filing))
+  const hosts = new Set(found.map((other) => other.ctx.host))
+  if (hosts.size > 1) return filing
+  if (hosts.size === 1) return { ...filing, ctx: (found.find((other) => other.ctx.root !== null && !other.ctx.left) ?? found[0]).ctx }
+
+  const held = foldersHolding(harnessHome(), 'receipts', filing.ctx.remote).filter((folder) => folder.host !== null)
+  if (held.length !== 1) return filing
+  return { ...filing, ctx: { ...filing.ctx, name: held[0].name, host: held[0].host, remote: held[0].remote, lookedUp: true } }
+}
+
+/**
+ * The filings of a hook run as they are filed: each whose host nothing told
+ * under the host found for it. The agents filed by a line are noted, for
+ * `settle()`.
+ */
+function hosted(filings) {
+  for (const filing of filings) if (filing.named) filedByLine.add(runKey(filing.run))
+  return filings.map((filing) => withHost(filing, filings))
 }
 
 /**
@@ -239,16 +296,21 @@ function onStop(input) {
     if ((receipt.ctx.root === null && ctx.root !== null) || (receipt.ctx.left && !ctx.left && ctx.root !== null)) receipt.ctx = ctx
     receipt.runs.push(run)
   }
-  filingsOf(main, true, session).forEach(file)
+  const filings = filingsOf(main, true, session)
   for (const subagent of listSubagents(input.transcript_path)) {
     const built = buildRun({ transcriptPath: subagent.path, role: 'subagent', sessionId: input.session_id, agentId: subagent.agentId, agentType: subagent.agentType })
-    if (built.found) filingsOf(built, false, session).forEach(file)
+    if (built.found) filings.push(...filingsOf(built, false, session))
   }
+  // An agent whose host nothing told goes where the others of its session are filed, or where the harness home says.
+  hosted(filings).forEach(file)
+
+  const saved = []
   for (const receipt of receipts.values()) {
     // A session that did nothing but print the receipt leaves it as it was.
     if (receipt.runs.length === 1 && receipt.runs[0].role === 'main' && !didWork(receipt.runs[0])) continue
-    save(receipt.ctx, receipt.task, receipt.runs)
+    saved.push({ ...receipt, file: save(receipt.ctx, receipt.task, receipt.runs) })
   }
+  settle(saved, input.session_id)
 }
 
 /** A subagent stopped: record its run under its task. */
@@ -276,7 +338,8 @@ function onSubagentStop(input) {
     startRoot: workTreeOf(first.cwd ?? input.cwd),
     placeOf: (cwd) => (cwd && cwd !== input.cwd ? repoContext(cwd) : null) ?? session.ctx,
   }
-  for (const { ctx, task, run } of filingsOf(built, false, session)) save(ctx, task, [run])
+  const saved = hosted(filingsOf(built, false, session)).map(({ ctx, task, run }) => ({ ctx, task, runs: [run], file: save(ctx, task, [run]) }))
+  settle(saved, input.session_id)
 }
 
 /**
@@ -308,12 +371,16 @@ function placer(sessionCwd, sessionCtx) {
  * is not the one checked out, the receipt says so instead of guessing.
  */
 function gitFacts(ctx) {
-  if (ctx.root === null) return { rollback: { sha: null, basis: 'no checkout of the repository named by the HARNESS-TASK line was found among the directories the agent worked in' }, uncommitted: null }
+  if (ctx.root === null) {
+    const basis = 'no checkout of the repository named by the HARNESS-TASK line was found among the directories the agent worked in'
+    const under = ctx.lookedUp ? `; the line names no host, and the work is filed under ${ctx.host}, the one host the harness home holds the repository under` : ''
+    return { rollback: { sha: null, basis: `${basis}${under}` }, uncommitted: null }
+  }
   if (ctx.left) return { rollback: ctx.head ? rollbackPoint(ctx.root, ctx.branch, ctx.head) : { sha: null, basis: 'the branch is not in the repository' }, uncommitted: null }
   return { rollback: rollbackPoint(ctx.root, ctx.branch), uncommitted: uncommittedCount(ctx.root) }
 }
 
-/** Fold the runs into the task's receipt on disk. */
+/** Fold the runs into the task's receipt on disk, and say which file that is. */
 function save(ctx, task, runs) {
   const file = receiptPath(harnessHome(), ctx.name, task.key)
   const facts = { rules: rulesVersion(), ...gitFacts(ctx), now: new Date().toISOString() }
@@ -350,6 +417,120 @@ function save(ctx, task, runs) {
     if (ctx.left && JSON.stringify(receipt.agents) === JSON.stringify(existing.agents)) return
     writeJsonAtomic(file, receipt)
   })
+  return file
+}
+
+/** What tells one file of a task from another, however its path is spelled: the folder it is in, and its name. */
+function whichFile(file) {
+  const folder = statSync(dirname(file))
+  return `${folder.dev}:${folder.ino}/${basename(file)}`
+}
+
+/**
+ * A receipt at `file` that this version wrote and that says its host (`null`
+ * for none), or `null`. One written before receipts said their host is not
+ * such a receipt: those files are left as they are.
+ */
+function receiptAt(file) {
+  try {
+    const value = readJson(file)
+    return isReceipt(value) && Object.hasOwn(value, 'host') ? value : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * One task is one file. `saved` is what this hook run filed. The host of a
+ * line that names none can become known later, or turn out to be another: so
+ * once a stop is filed, the other files of the same owner, name and task (the
+ * one without a host, and those under other hosts) are brought into line.
+ *
+ * - An agent this hook run filed is taken out of the file without a host:
+ *   what is there is the same run as an earlier stop saw it, before its host
+ *   was known. One filed by a `HARNESS-TASK` line is taken out of the files
+ *   under other hosts too. A line files a run whole, in one place, so what is
+ *   under another host is the same run as an earlier stop filed it: under the
+ *   one host the harness home held then, or by a checkout that fitted the
+ *   line less well. An agent filed by its directory or by its commits is
+ *   never taken out of another host's file.
+ * - When this hook run filed the session under one host for the task, what
+ *   the session earlier filed without a host is carried there: the entries of
+ *   its other agents move into the host's file. An entry the host's file has
+ *   already is not written over. It is dropped from the host-less file when
+ *   the two are the same, and left where it is when they differ: the next
+ *   stop of that agent files it afresh and settles it.
+ *
+ * Only this session's entries are touched: another session in a file is not
+ * this one's to move. A file left with no entry is removed. A file that does
+ * not say its host is left alone.
+ *
+ * Nothing here can lose the stop, which is filed already: a failure is logged
+ * and the files stay as they are, to be settled by a later stop.
+ */
+function settle(saved, sessionId) {
+  const filed = new Map() // file -> the agents this hook run filed in it
+  const filedIn = (file) => {
+    const which = whichFile(file)
+    if (!filed.has(which)) filed.set(which, new Set())
+    return filed.get(which)
+  }
+  try {
+    for (const { file, runs } of saved) for (const run of runs) filedIn(file).add(runKey(run))
+  } catch (error) {
+    return logError('receipt', error, { event, note: 'the stop is filed; the other files of its tasks were not looked at' })
+  }
+
+  for (const here of saved) {
+    if (here.ctx.remote === null) continue
+    try {
+      const underHosts = saved.filter((other) => other.ctx.host !== null && isSameTask(other, here))
+      const isTheHost = here.ctx.host !== null && underHosts.length === 1
+      for (const folder of foldersHolding(harnessHome(), 'receipts', here.ctx.remote)) {
+        const there = join(folder.dir, basename(here.file))
+        if (!existsSync(there) || whichFile(there) === whichFile(here.file)) continue
+        align(here, there, { mine: filedIn(here.file), theirs: filedIn(there), carries: isTheHost && folder.host === null, sessionId })
+      }
+    } catch (error) {
+      logError('receipt', error, { event, file: here.file, note: 'the stop is filed; another file of the same task could not be brought into line with it' })
+    }
+  }
+}
+
+/**
+ * Bring the receipt at `there` into line with `here`, which this hook run
+ * filed: see `settle()`. `mine` and `theirs` are the agents this hook run
+ * filed in each. With `carries`, the session's other entries in `there` move
+ * into `here`, and both files are locked, always in the same order.
+ */
+function align(here, there, { mine, theirs, carries, sessionId }) {
+  const now = new Date().toISOString()
+  const work = () => {
+    const from = receiptAt(there)
+    if (!from || from.task !== here.task.key || typeof from.remote !== 'string' || from.remote.toLowerCase() !== here.ctx.remote.toLowerCase()) return
+    const into = carries && from.host === null ? receiptAt(here.file) : null
+    const has = new Map((into?.agents ?? []).map((run) => [runKey(run), run]))
+
+    const moved = []
+    const kept = from.agents.filter((run) => {
+      const key = runKey(run)
+      if (run.session_id !== sessionId || theirs.has(key)) return true
+      if (mine.has(key)) return from.host !== null && !filedByLine.has(key)
+      if (!into) return true
+      if (has.has(key)) return !isSameRun(has.get(key), run)
+      moved.push(run)
+      return false
+    })
+    if (kept.length === from.agents.length) return
+
+    if (moved.length) writeJsonAtomic(here.file, withAgents(into, [...into.agents, ...moved], now))
+    if (kept.length) writeJsonAtomic(there, withAgents(from, kept, now))
+    else unlinkSync(there)
+  }
+
+  if (!carries) return withLock(there, work)
+  const [first, second] = [here.file, there].sort()
+  withLock(first, () => withLock(second, work))
 }
 
 // Last, once everything above is defined: this runs the hook and ends the process.

@@ -511,7 +511,12 @@ export function isReceipt(value) {
   return isRecord(value) && value.schema === SCHEMA && isRecord(value.counts) && isRecord(value.tools) && isRecord(value.rules) && Array.isArray(value.agents) && value.agents.every(isRun)
 }
 
-const runKey = (run) => `${run.session_id}\u0000${run.agent_id ?? ''}`
+/** What tells one agent's entry in a receipt from another's: its session and, for a subagent, its own id. */
+export const runKey = (run) => `${run.session_id}\u0000${run.agent_id ?? ''}`
+
+/** Whether two entries say the same of an agent's run. */
+export const isSameRun = (a, b) => stable(a) === stable(b)
+
 const total = (agents, pick) => agents.reduce((sum, agent) => sum + pick(agent), 0)
 
 /**
@@ -536,6 +541,23 @@ export function countsOf(agents) {
     ...totalHandoffs(agents.map((a) => a.handoff)),
     malformed_lines: total(agents, (a) => a.malformed_lines),
   }
+}
+
+/** What follows from a receipt's entries: its sessions, its totals and its tools. */
+function totalsOf(agents) {
+  const tools = {}
+  for (const agent of agents) for (const [name, count] of Object.entries(agent.tools)) tools[name] = (tools[name] ?? 0) + count
+  return { session_ids: [...new Set(agents.map((a) => a.session_id))], counts: countsOf(agents), tools: sortKeys(tools) }
+}
+
+/**
+ * `receipt` holding `agents` in place of its own entries, with the totals that
+ * follow from them. What it says of the task, the repository and its commits
+ * is kept: an entry that is carried in from another file, or taken out to be
+ * filed elsewhere, changes none of that.
+ */
+export function withAgents(receipt, agents, now) {
+  return { ...receipt, updated_at: now, ...totalsOf(agents), agents }
 }
 
 /**
@@ -563,9 +585,6 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
   }
   const agents = [...entries.values()]
 
-  const tools = {}
-  for (const agent of agents) for (const [name, count] of Object.entries(agent.tools)) tools[name] = (tools[name] ?? 0) + count
-
   const known = ctx.root === null && isReceipt(existing) ? existing : null
   return {
     schema: SCHEMA,
@@ -582,9 +601,7 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
     rollback_commit: known ? known.rollback_commit : rollback.sha,
     rollback_basis: known ? known.rollback_basis : rollback.basis,
     uncommitted_files: known ? known.uncommitted_files : uncommitted,
-    session_ids: [...new Set(agents.map((a) => a.session_id))],
-    counts: countsOf(agents),
-    tools: sortKeys(tools),
+    ...totalsOf(agents),
     agents,
   }
 }
