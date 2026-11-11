@@ -60,6 +60,8 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * @property {boolean} dirRead  false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
  * @property {string} shown  the command as it was typed, for quoting back to an agent or a person
  * @property {string[]} input  the text the line itself hands it on its standard input: a here-document, a here-string, or what an `echo`, `printf` or `cat` before a `|` writes. Empty when it reads nothing the line spells out
+ * @property {number} id  its place in the list `readCommands` returns
+ * @property {Set<number>} after  the commands (by `id`) that are sure to have run and succeeded whenever this one runs: those it follows through `&&` alone. After `;`, a new line, `||`, `&` or a pipe, nothing before is sure. A pipeline or a subshell succeeds when its last command does; a substitution, and a script handed to a shell, start from what held for the command they run in
  *
  * @typedef {Command} Invocation  a command whose program is `git` or `gh`
  */
@@ -83,8 +85,10 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * So are `xargs` and `find`, and after them the command they are told to run:
  * what `xargs` adds from its input is not on the line, and a placeholder
  * (`{}`, or the one `-I` names) is marked as not known. A command that only
- * looks a program up (`command -v git`) runs nothing and is not reported. It never throws on a line it cannot make sense
- * of: what it can read is reported and the rest is left out.
+ * looks a program up (`command -v git`) runs nothing and is not reported.
+ *
+ * It never throws on a line it cannot make sense of: what it can read is
+ * reported and the rest is left out.
  *
  * @returns {Command[]}
  */
@@ -103,35 +107,63 @@ export function invocations(line, cwd) {
   return readCommands(line, cwd).filter((command) => command.program === 'git' || command.program === 'gh')
 }
 
-/** Follow the steps of a line, moving `place` as the line does and collecting commands. */
-function walk(steps, place, commands) {
+/**
+ * What is sure to have succeeded when a step runs that is `joined` to the step
+ * before it, `previous` (`{ id, after, joined }`, `id` null for a step that
+ * ran no command), in a list where `base` holds throughout. Only `&&` carries
+ * the one before on, and only when that one itself ran for sure: after
+ * `x || previous`, `previous` is skipped whenever `x` succeeds.
+ */
+function sureAfter(joined, previous, base) {
+  if (joined !== '&&' || !previous || previous.joined === '||') return base
+  return previous.id === null ? previous.after : new Set([...previous.after, previous.id])
+}
+
+/**
+ * Follow the steps of a line, moving `place` as the line does and collecting
+ * commands. `base` is what is sure to have succeeded whenever any of them runs.
+ */
+function walk(steps, place, commands, base = new Set()) {
   const outer = [] // what to come back to when a subshell or a substitution ends
   let piped = null // what the command before a `|` writes, when the line spells it out
+  let previous = null // the step before, in this list: `{ id, after, joined }`
   for (const step of steps) {
     if (step.type === 'enter') {
-      outer.push({ place: { ...place }, piped })
+      outer.push({ place: { ...place }, piped, previous, base, step })
+      base = sureAfter(step.joined, previous, base)
+      previous = null
     } else if (step.type === 'leave') {
       const back = outer.pop()
       if (back) {
         Object.assign(place, back.place)
         piped = back.piped
+        // A subshell is a step of the list it is in, and succeeds when its last command does. A substitution is part of a command still to come.
+        previous = back.step.group ? { id: previous?.id ?? null, after: previous?.after ?? base, joined: back.step.joined } : back.previous
+        base = back.base
       }
     } else {
       const input = step.input.map((given) => given.text)
       if (step.fromPipe && piped !== null) input.push(piped)
-      const command = run(unwrap(step.words), place, commands, input)
+      const after = sureAfter(step.joined, previous, base)
+      const command = run(unwrap(step.words), place, commands, input, after)
       piped = step.pipe && command ? writes(command) : null
+      previous = { id: command ? command.id : null, after, joined: step.joined }
     }
   }
 }
 
-/** One simple command, already unwrapped: `words[0]` is the program. Returns the command, or null when there is none. */
-function run(words, place, commands, input = []) {
+/**
+ * One simple command, already unwrapped: `words[0]` is the program. `after`
+ * is what is sure to have succeeded when it runs. Returns the command, or
+ * null when there is none.
+ */
+function run(words, place, commands, input = [], after = new Set()) {
   if (!words.length) return null
   const program = words[0].exact ? programName(words[0]) : null
   const args = words.slice(1)
 
-  const command = program === 'git' ? gitCall(words, place, input) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
+  const read = program === 'git' ? gitCall(words, place, input) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
+  const command = { ...read, id: commands.length, after }
   commands.push(command)
 
   if (program === 'cd' || program === 'pushd') {
@@ -140,19 +172,19 @@ function run(words, place, commands, input = []) {
     place.dirRead = false
   } else if (program === 'eval') {
     // eval runs its words in the shell itself, so a cd inside it stays.
-    walk(readLine(args.map((arg) => arg.text).join(' ')), place, commands)
+    walk(readLine(args.map((arg) => arg.text).join(' ')), place, commands, after)
   } else if (SHELLS.has(program)) {
     // The script runs in a shell of its own, so where it goes the rest of the line does not follow.
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1) {
-      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands)
+      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands, after)
     } else if (scriptOnInput(args)) {
-      for (const script of input) walk(readLine(script), { ...place }, commands)
+      for (const script of input) walk(readLine(script), { ...place }, commands, after)
     }
   } else if (program === 'xargs') {
-    run(unwrap(xargsRuns(args)), { ...place }, commands)
+    run(unwrap(xargsRuns(args)), { ...place }, commands, [], after)
   } else if (program === 'find') {
-    for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, commands)
+    for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, commands, [], after)
   }
   return command
 }

@@ -19,8 +19,12 @@
  *
  * The whole line is judged before any of it runs, so the branch is the one an
  * earlier `checkout` or `switch` on the same line leaves the repository on,
- * and otherwise the one it is on now. A directory that is not in a
- * repository, or does not exist yet, has no branch to be on.
+ * and otherwise the one it is on now. A move is sure to have happened only
+ * when the command after it is joined to it by `&&`. After `;`, a new line,
+ * `||`, `&` or a pipe, the command runs even if the move failed, so it is
+ * refused when the branch the failed move leaves the repository on is the
+ * default branch, and told to join the two with `&&`. A directory that is not
+ * in a repository, or does not exist yet, has no branch to be on.
  */
 
 import { existsSync } from 'node:fs'
@@ -231,6 +235,9 @@ export function landsOnDefaultBranch(calls) {
   const defaultOf = (root) => remember(defaults, root, () => readDefaultBranch(root))
   const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
   const moves = new Map() // work tree → every branch this line has left it on so far, in order, which is what `-` goes back through
+  const moveCalls = new Map() // work tree → each of those moves, as `{ call, branch }`
+  const current = new Map()
+  const currentOf = (root) => remember(current, root, () => git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD'))
   const landedIn = new Set() // work trees an earlier command of this line has already added to
   const findings = []
 
@@ -254,6 +261,7 @@ export function landsOnDefaultBranch(calls) {
       const branch = branchAfter(call, root, () => previousBranch(call.dir, moved))
       if (branch !== null) {
         moves.set(root, [...moved, branch])
+        moveCalls.set(root, [...(moveCalls.get(root) ?? []), { call, branch }])
         leftOn.set(root, branch)
       }
       return
@@ -266,16 +274,44 @@ export function landsOnDefaultBranch(calls) {
     } else if (lands.moves?.includes(name)) {
       findings.push({ rule: RULE, found: `${call.shown} (which moves \`${name}\`, the default branch of ${root}: ${source})`, instead: LEAVE_IT })
     } else if (lands.onCurrent) {
-      const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+      const branch = leftOn.get(root) ?? currentOf(root) // where it lands when every move before it happened
+      const failed = branch === name ? null : failedMoveLeavesOn(root, call, name) // a move before it that may not have happened, and would leave it on the default branch
       const first = !landedIn.has(root)
       landedIn.add(root)
-      if (branch !== name) return
+      if (branch !== name && !failed) return
       if (call.subcommand === 'commit' && first && git(root, 'rev-list', '--all', '--max-count=1') === '') return // the repository's first commit
+      const where = call.dirRead ? `in ${root}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}`
+      if (failed) {
+        findings.push({ rule: RULE, found: `${call.shown} (${where}: it runs even if \`${failed.shown}\` before it fails, because the two are not joined by \`&&\`, and then it lands on \`${name}\`, the default branch there: ${source})`, instead: `join the move and this command with \`&&\`, as in \`${failed.shown} && …\`, so this runs only once the move has happened.` })
+        return
+      }
       // What is true of the repository: on the default branch now, or moved there by this line while it is still on another branch.
       const state = leftOn.has(root) ? `which an earlier command on this line moves to \`${name}\`` : `which is on \`${name}\``
-      const where = call.dirRead ? `in ${root}, ${state}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, ${state}`
-      findings.push({ rule: RULE, found: `${call.shown} (${where}), and \`${name}\` is the default branch there: ${source}`, instead: MOVE_ELSEWHERE })
+      findings.push({ rule: RULE, found: `${call.shown} (${where}, ${state}), and \`${name}\` is the default branch there: ${source}`, instead: MOVE_ELSEWHERE })
     }
+  }
+
+  /**
+   * The move whose failing would leave `call` on the branch `name`, or null.
+   * Each move before it either happened for sure (`call.after` holds it: the
+   * two are joined by `&&`), and then the repository is on its branch, or
+   * may not have happened, and then the repository may be on its branch or
+   * still where it was. Returns the call of the last move that may not have
+   * happened, when `name` is among the branches the repository may be on.
+   */
+  function failedMoveLeavesOn(root, call, name) {
+    let mayBeOn = new Set([currentOf(root)])
+    let unsure = null
+    for (const move of moveCalls.get(root) ?? []) {
+      if (call.after.has(move.call.id)) {
+        mayBeOn = new Set([move.branch])
+        unsure = null
+      } else {
+        mayBeOn.add(move.branch)
+        unsure = move.call
+      }
+    }
+    return unsure && mayBeOn.has(name) ? unsure : null
   }
 }
 

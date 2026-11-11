@@ -20,10 +20,18 @@
  *   Text the line itself hands a command on its standard input: the body of a
  *   here-document, or the word after `<<<`. Not exact when the shell expands
  *   something in it before the command reads it.
- * @typedef {{ type: 'command', words: Word[], input: Input[], pipe?: true, fromPipe?: true } | { type: 'enter' } | { type: 'leave' }} Step
+ * @typedef {'&&' | '||' | '|' | ';' | '&' | null} Joined
+ *   What joins a command to the one before it in its list: `&&`, `||`, a pipe
+ *   (`|` or `|&`), `;` (also a new line), or `&` (the one before runs in the
+ *   background). `null` for the first command of a line or of a subshell.
+ * @typedef {{ type: 'command', words: Word[], input: Input[], joined: Joined, pipe?: true, fromPipe?: true } | { type: 'enter', joined: Joined, group?: true } | { type: 'leave' }} Step
  *   `enter` and `leave` bracket a subshell or a substitution: a `cd` between
- *   them does not move the commands after them. `pipe` marks a command whose
- *   output a `|` hands to the next one, and `fromPipe` the command that reads it.
+ *   them does not move the commands after them. An `enter` with `group` opens
+ *   a subshell, which is a step of its list like a command, and is `joined` to
+ *   the step before it; one without opens a substitution, which runs as part
+ *   of the command it is in, and carries that command's `joined`. `pipe` marks
+ *   a command whose output a `|` hands to the next one, and `fromPipe` the
+ *   command that reads it.
  */
 
 const BLANK = new Set([' ', '\t', '\r'])
@@ -45,6 +53,8 @@ class Reader {
     this.i = 0
     /** @type {Step[]} */
     this.steps = []
+    /** What joins the command being read to the one before it, for a substitution read inside it. */
+    this.joined = null
     /** Here-documents announced on the current line, whose bodies start after it. */
     this.heredocs = []
   }
@@ -59,6 +69,9 @@ class Reader {
     let target = false // the next word is where a redirection points, not an argument; 'input' when it is a here-string
     let depth = 0 // subshells opened in this list and not yet closed
     let fromPipe = false // the next command reads what a `|` hands it
+    let joiner = null // what joins the next step of this list to the one before it
+    let ended = false // a step of this list ended and no operator has come since, so a new line or `;` joins the next one
+    this.joined = joiner
 
     const begin = () => {
       if (!word) {
@@ -80,14 +93,21 @@ class Reader {
       target = false
       let step = null
       if (words.length) {
-        step = { type: 'command', words, input: inputs }
+        step = { type: 'command', words, input: inputs, joined: joiner }
         if (fromPipe) step.fromPipe = true
         fromPipe = false
         this.steps.push(step)
+        ended = true
       }
       words = []
       inputs = []
       return step
+    }
+    /** An operator after a step: what it joins the next step with. A new line or `;` with no step before it joins nothing new. */
+    const join = (operator) => {
+      if (operator !== ';' || ended) joiner = operator
+      ended = false
+      this.joined = joiner
     }
 
     while (this.i < s.length) {
@@ -119,6 +139,7 @@ class Reader {
         this.i += 1
       } else if (c === '\n') {
         endCommand()
+        join(';')
         fromPipe = false
         this.i += 1
         this.skipHeredocs()
@@ -127,6 +148,7 @@ class Reader {
         this.i = end === -1 ? s.length : end
       } else if (c === ';') {
         endCommand()
+        join(';')
         fromPipe = false
         this.i += 1
       } else if (c === '&' && s[this.i + 1] === '>') {
@@ -138,7 +160,9 @@ class Reader {
         const sender = endCommand()
         if (pipe && sender) sender.pipe = true
         fromPipe = pipe
-        this.i += s[this.i + 1] === c || (c === '|' && s[this.i + 1] === '&') ? 2 : 1
+        const doubled = s[this.i + 1] === c
+        join(pipe ? '|' : doubled ? `${c}${c}` : '&')
+        this.i += doubled || (c === '|' && s[this.i + 1] === '&') ? 2 : 1
       } else if (c === '(') {
         if (word?.exact && ARRAY_ASSIGNMENT.test(word.text)) {
           word.exact = false // name=(a b c): a list of values, not a subshell
@@ -147,8 +171,11 @@ class Reader {
           continue
         }
         endCommand()
-        this.steps.push({ type: 'enter' })
+        this.steps.push({ type: 'enter', joined: joiner, group: true })
         depth += 1
+        joiner = null // the first step of the subshell
+        ended = false
+        this.joined = joiner
         this.i += 1
       } else if (c === ')') {
         endCommand()
@@ -156,6 +183,7 @@ class Reader {
         if (depth > 0) {
           depth -= 1
           this.steps.push({ type: 'leave' })
+          ended = true // the subshell is a step of the list it is in
         } else if (closing) {
           return
         }
@@ -192,8 +220,10 @@ class Reader {
 
   /** A scope of its own that ends at its `)`: the commands inside a substitution. */
   scope() {
-    this.steps.push({ type: 'enter' })
+    const joined = this.joined
+    this.steps.push({ type: 'enter', joined })
     this.list(true)
+    this.joined = joined
     this.steps.push({ type: 'leave' })
   }
 
@@ -283,7 +313,7 @@ class Reader {
       }
     }
     this.i += 1
-    this.steps.push({ type: 'enter' }, ...readLine(inner), { type: 'leave' })
+    this.steps.push({ type: 'enter', joined: this.joined }, ...readLine(inner), { type: 'leave' })
   }
 
   /** Move past a bracketed stretch that holds no commands, `depth` brackets deep on entry. */
