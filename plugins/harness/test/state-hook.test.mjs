@@ -230,3 +230,24 @@ test('the session is told the exact lines that add to the record, and a shell ru
   assert.ok(contextOf(startSession(box, repo)).split('\n').includes(`- ${text}`), 'and the next session is handed the decision as it was written')
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text or in the folder name was run')
 })
+
+test('the session still starts when the hook is handed something it cannot use, or when git does not answer', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'A decision')
+  const handed = (input) => spawnSync(process.execPath, [STATE_HOOK], { input, env: box.env, encoding: 'utf8', cwd: box.root })
+
+  for (const input of ['', 'not json', '[]', 'null', JSON.stringify({ hook_event_name: 'SessionStart' }), JSON.stringify({ hook_event_name: 'Stop', cwd: repo })]) {
+    assert.equal(contextOf(handed(input)), null, `nothing is added for ${JSON.stringify(input)}`)
+  }
+  assert.equal(contextOf(startSession(box, box.folder('not-a-repo'))), null, 'a folder outside git has no task')
+  assert.equal(contextOf(startSession(box, join(box.root, 'gone'))), null, 'nor has a folder that is gone')
+
+  box.slowGit(1500)
+  assert.equal(contextOf(startSession(box, repo, 'startup', { env: { HARNESS_GIT_TIMEOUT_MS: '300' } })), null, 'git that does not answer is not read as an answer')
+
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.deepEqual(log.map((entry) => entry.hook), Array(5).fill('state'), 'each failure is one line in the error log; a folder with no task is not a failure')
+  assert.match(log[0].error, /hook input is not JSON/)
+  assert.match(log[4].error, /did not answer within 300 ms/)
+})
