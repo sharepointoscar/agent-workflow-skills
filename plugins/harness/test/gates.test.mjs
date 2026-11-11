@@ -340,3 +340,195 @@ test('`git reset --hard` on the default branch waits for a person, and on a feat
   assert.equal(unread.held, true, 'a branch made when the line runs may be the default one')
   assert.match(unread.reason, /Could not be judged/)
 })
+
+test('the protected branch is the one origin names as its default: where that is `master`, a push to `master` is refused and a branch that happens to be called `main` is pushed freely', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'legacy', { defaultBranch: 'master', branch: 'feat/x' })
+  box.commit(repo)
+  const before = onOrigin(box, origin, 'master')
+
+  for (const command of ['git push origin master', 'git push origin HEAD:master', 'git push origin feat/x:master', 'git push origin feat/x:refs/heads/master', 'git checkout master && git push', 'git switch -q master; git push origin HEAD']) {
+    const refused = attempt(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`push-default-branch`/, command)
+    assert.match(refused.reason, /lands on `master`/, command)
+    assert.equal(refused.ran, null, command)
+  }
+  assert.equal(onOrigin(box, origin, 'master'), before, 'origin has `master` where it was')
+
+  // Here `main` is a branch like any other.
+  box.git(repo, 'checkout', '-q', '-b', 'main')
+  const head = box.commit(repo, 'main.txt')
+  const free = attempt(box, repo, 'git push origin main')
+  assert.equal(free.silent, true, 'nothing is said about a push to a branch called `main` when origin names `master` as its default')
+  assert.equal(free.ran.status, 0, free.ran.stderr)
+  assert.equal(onOrigin(box, origin, 'main'), head)
+
+  // The hard reset is held on `master`, and not on this repository's `main`.
+  assert.equal(decide(box, repo, 'git reset --hard HEAD~1').silent, true)
+  box.git(repo, 'checkout', '-q', 'master')
+  const reset = decide(box, repo, 'git reset --hard HEAD~1')
+  assert.equal(reset.held, true)
+  assert.match(reset.reason, /`reset-hard-default-branch`/)
+  assert.match(reset.reason, /on `master`/)
+
+  // Any name will do: it is read from origin, not from a list.
+  const trunk = cloned(box, 'trunked', { defaultBranch: 'trunk' })
+  box.commit(trunk.repo)
+  const onTrunk = attempt(box, trunk.repo, 'git push')
+  assert.equal(onTrunk.refused, true, 'a bare `git push` on the default branch')
+  assert.match(onTrunk.reason, /lands on `trunk`/)
+
+  // A repository with no record of origin's default branch: `main` and `master` are both protected.
+  const bare = join(box.root, 'unrecorded-origin.git')
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', bare)
+  const local = box.repo('unrecorded', 'feat/x')
+  box.git(local, 'remote', 'add', 'origin', bare)
+  for (const command of ['git push origin main', 'git push origin feat/x:master', 'git push -u origin HEAD:main']) {
+    assert.equal(decide(box, local, command).refused, true, command)
+  }
+  assert.equal(attempt(box, local, 'git push -u origin feat/x').ran.status, 0, 'and its feature branch is pushed freely')
+})
+
+test('a gated command is found however the line is dressed: behind `cd`, in a chain, under `rtk`, `env`, `bash -c`, `$(…)`, `git -C` and `gh -R`', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'shop', { branch: 'feat/x' })
+  box.commit(repo)
+  standIns(box)
+  const elsewhere = box.folder('elsewhere')
+  const before = onOrigin(box, origin, 'main')
+
+  const merges = [
+    `cd ${repo} && gh pr merge 1`,
+    'git status && gh pr merge 1',
+    'git status; gh pr merge 1',
+    'git status || gh pr merge 1',
+    'git status\ngh pr merge 1',
+    'gh pr view 1 | gh pr merge 1',
+    'rtk gh pr merge 1',
+    'rtk proxy gh pr merge 1',
+    'env GH_PAGER=cat gh pr merge 1',
+    'GH_PAGER=cat gh pr merge 1',
+    'command gh pr merge 1',
+    'time gh pr merge 1',
+    'nohup gh pr merge 1 &',
+    '/opt/homebrew/bin/gh pr merge 1',
+    'bash -c "gh pr merge 1"',
+    "sh -lc 'cd . && gh pr merge 1'",
+    'echo "$(gh pr merge 1)"',
+    'echo `gh pr merge 1`',
+    '(gh pr merge 1)',
+    'if true; then gh pr merge 1; fi',
+    'eval "gh pr merge 1"',
+    'gh pr merge 1 > /dev/null 2>&1',
+    'gh -R example/shop pr merge 1',
+    'gh pr merge --repo example/shop 1',
+    'gh pr --repo example/shop merge 1 --merge --delete-branch',
+    'gh pr merge',
+    'gh pr merge 1 --auto',
+    'gh pr merge 1 --admin --merge',
+  ]
+  for (const command of merges) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`pr-merge`/, command)
+    assert.equal(held.ran, null, command)
+  }
+  assert.deepEqual(asked(box, 'gh'), [], 'not one of them reached gh')
+
+  // Pushes are asked for from a folder that is no repository: the line itself says where they run.
+  const pushes = [
+    `cd ${repo} && git push origin main`,
+    `git -C ${repo} push origin main`,
+    `git -C ${repo} push origin HEAD:main`,
+    `(cd ${repo} && git push origin main)`,
+    `bash -c "cd ${repo} && git push origin main"`,
+    `rtk git -C ${repo} push origin main`,
+    `env GIT_TRACE=0 git -C ${repo} push origin main`,
+    `echo "$(git -C ${repo} push origin main)"`,
+    `git -C ${repo} -c push.default=current push origin main`,
+    `git -C ${repo} switch main && git -C ${repo} push`,
+    `cd ${repo} && git checkout main && git push`,
+    `cd ${repo} && git checkout -q main; git push origin HEAD`,
+    `cd ${repo} && git push origin feat/x && git push origin feat/x:main`,
+    `pushd ${repo} && git push origin main && popd`,
+  ]
+  for (const command of pushes) {
+    const refused = attempt(box, elsewhere, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`push-default-branch`/, command)
+    assert.equal(refused.ran, null, command)
+  }
+  assert.equal(onOrigin(box, origin, 'main'), before, 'origin has `main` where it was')
+  assert.equal(onOrigin(box, origin, 'feat/x'), null, 'and a line with a refused command on it ran no part of itself')
+
+  // What a line only spells out when it runs cannot be read. It is held for a person, never waved through.
+  const unread = [
+    ['gh pr "$ACTION" 1', /`pr-merge`/],
+    ['gh "$GROUP" merge 1', /`pr-merge`/],
+    ['git push origin "$BRANCH"', /`push-default-branch`/],
+    ['BRANCH=main; git push origin $BRANCH', /`push-default-branch`/],
+    ['git push origin "$(git branch --show-current)"', /`push-default-branch`/],
+    ['git "$VERB" origin main', /`push-default-branch`/],
+    ['cd "$WHERE" && git push', /`push-default-branch`/],
+    ['git -C "$WHERE" push', /`push-default-branch`/],
+    ['git switch "$BRANCH" && git push', /`push-default-branch`/],
+  ]
+  for (const [command, gate] of unread) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, gate, command)
+    assert.match(held.reason, /Could not be judged: /, command)
+    assert.equal(held.ran, null, command)
+  }
+  // Somewhere the line does not spell out, a push that names the usual default branch is still refused.
+  assert.equal(decide(box, elsewhere, 'cd "$WHERE" && git push origin main').refused, true)
+})
+
+test('text that only mentions a gated command is not gated: an echo, a commit message, a search, a comment and a heredoc all run with no prompt', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  standIns(box)
+
+  const mentions = [
+    'echo "gh pr merge 1"',
+    "echo 'git push origin main'",
+    'echo gh pr merge 1',
+    'git commit --allow-empty -m "docs: say when gh pr merge and git push origin main are held"',
+    'grep -rn "gh issue close" . || true',
+    'git log --oneline --grep "gh pr create"',
+    'git grep -n "reset --hard" || true',
+    'cat <<EOF\ngh pr merge 1\ngit push origin main\nterraform destroy\nEOF',
+    'gh pr view 1 --json title # then gh pr merge 1',
+    'gh issue comment 1 --body "ready for gh issue close"',
+    'gh pr comment 1 --body "never git push --force to main"',
+    'gh search issues "pr merge"',
+    'gh issue list --label "close"',
+    'printf "%s\\n" "terraform destroy" "kubectl delete namespace shop"',
+    'git branch -a --list "*main*"',
+    'git log origin/main..HEAD --oneline',
+    'git diff main...HEAD --stat',
+    'git fetch origin main',
+    'git pull origin main',
+    'git merge origin/main -m "merge main"',
+    'git rebase main',
+    'ls gh pr merge 2>/dev/null || true',
+    'which gh git terraform kubectl',
+  ]
+  for (const command of mentions) {
+    const free = attempt(box, repo, command)
+    assert.equal(free.silent, true, `${command} -> ${free.reason}`)
+    assert.notEqual(free.ran, null, command)
+  }
+  assert.deepEqual(
+    asked(box, 'gh'),
+    ['pr view 1 --json title', 'issue comment 1 --body ready for gh issue close', 'pr comment 1 --body never git push --force to main', 'search issues pr merge', 'issue list --label close'],
+    'the ungated gh commands on those lines ran, and nothing else reached gh',
+  )
+  assert.deepEqual(asked(box, 'terraform'), [])
+  assert.deepEqual(asked(box, 'kubectl'), [])
+
+  // A tool call that is not Bash is none of this hook's business, whatever it says.
+  assert.equal(decide(box, repo, '', { tool_name: 'Write', tool_input: { file_path: join(repo, 'notes.txt'), content: 'gh pr merge 1\ngit push origin main\n' } }).silent, true)
+  assert.equal(decide(box, repo, '', { tool_name: 'Read', tool_input: { file_path: join(repo, 'note.txt') } }).silent, true)
+})
