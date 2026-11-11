@@ -157,6 +157,59 @@ test('a repository is filed in a folder for its owner and one inside it for its 
   }
 })
 
+test('a repository with a remote is filed under its host, then its owner, then its name, so one owner and name on two GitHub hosts never share a file', async () => {
+  // Ruling of 2026-11-11: the host is part of the key,
+  // `<HARNESS_HOME>/receipts/<host>/<owner>/<repo>/<task>.json`, and the same for `state/`.
+  const { repoFolders } = await import('../lib/task.mjs')
+  const { receiptPath } = await import('../lib/receipt.mjs')
+  const { statePath } = await import('../lib/state.mjs')
+
+  assert.deepEqual(repoFolders('github.com/acme/shop'), ['github.com', 'acme', 'shop'])
+  assert.deepEqual(repoFolders('github.ibm.com/acme/shop'), ['github.ibm.com', 'acme', 'shop'])
+  assert.equal(receiptPath('/home', 'github.com/acme/shop', '7'), '/home/receipts/github.com/acme/shop/7.json')
+  assert.equal(receiptPath('/home', 'github.ibm.com/acme/shop', '7'), '/home/receipts/github.ibm.com/acme/shop/7.json')
+  assert.equal(statePath('/home', 'github.com/acme/shop', '10'), '/home/state/github.com/acme/shop/10.json', 'the state is filed the same way as the receipt')
+
+  // Without a host: owner and name alone, for work whose host nothing told; and one folder for a repository with no remote.
+  assert.deepEqual(repoFolders('acme/shop'), ['acme', 'shop'])
+  assert.deepEqual(repoFolders('shop'), ['shop'])
+
+  // A name never gives more than three folders, and none of them can climb out or be a task's file.
+  for (const name of ['a/b/c/d', 'a/b/c/d/e', '../../../etc/passwd', 'github.com/../..', 'host/acme/7.json', '..//..//..', 'h/o/r/']) {
+    const folders = repoFolders(name)
+    assert.ok(folders.length >= 1 && folders.length <= 3, `${JSON.stringify(name)} is one to three folders`)
+    for (const folder of folders) assert.ok(folder && folder !== '.' && folder !== '..' && !/[/\\\0]/.test(folder) && !/\.json/i.test(folder), `${JSON.stringify(folder)} is one plain folder name`)
+  }
+  assert.deepEqual(repoFolders('a/b/c/d'), ['a', 'b%2Fc', 'd'], 'the first part is the host, the last the name, and what is between them the owner')
+})
+
+test('the host of a repository is read from its origin remote, without the user name, the password or the port', async () => {
+  const { remoteOf } = await import('../lib/git.mjs')
+  assert.equal(typeof remoteOf, 'function')
+  const shop = (host) => ({ host, slug: 'acme/shop' })
+  const rows = [
+    ['https://github.com/acme/shop.git', shop('github.com')],
+    ['https://github.com/acme/shop', shop('github.com')],
+    ['https://github.com/acme/shop/', shop('github.com')],
+    ['git@github.com:acme/shop.git', shop('github.com')],
+    ['ssh://git@github.ibm.com/acme/shop.git', shop('github.ibm.com')],
+    ['ssh://git@github.ibm.com:2222/acme/shop.git', shop('github.ibm.com')],
+    ['https://GitHub.com/acme/shop.git', shop('github.com')],
+    // A token in the remote is never part of the host.
+    ['https://x-access-token:s3cr3t-token@github.com/acme/shop.git', shop('github.com')],
+    ['https://someone@github.com:443/acme/shop.git', shop('github.com')],
+    ['https://gitlab.example/group/sub/shop.git', { host: 'gitlab.example', slug: 'sub/shop' }],
+    // No host, so no remote to file under.
+    ['/srv/git/shop.git', null],
+    ['file:///srv/git/shop.git', null],
+    ['../shop.git', null],
+    ['https://github.com/shop', null],
+    ['', null],
+    [null, null],
+  ]
+  for (const [url, expected] of rows) assert.deepEqual(remoteOf(url), expected, String(url))
+})
+
 test('on a detached HEAD nothing names the task, so asking for one is refused with the reason instead of filing under a commit', async () => {
   const { NoTask } = await import('../lib/task.mjs')
   assert.equal(typeof NoTask, 'function', 'the refusal can be told from any other failure')
@@ -232,4 +285,24 @@ test('the HARNESS-TASK line is read from the first line of a prompt or brief, in
   ]
   for (const [text, expected] of rows) assert.deepEqual(parseTaskLine(text), expected, JSON.stringify(text))
   assert.equal(parseTaskLine(`HARNESS-TASK ${'x'.repeat(5000)}`).malformed.length <= 201, true, 'a line that is not in the form is quoted in the log at a length a person can read')
+})
+
+test('a HARNESS-TASK line may name the host in front of the owner, for a repository the agent is not in', async () => {
+  // Ruling of 2026-11-11: lines keep the `owner/repo` form, and an optional
+  // `host/owner/repo` form names the host for the rest.
+  const { parseTaskLine } = await import('../lib/task.mjs')
+  const rows = [
+    ['HARNESS-TASK github.com/acme/tools#7', { host: 'github.com', repo: 'acme/tools', issue: 7 }],
+    ['HARNESS-TASK github.ibm.com/acme/tools#7', { host: 'github.ibm.com', repo: 'acme/tools', issue: 7 }],
+    ['HARNESS-TASK GitHub.IBM.com/Acme/Tools#7', { host: 'github.ibm.com', repo: 'Acme/Tools', issue: 7 }],
+    ['`HARNESS-TASK github.com/acme/tools@chore/tidy-docs`', { host: 'github.com', repo: 'acme/tools', branch: 'chore/tidy-docs' }],
+    // Without a host the line says nothing about one.
+    ['HARNESS-TASK acme/tools#7', { repo: 'acme/tools', issue: 7 }],
+    ['HARNESS-TASK tools#7', { repo: 'tools', issue: 7 }],
+    // More than host, owner and name is not a form.
+    ['HARNESS-TASK a/github.com/acme/tools#7', { malformed: 'HARNESS-TASK a/github.com/acme/tools#7' }],
+    ['HARNESS-TASK github.com//tools#7', { malformed: 'HARNESS-TASK github.com//tools#7' }],
+    ['HARNESS-TASK https://github.com/acme/tools#7', { malformed: 'HARNESS-TASK https://github.com/acme/tools#7' }],
+  ]
+  for (const [text, expected] of rows) assert.deepEqual(parseTaskLine(text), expected, JSON.stringify(text))
 })

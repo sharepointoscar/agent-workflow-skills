@@ -750,6 +750,44 @@ test('two repositories with the same name under different owners keep separate r
   for (const folder of ['receipts/acme', 'receipts/acme/shop']) assert.equal(others(folder), 0, `the folder ${folder} is closed to others`)
 })
 
+test('one owner and name on two GitHub hosts keep separate receipts, each says its host, and a token in a remote reaches neither the path nor the receipt', (t) => {
+  // Ruling of 2026-11-11: the host is part of the key,
+  // `<HARNESS_HOME>/receipts/<host>/<owner>/<repo>/<task>.json`.
+  const box = sandbox(t)
+  const dotCom = box.repo('checkout-one', 'feat/7-receipt-probe')
+  const enterprise = box.repo('checkout-two', 'feat/7-receipt-probe')
+  const withToken = box.repo('checkout-three', 'feat/7-receipt-probe')
+  box.git(dotCom, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  box.git(enterprise, 'remote', 'add', 'origin', 'git@github.ibm.com:acme/shop.git')
+  box.git(withToken, 'remote', 'add', 'origin', 'https://x-access-token:s3cr3t-token@GitHub.com:443/globex/shop.git')
+
+  ended(shortSession(box, dotCom, 'feat/7-receipt-probe').stop())
+  ended(shortSession(box, enterprise, 'feat/7-receipt-probe', { sessionId: OTHER_SESSION }).stop())
+  ended(shortSession(box, withToken, 'feat/7-receipt-probe', { sessionId: THIRD_SESSION }).stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/shop/7.json', 'receipts/github.com/globex/shop/7.json', 'receipts/github.ibm.com/acme/shop/7.json'])
+  const one = box.readReceipt('receipts/github.com/acme/shop/7.json')
+  const two = box.readReceipt('receipts/github.ibm.com/acme/shop/7.json')
+  assert.deepEqual([one.host, one.repo, one.remote, one.session_ids], ['github.com', 'github.com/acme/shop', 'acme/shop', [SESSION]])
+  assert.deepEqual([two.host, two.repo, two.remote, two.session_ids], ['github.ibm.com', 'github.ibm.com/acme/shop', 'acme/shop', [OTHER_SESSION]])
+  assert.deepEqual(Object.keys(one).slice(0, 7), ['schema', 'task', 'issue', 'feature', 'host', 'repo', 'remote'], 'the host sits in front of the repository')
+
+  const shown = box.command(enterprise, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Repository: github\.ibm\.com\/acme\/shop, branch feat\/7-receipt-probe$/m, 'the summary names the host')
+  assert.match(shown.stdout, /^- Sessions: 1,/m, 'the command reads the receipt of the host it is run in')
+
+  const three = box.readReceipt('receipts/github.com/globex/shop/7.json')
+  assert.deepEqual([three.host, three.repo], ['github.com', 'github.com/globex/shop'])
+  assert.ok(!JSON.stringify(three).includes('s3cr3t-token') && !box.files().join('\n').includes('s3cr3t-token'), 'the token is nowhere in what was written')
+  assert.equal(box.readReceipt('receipts/github.com/acme/shop/7.json').host, 'github.com')
+
+  // A repository with no remote has no host and keeps its one folder.
+  const local = box.repo('shop', 'feat/7-receipt-probe')
+  ended(shortSession(box, local, 'feat/7-receipt-probe', { sessionId: LOOKER }).stop())
+  assert.deepEqual([box.readReceipt('receipts/shop/7.json').host, box.readReceipt('receipts/shop/7.json').repo], [null, 'shop'])
+})
+
 test('a repository with no remote keeps the folder it was filed in, and a receipt filed by name alone is neither read nor changed for a repository that has an owner', (t) => {
   const box = sandbox(t)
   // No remote: filed under the name of its folder. That is also where every
@@ -1081,6 +1119,40 @@ test('work filed by a HARNESS-TASK line for a repository the agent never touched
   assert.match(filed.rollback_basis, /HARNESS-TASK/)
   assert.equal(filed.counts.tool_calls, 1)
   assert.match(box.command(session.shop, ['--offline', '--json']).stderr, /^No receipt yet for #3 in shop/, 'and nothing was filed under the session')
+})
+
+test('a HARNESS-TASK line takes its host from the checkout the agent worked in, may name a host itself, and with neither the work is filed without a host and the summary says so', async (t) => {
+  // Ruling of 2026-11-11: lines keep the `owner/repo` form and resolve the
+  // host from the repository's remote when the line names the repository the
+  // agent is in or commits to; an optional `host/owner/repo` form is for the rest.
+  const inWorktree = (sub, { worktree }) => sub.bash(`git -C ${worktree} status --short`, { result: '' })
+  const nowhere = (sub) => sub.bash('echo thinking', { result: 'thinking' })
+  const cases = [
+    // The agent worked in a checkout of acme/tools, whose remote is on github.com.
+    ['HARNESS-TASK acme/tools#7', inWorktree, 'receipts/github.com/acme/tools/7.json', { host: 'github.com', repo: 'github.com/acme/tools', branch: 'wt/7-fix' }],
+    ['HARNESS-TASK github.com/acme/tools#7', inWorktree, 'receipts/github.com/acme/tools/7.json', { host: 'github.com', repo: 'github.com/acme/tools', branch: 'wt/7-fix' }],
+    ['HARNESS-TASK GitHub.com/Acme/Tools#7', inWorktree, 'receipts/github.com/acme/tools/7.json', { host: 'github.com', repo: 'github.com/acme/tools', branch: 'wt/7-fix' }],
+    // The line names another host: the checkout on github.com is not that repository.
+    ['HARNESS-TASK github.ibm.com/acme/tools#7', inWorktree, 'receipts/github.ibm.com/acme/tools/7.json', { host: 'github.ibm.com', repo: 'github.ibm.com/acme/tools', branch: null }],
+    // A repository the agent never touched: the line's own host files it.
+    ['HARNESS-TASK github.ibm.com/globex/elsewhere#21', nowhere, 'receipts/github.ibm.com/globex/elsewhere/21.json', { host: 'github.ibm.com', repo: 'github.ibm.com/globex/elsewhere', branch: null }],
+    ['HARNESS-TASK github.ibm.com/globex/elsewhere@chore/tidy-docs', nowhere, 'receipts/github.ibm.com/globex/elsewhere/chore%2Ftidy-docs.json', { host: 'github.ibm.com', repo: 'github.ibm.com/globex/elsewhere', branch: null }],
+    // Neither a checkout nor a host in the line: filed by owner and name alone.
+    ['HARNESS-TASK globex/elsewhere#21', nowhere, 'receipts/globex/elsewhere/21.json', { host: null, repo: 'globex/elsewhere', branch: null }],
+  ]
+  const { renderSummary } = await import('../lib/summary.mjs')
+  for (const [line, calls, file, { host, repo, branch }] of cases) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief: `${line}\nDo the work.`, calls })
+    ended(session.subagentStop())
+    assert.deepEqual(box.receiptFiles(), [file], line)
+    const filed = box.readReceipt(file)
+    assert.deepEqual([filed.host, filed.repo, filed.branch], [host, repo, branch], line)
+    const repository = renderSummary(filed).split('\n').find((l) => l.startsWith('- Repository: '))
+    if (host === null) assert.match(repository, /^- Repository: globex\/elsewhere, host not known/, 'the summary says the host is not known')
+    else assert.ok(repository.startsWith(`- Repository: ${repo}`) && !/host not known/.test(repository), `${line}: ${repository}`)
+    assert.deepEqual(logged(box), [], line)
+  }
 })
 
 test('a subagent with no HARNESS-TASK line is filed by the repository and branch its commits landed in', (t) => {
