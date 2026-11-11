@@ -1,0 +1,83 @@
+/**
+ * #8 · [Task] Mechanical rules are refused at the tool call and at the end of a turn.
+ *
+ * The rules that refuse a command at the moment an agent asks for it, run
+ * against the real hook script and real git repositories. Each test asks for a
+ * Bash command the way Claude Code does: the hook is handed the call first,
+ * and the command is run only when the hook did not refuse it. So "refused"
+ * is checked twice, in what the hook answered and in what git shows after.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
+const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
+
+/** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
+function bashCall(cwd, command, extra = {}) {
+  return {
+    session_id: '11111111-2222-4333-8444-555555555555',
+    transcript_path: join(cwd, 'no-such-transcript.jsonl'),
+    cwd,
+    prompt_id: 'prompt-under-test',
+    permission_mode: 'bypassPermissions',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command, description: 'under test' },
+    tool_use_id: 'toolu_under_test',
+    ...extra,
+  }
+}
+
+/** Hand the hook one call and read its answer. The command itself is not run. */
+function decide(box, cwd, command, extra = {}, env = {}) {
+  const payload = extra.tool_name ? { ...bashCall(cwd, ''), ...extra } : bashCall(cwd, command, extra)
+  const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
+  assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
+  const answer = hook.stdout ? JSON.parse(hook.stdout) : null
+  const specific = answer?.hookSpecificOutput ?? {}
+  return {
+    silent: hook.stdout === '',
+    refused: specific.permissionDecision === 'deny',
+    reason: specific.permissionDecisionReason ?? null,
+    toldAgent: specific.additionalContext ?? null,
+    toldPerson: answer?.systemMessage ?? null,
+  }
+}
+
+/** Ask for a command as an agent would: the hook decides, and the command runs unless it was refused. */
+function attempt(box, cwd, command, extra = {}) {
+  const decision = decide(box, cwd, command, extra)
+  const ran = decision.refused ? null : spawnSync('/bin/sh', ['-c', command], { cwd, env: { ...box.env, ...AUTHOR }, encoding: 'utf8' })
+  return { ...decision, ran }
+}
+
+const write = (path, text = 'content\n') => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+const staged = (box, repo) => box.git(repo, 'diff', '--cached', '--name-only').split('\n').filter(Boolean).sort()
+
+test('an agent that asks for `git add .`, `git add -A` or `git add --all` is refused with the rule named and quoted, and nothing is staged', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'src', 'b.txt'))
+
+  for (const command of ['git add .', 'git add -A', 'git add --all']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`git-add-all`/, 'the reason names the rule')
+    assert.ok(asked.reason.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), `the reason quotes the rule: ${asked.reason}`)
+    assert.ok(asked.reason.includes(command), 'the reason shows the command that was refused')
+    assert.match(asked.reason, /git add path\/to\/file/, 'the reason says what to do instead')
+    assert.equal(asked.ran, null, 'a refused command is never run')
+    assert.deepEqual(staged(box, repo), [], `${command}: git shows nothing staged`)
+  }
+  assert.equal(box.git(repo, 'status', '--porcelain'), '?? a.txt\n?? src/', 'the files are as the agent left them')
+})
