@@ -429,6 +429,21 @@ test('an agent that puts quotes around its text finds it stored without them, as
   assert.match(nothing.stderr, /^Nothing was given to record as the decision\.\n$/)
 })
 
+test('an agent on a detached HEAD is told in one sentence that there is no task to keep state for', (t) => {
+  // Ruling of 2026-11-11: one sentence and an exit code, in place of a stack trace.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.git(repo, 'checkout', '-q', '--detach')
+
+  for (const args of [['decision', 'Decided on no branch'], ['step', 'Working on no branch'], ['show'], ['show', '--json']]) {
+    const run = state(box, repo, ...args)
+    assert.equal(run.status, 1, args.join(' '))
+    assert.equal(run.stdout, '', args.join(' '))
+    assert.equal(run.stderr, 'HEAD is on no branch (a detached HEAD), so there is no task to keep state for.\n', args.join(' '))
+  }
+  assert.deepEqual(box.files(), [], 'and nothing is written')
+})
+
 test('a state record is never said to be filed under a commit, because nothing is filed under one', (t) => {
   // Ruling of 2026-11-11: on a detached HEAD nothing is filed, so the sentence
   // that said a state was "filed under the commit" could never be true. It
