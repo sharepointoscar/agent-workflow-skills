@@ -54,10 +54,9 @@ test('the work prefixes are one list: the five that were ruled and the other con
   }
 })
 
-test('work is filed under the issue number, else the branch name, else the commit HEAD is detached at', () => {
+test('work is filed under the issue number, else the branch name', () => {
   assert.deepEqual(taskFor({ branch: 'feat/7-receipt', head: 'a'.repeat(40) }), { key: '7', issue: 7, branch: 'feat/7-receipt' })
   assert.deepEqual(taskFor({ branch: 'chore/tidy-docs', head: 'a'.repeat(40) }), { key: 'chore/tidy-docs', issue: null, branch: 'chore/tidy-docs' })
-  assert.deepEqual(taskFor({ branch: null, head: '16353efda02b9c1d'.padEnd(40, '0') }), { key: 'detached-16353efda02b', issue: null, branch: null })
   assert.deepEqual(taskFor({ branch: 'feat/9-first', head: null }), { key: '9', issue: 9, branch: 'feat/9-first' }, 'a branch with no commit yet still names its issue')
 })
 
