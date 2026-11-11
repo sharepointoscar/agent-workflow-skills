@@ -25,6 +25,10 @@
  * program started by `xargs`, `sudo` or `ssh`, not a script a shell reads
  * from a file or from another program (`bash < deploy.sh`, `curl … | sh`),
  * and not a program whose name is made when the line runs.
+ *
+ * A word the shell would build from braces (`{main,}`, `{1..3}`) is not the
+ * word that is typed, so it is handed on as a word made when the line runs:
+ * known to be there, and not known to say what it seems to.
  */
 
 import { homedir } from 'node:os'
@@ -129,6 +133,57 @@ function scriptsOn(line, found) {
 }
 
 /**
+ * Whether a word as typed holds braces the shell would expand: `{a,b}` or
+ * `{1..3}`, outside quotes and not after `$`. `{}`, `HEAD@{1}` and `${NAME}`
+ * do not.
+ */
+function braced(raw) {
+  let quote = null
+  for (let i = 0; i < raw.length; i += 1) {
+    const char = raw[i]
+    if (quote === "'") {
+      if (char === "'") quote = null
+    } else if (char === '\\') {
+      i += 1
+    } else if (quote === '"') {
+      if (char === '"') quote = null
+    } else if (char === "'" || char === '"') {
+      quote = char
+    } else if (char === '{' && raw[i - 1] !== '$' && splitsBefore(raw, i + 1)) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Whether the braces opened just before `from` close with a `,` or a `..` between them, at their own depth and outside quotes. */
+function splitsBefore(raw, from) {
+  let depth = 1
+  let splits = false
+  for (let i = from; i < raw.length; i += 1) {
+    const char = raw[i]
+    if (char === '\\') {
+      i += 1
+    } else if (char === "'" || char === '"') {
+      const end = raw.indexOf(char, i + 1)
+      if (end === -1) return false
+      i = end
+    } else if (char === '{') {
+      depth += 1
+    } else if (char === '}') {
+      depth -= 1
+      if (depth === 0) return splits
+    } else if (depth === 1 && (char === ',' || (char === '.' && raw[i + 1] === '.'))) {
+      splits = true
+    }
+  }
+  return false
+}
+
+/** A word as the gates may trust it: one the shell would build from braces is made when the line runs. */
+const asRun = (word) => (word.exact && braced(word.raw) ? { ...word, exact: false } : word)
+
+/**
  * Follow the steps of a line, moving `place` as the line does and collecting
  * commands in `found`, and in `fed` each place a shell is started to read a
  * script from its input.
@@ -138,7 +193,7 @@ function walk(steps, place, found, fed) {
   for (const step of steps) {
     if (step.type === 'enter') outer.push(within(place))
     else if (step.type === 'leave') Object.assign(place, outer.pop())
-    else run(unwrap(step.words), place, found, fed)
+    else run(unwrap(step.words.map(asRun)), place, found, fed)
   }
 }
 
@@ -287,8 +342,10 @@ function moved(place, args, program) {
  */
 export function typedStart(word) {
   if (word.exact) return word.text
+  // A variable or a substitution ends what is typed, and so do braces the shell would expand: nothing after them is as it looks.
   const cut = word.raw.search(/[$`]|[<>]\(/)
-  return (cut === -1 ? '' : word.raw.slice(0, cut)).replace(/["'\\]/g, '')
+  const typed = cut === -1 ? (braced(word.raw) ? word.raw.slice(0, word.raw.indexOf('{')) : '') : word.raw.slice(0, cut)
+  return (braced(typed) ? typed.slice(0, typed.indexOf('{')) : typed).replace(/["'\\]/g, '')
 }
 
 /**
