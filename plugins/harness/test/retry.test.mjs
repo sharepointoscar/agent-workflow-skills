@@ -445,3 +445,22 @@ test('an agent fixing a failing check is not stopped while every run fails with 
   assert.match(stopped.reason, /3 identical attempts at this command have failed/, `it says three, not five: ${stopped.reason}`)
   assert.ok(stopped.reason.includes('Last error: Exit code 1 1 test failed: tax'), 'and quotes the error that kept coming back')
 })
+
+test('the refusal says that every one of the failures had the same error, and that a reply from the person lets the command be tried again', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+
+  failing(session, 'ls /nonexistent', 3)
+  const reason = session.bash('ls /nonexistent').reason
+  assert.ok(reason.includes('Retry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again. All of them failed with the same error.'), reason)
+  assert.ok(reason.endsWith('The same command reworded is not a change of approach. A reply from the person lets it be tried again.'), 'the agent is told what does release the command, so that escalating is worth its while')
+
+  // One failure is not "all of them".
+  settings(personFile(box), { retry: { limit: 1 } })
+  const strict = claude(box, repo, { sessionId: 'dddddddd-0000-4000-8000-000000000001' })
+  failing(strict, 'ls /nonexistent', 1)
+  const single = strict.bash('ls /nonexistent').reason
+  assert.ok(single.includes('Retry limit: 1 identical attempt at this command has failed in this session, and the limit is 1, so it is not tried again.\n'), single)
+  assert.ok(!single.includes('same error'))
+})
