@@ -54,6 +54,17 @@ const DETACHED = ''
 
 const isBranch = (root, name) => git(root, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`) !== null
 
+/**
+ * Whether another work tree has the branch checked out. Git refuses to move a
+ * second work tree onto it, so the move fails and the repository stays where
+ * it is. A git too old to say where a branch is checked out answers nothing,
+ * and the branch is taken to be free, as it was before this was asked.
+ */
+function heldByAnotherWorkTree(root, name) {
+  const at = git(root, 'for-each-ref', '--format=%(worktreepath)', `refs/heads/${name}`)
+  return Boolean(at) && at !== root
+}
+
 /** The words that stand for "the branch this repository was on before": `git checkout -`, `git switch @{-1}`. */
 const BACK = new Set(['-', '@{-1}'])
 
@@ -85,11 +96,14 @@ function branchAfter(call, root, previous) {
   const before = dashes === -1 ? args : args.slice(0, dashes)
   const pathsFollow = dashes !== -1 && args.length > dashes + 1 // `git checkout <tree> -- <paths>` restores files and moves nowhere
 
+  // A move git will refuse leaves the commit after it where it was. Git refuses to make a branch
+  // that exists, and to move onto one another work tree holds unless it is told to share it.
+  const held = (name) => !before.some((arg) => arg.text === '--ignore-other-worktrees') && heldByAnotherWorkTree(root, name)
+
   for (const [i, { text }] of before.entries()) {
     const name = before[i + 1]
-    // Making a branch that already exists fails, and the commit after it stays where it was.
     if (MAKES_BRANCH[call.subcommand].includes(text)) return name?.exact && !isBranch(root, name.text) ? name.text : null
-    if (REMAKES_BRANCH[call.subcommand].includes(text)) return name?.exact ? name.text : null
+    if (REMAKES_BRANCH[call.subcommand].includes(text)) return name?.exact && !held(name.text) ? name.text : null
   }
   if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
 
@@ -99,7 +113,7 @@ function branchAfter(call, root, previous) {
   const named = before.filter((arg) => BACK.has(arg.text) || !arg.text.startsWith('-'))
   if (named.length !== 1 || !named[0].exact || pathsFollow) return null
   if (BACK.has(named[0].text)) return previous()
-  return isBranch(root, named[0].text) ? named[0].text : null
+  return isBranch(root, named[0].text) && !held(named[0].text) ? named[0].text : null
 }
 
 /**
