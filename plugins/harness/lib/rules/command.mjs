@@ -8,13 +8,15 @@
  * Both come from reading the line the way a shell does (`shell.mjs`) and then
  * looking at the program each simple command starts.
  *
- * What is seen is the command line of the Bash call and nothing behind it: not
- * what a script, a Makefile target or a git alias goes on to run, and not a
- * script handed to a shell on its standard input.
+ * What is seen is the command line of the Bash call, and what git says one of
+ * its aliases stands for. Not what a script file or a Makefile target goes on
+ * to run, and not a program the line names at run time (`$GIT add .`).
  */
 
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { ask, GitSilent } from './ask.mjs'
 import { readLine } from './shell.mjs'
 
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
@@ -48,6 +50,16 @@ const XARGS = { letters: 'IJELnPsRSad', names: ['arg-file', 'delimiter', 'max-ar
 const FIND_RUNS = new Set(['-exec', '-execdir', '-ok', '-okdir'])
 /** The options git takes ahead of its command whose value may be the next word (git 2.50 manual; `--super-prefix` for older gits). */
 const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source', '--super-prefix'])
+/**
+ * git's own commands, as `git --list-cmds=main` lists them in git 2.50.1. Git
+ * runs one of these whatever an alias of the same name says, so only a word
+ * that is not one of them is looked up as an alias.
+ */
+const GIT_COMMANDS = new Set(
+  'add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon credential-osxkeychain credential-store daemon describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool difftool--helper fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck fsck-objects fsmonitor--daemon gc get-tar-commit-id grep gui--askpass hash-object help hook http-backend http-fetch http-push imap-send index-pack init init-db interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours merge-recursive merge-recursive-ours merge-recursive-theirs merge-resolve merge-subtree merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes p4 pack-objects pack-redundant pack-refs patch-id pickaxe prune prune-packed pull push quiltimport range-diff read-tree rebase receive-pack reflog refs remote remote-ext remote-fd remote-ftp remote-ftps remote-http remote-https repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm send-email send-pack sh-i18n--envsubst shell shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule submodule--helper subtree switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version web--browse whatchanged worktree write-tree'.split(' '),
+)
+/** How many aliases deep an alias is followed, as git itself stops an alias that names itself. */
+const ALIAS_DEPTH = 10
 
 /**
  * One simple command of a line: a program and its words, in command position.
@@ -62,6 +74,7 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * @property {string[]} input  the text the line itself hands it on its standard input: a here-document, a here-string, or what an `echo`, `printf` or `cat` before a `|` writes. Empty when it reads nothing the line spells out
  * @property {number} id  its place in the list `readCommands` returns
  * @property {Set<number>} after  the commands (by `id`) that are sure to have run and succeeded whenever this one runs: those it follows through `&&` alone. After `;`, a new line, `||`, `&` or a pipe, nothing before is sure. A pipeline or a subshell succeeds when its last command does; a substitution, and a script handed to a shell, start from what held for the command they run in
+ * @property {string} [unresolved]  for git, why the alias its command word may be could not be read: git gave no answer. Its `subcommand` is then `null`, and what it runs is not known
  *
  * @typedef {Command} Invocation  a command whose program is `git` or `gh`
  */
@@ -79,6 +92,14 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * only written down is never a command: a quoted string, a comment, the body
  * of a here-document.
  *
+ * A git command whose word is not one of git's own commands is looked up as an
+ * alias (`git config --get alias.<word>`, or `-c alias.<word>=…` on the line)
+ * and read as what it stands for: `git ci -m x` with `alias.ci = commit -v` is
+ * `git commit -v -m x`, still shown as typed and with the alias named. An
+ * alias that starts with `!` runs a shell command, and that command is read
+ * as a script, run where git runs it, at the top of the work tree. Pass
+ * `{ aliases: false }` to leave aliases unread; then git is never asked.
+ *
  * A shell that is handed a script is reported, and the commands of the script
  * after it: the script after `-c`, or the one the line hands it on its input
  * (`bash <<EOF`, `sh <<< '…'`, `echo '…' | sh`) when it names no script file.
@@ -92,10 +113,10 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  *
  * @returns {Command[]}
  */
-export function readCommands(line, cwd) {
-  const commands = []
-  walk(readLine(line), { dir: cwd, dirRead: true }, commands)
-  return commands
+export function readCommands(line, cwd, { aliases = true } = {}) {
+  const reading = { commands: [], aliases }
+  walk(readLine(line), { dir: cwd, dirRead: true }, reading)
+  return reading.commands
 }
 
 /**
@@ -103,8 +124,8 @@ export function readCommands(line, cwd) {
  * commands `readCommands` reports, with every other program left out.
  * @returns {Invocation[]}
  */
-export function invocations(line, cwd) {
-  return readCommands(line, cwd).filter((command) => command.program === 'git' || command.program === 'gh')
+export function invocations(line, cwd, options) {
+  return readCommands(line, cwd, options).filter((command) => command.program === 'git' || command.program === 'gh')
 }
 
 /**
@@ -123,7 +144,7 @@ function sureAfter(joined, previous, base) {
  * Follow the steps of a line, moving `place` as the line does and collecting
  * commands. `base` is what is sure to have succeeded whenever any of them runs.
  */
-function walk(steps, place, commands, base = new Set()) {
+function walk(steps, place, reading, base = new Set()) {
   const outer = [] // what to come back to when a subshell or a substitution ends
   let piped = null // what the command before a `|` writes, when the line spells it out
   let previous = null // the step before, in this list: `{ id, after, joined }`
@@ -145,7 +166,7 @@ function walk(steps, place, commands, base = new Set()) {
       const input = step.input.map((given) => given.text)
       if (step.fromPipe && piped !== null) input.push(piped)
       const after = sureAfter(step.joined, previous, base)
-      const command = run(unwrap(step.words), place, commands, input, after)
+      const command = run(unwrap(step.words), place, reading, input, after)
       piped = step.pipe && command ? writes(command) : null
       previous = { id: command ? command.id : null, after, joined: step.joined }
     }
@@ -157,14 +178,20 @@ function walk(steps, place, commands, base = new Set()) {
  * is what is sure to have succeeded when it runs. Returns the command, or
  * null when there is none.
  */
-function run(words, place, commands, input = [], after = new Set()) {
+function run(words, place, reading, input = [], after = new Set()) {
   if (!words.length) return null
   const program = words[0].exact ? programName(words[0]) : null
   const args = words.slice(1)
 
-  const read = program === 'git' ? gitCall(words, place, input) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
-  const command = { ...read, id: commands.length, after }
-  commands.push(command)
+  const { script, ...read } = program === 'git' ? gitCall(words, place, input, reading) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
+  const command = { ...read, id: reading.commands.length, after }
+  reading.commands.push(command)
+  if (script) {
+    // An alias that starts with `!`: its shell command is what runs, at the top of the work tree.
+    const from = reading.commands.length
+    walk(readLine(script.text), { dir: script.dir, dirRead: place.dirRead }, reading, after)
+    for (const inner of reading.commands.slice(from)) inner.shown = `${command.shown} (the alias \`${script.name}\` runs \`${inner.shown}\`)`
+  }
 
   if (program === 'cd' || program === 'pushd') {
     Object.assign(place, moved(place, args, program))
@@ -172,19 +199,19 @@ function run(words, place, commands, input = [], after = new Set()) {
     place.dirRead = false
   } else if (program === 'eval') {
     // eval runs its words in the shell itself, so a cd inside it stays.
-    walk(readLine(args.map((arg) => arg.text).join(' ')), place, commands, after)
+    walk(readLine(args.map((arg) => arg.text).join(' ')), place, reading, after)
   } else if (SHELLS.has(program)) {
     // The script runs in a shell of its own, so where it goes the rest of the line does not follow.
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1) {
-      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands, after)
+      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, reading, after)
     } else if (scriptOnInput(args)) {
-      for (const script of input) walk(readLine(script), { ...place }, commands, after)
+      for (const script of input) walk(readLine(script), { ...place }, reading, after)
     }
   } else if (program === 'xargs') {
-    run(unwrap(xargsRuns(args)), { ...place }, commands, [], after)
+    run(unwrap(xargsRuns(args)), { ...place }, reading, [], after)
   } else if (program === 'find') {
-    for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, commands, [], after)
+    for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, reading, [], after)
   }
   return command
 }
@@ -398,21 +425,75 @@ function moved(place, args, program) {
   return step(place, to)
 }
 
-/** A git command: the options git takes before its command are read and set aside. */
-function gitCall(words, place, input) {
+/**
+ * A git command: the options git takes before its command are read and set
+ * aside, and an alias is read as what it stands for. Comes with `script` when
+ * the alias runs a shell command: its text, where it runs, and the alias.
+ */
+function gitCall(words, place, input, reading) {
   let at = { dir: place.dir, dirRead: place.dirRead }
   let help = null
+  const given = new Map() // aliases set on the line itself: `git -c alias.ci=commit ci`
   let i = 1
   while (words[i]?.text.startsWith('-')) {
     const option = words[i].text
     if (option === '-C' && words[i + 1]) at = step(at, words[i + 1])
     if (option === '--help' || option === '-h') help = words[i]
+    const set = option === '-c' && words[i + 1]?.exact ? /^alias\.([^=]+)=(.*)$/is.exec(words[i + 1].text) : null
+    if (set) given.set(set[1].toLowerCase(), set[2])
     i += GIT_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
   }
+  const call = { program: 'git', ...at, shown: shown(words), input }
   // `git --help commit` and `git -h commit` are `git help commit`: they show the manual and run nothing.
-  if (help) return { program: 'git', subcommand: 'help', args: [{ ...help, text: 'help', exact: true }, ...words.slice(i)], ...at, shown: shown(words), input }
-  const command = words[i]
-  return { program: 'git', subcommand: command?.exact ? command.text : null, args: words.slice(i), ...at, shown: shown(words), input }
+  if (help) return { ...call, subcommand: 'help', args: [{ ...help, text: 'help', exact: true }, ...words.slice(i)] }
+
+  let args = words.slice(i)
+  const names = []
+  for (let depth = 0; reading.aliases && depth < ALIAS_DEPTH; depth += 1) {
+    const word = args[0]
+    if (!word?.exact || GIT_COMMANDS.has(word.text)) break
+    let value
+    try {
+      value = given.get(word.text.toLowerCase()) ?? ask(existing(at.dir), 'config', '--get', `alias.${word.text}`)
+    } catch (error) {
+      if (!(error instanceof GitSilent)) throw error
+      return { ...call, subcommand: null, args, unresolved: `git could not be asked what \`${word.text}\` stands for: ${error.message}` }
+    }
+    if (value === null || value === undefined) break // not an alias: git will say it has no such command
+    names.push(word.text)
+    if (value.startsWith('!')) return { ...call, subcommand: null, args, script: { text: value.slice(1), dir: workTreeTop(existing(at.dir)), name: names[0] } }
+    const expansion = readLine(value).find((step) => step.type === 'command')?.words ?? []
+    args = [...expansion, ...args.slice(1)]
+  }
+  const command = args[0]
+  const runs = names.length ? ` (the alias \`${names[0]}\` runs \`${clip(['git', ...args.map((word) => word.raw)].join(' '), 240)}\`)` : ''
+  return { ...call, subcommand: command?.exact ? command.text : null, args, shown: `${call.shown}${runs}` }
+}
+
+/**
+ * The finding for `rule` about a git command whose alias could not be read,
+ * because git gave no answer (`call.unresolved`): what it runs is not known,
+ * so every rule a git command could break counts it as broken.
+ */
+export function aliasNotRead(call, rule) {
+  return { rule, found: `${call.shown} (${call.unresolved}, so what it runs is not known)`, instead: 'write the git command out in full rather than through the alias, or ask again once git answers. If git keeps failing, tell the person: the harness cannot read what the alias runs.' }
+}
+
+/** `dir`, or the nearest directory above it that exists: where git can be asked about a directory a line is still to make. */
+function existing(dir) {
+  let at = dir
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at)
+  return at
+}
+
+/** The top of the work tree `dir` is in, where git runs an alias's shell command; `dir` itself outside one, or when git gives no answer. */
+function workTreeTop(dir) {
+  try {
+    return ask(dir, 'rev-parse', '--show-toplevel') ?? dir
+  } catch (error) {
+    if (!(error instanceof GitSilent)) throw error
+    return dir
+  }
 }
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)

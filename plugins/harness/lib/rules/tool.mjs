@@ -12,6 +12,7 @@
  * @property {string} instead  what to do instead, as the end of the sentence "Instead: …"
  */
 
+import { aliasNotRead } from './command.mjs'
 import { landsOnDefaultBranch } from './default-branch.mjs'
 import { commitOptions, meansUpdate } from './git-options.mjs'
 
@@ -61,7 +62,9 @@ function addAll(calls) {
   const findings = []
   for (const call of calls) {
     if (call.program !== 'git') continue
-    if ((call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1))) {
+    if (call.unresolved) {
+      findings.push(aliasNotRead(call, 'git-add-all'))
+    } else if ((call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1))) {
       findings.push({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' })
     } else if (call.subcommand === 'commit') {
       const asked = commitOptions(call.args.slice(1))
@@ -108,11 +111,18 @@ function squashesOrRebases(args) {
   return named[0] === 'pr' && named[1] === 'merge' && ['--squash', '-s', '--rebase', '-r'].some((flag) => flags.has(flag))
 }
 
-/** `gh pr merge` with `--squash` or `--rebase`. A merge with `--merge`, or with no method named, is not this rule's business. */
+/**
+ * `gh pr merge` with `--squash` or `--rebase`. A merge with `--merge`, or with
+ * no method named, is not this rule's business. A git alias that could not be
+ * read may run gh, so it counts too.
+ */
 function squashOrRebase(calls) {
-  return calls
-    .filter((call) => call.program === 'gh' && squashesOrRebases(call.args))
-    .map((call) => ({ rule: 'pr-squash-or-rebase', found: call.shown, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `--merge`.' }))
+  const findings = []
+  for (const call of calls) {
+    if (call.program === 'git' && call.unresolved) findings.push(aliasNotRead(call, 'pr-squash-or-rebase'))
+    else if (call.program === 'gh' && squashesOrRebases(call.args)) findings.push({ rule: 'pr-squash-or-rebase', found: call.shown, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `--merge`.' })
+  }
+  return findings
 }
 
 /** Every check made on a Bash command line, in the order their findings are reported. */

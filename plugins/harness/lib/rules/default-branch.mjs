@@ -29,6 +29,7 @@
 
 import { existsSync } from 'node:fs'
 import { ask as git, GitSilent } from './ask.mjs'
+import { aliasNotRead } from './command.mjs'
 import { commitOptions } from './git-options.mjs'
 
 const RULE = 'commit-on-default-branch'
@@ -221,9 +222,11 @@ const LEAVE_IT = 'leave the default branch where it is and move a branch of its 
 
 /** Every git call on the line that would land work on the default branch of its repository. */
 export function landsOnDefaultBranch(calls) {
+  // A git alias that could not be read may land anything.
+  const unread = calls.filter((call) => call.program === 'git' && call.unresolved).map((call) => aliasNotRead(call, RULE))
   const judged = calls.map((call) => ({ call, lands: call.program === 'git' && call.subcommand ? landing(call) : null }))
   // Git is asked nothing about a line that lands nothing.
-  if (!judged.some(({ lands }) => lands)) return []
+  if (!judged.some(({ lands }) => lands)) return unread
 
   const remember = (cache, key, read) => {
     if (!cache.has(key)) cache.set(key, read())
@@ -251,7 +254,7 @@ export function landsOnDefaultBranch(calls) {
       if (lands) findings.push(gitNotAsked(call, error))
     }
   }
-  return findings
+  return [...unread, ...findings]
 
   function judge(call, lands) {
     const root = rootOf(call.dir)
