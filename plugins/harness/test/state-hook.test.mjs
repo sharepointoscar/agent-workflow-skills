@@ -206,3 +206,27 @@ test('whatever a state file holds, each recorded text reaches the session as one
   assert.ok(!context.includes('y'.repeat(TEXT_MAX + 1)), 'a text longer than an entry may be is cut')
   assert.ok(context.length <= CONTEXT_MAX)
 })
+
+test('the session is told the exact lines that add to the record, and a shell runs them as written, whatever folder the plugin is in', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  // The plugin, installed in a folder whose name a shell would trip on.
+  const plugin = join(box.root, `plug in's $HOME "dir"`)
+  for (const part of ['hooks', 'lib', 'scripts']) cpSync(join(PLUGIN_ROOT, part), join(plugin, part), { recursive: true })
+  record(box, repo, 'step', 'Writing the tests')
+
+  const lines = contextOf(startSession(box, repo, 'startup', { hook: join(plugin, 'hooks', 'state.mjs') })).split('\n')
+  const start = lines.findIndex((line) => line.startsWith('node '))
+  assert.ok(lines[start].endsWith(" --args-stdin <<'HARNESS_STATE_ARGS'"), lines[start])
+  assert.equal(lines[start + 2], 'HARNESS_STATE_ARGS')
+  const run = (middle) => spawnSync('/bin/sh', ['-c', [lines[start], middle, lines[start + 2]].join('\n')], { cwd: repo, env: box.env, encoding: 'utf8' })
+
+  const text = 'It\'s "$HOME" and `backticks` that must survive; $(touch RAN-ONE) > RAN-TWO #10'
+  const recorded = run(`decision ${text}`)
+
+  assert.equal(recorded.status, 0, recorded.stderr)
+  assert.match(recorded.stdout, /^Decision recorded for issue #10 in shop\.\n$/)
+  assert.ok(run('show --offline').stdout.includes(`1. ${text} (`), 'the same lines with `show` print the record')
+  assert.ok(contextOf(startSession(box, repo)).split('\n').includes(`- ${text}`), 'and the next session is handed the decision as it was written')
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text or in the folder name was run')
+})
