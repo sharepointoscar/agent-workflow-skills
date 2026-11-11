@@ -423,17 +423,22 @@ an ordinary file in the repository, so a change to it, by anyone, shows in the d
 
 **A command is read the way a shell reads it.** `git` and `gh` are found wherever they sit on the
 line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`, `command` or
-`time`, inside `bash -c '…'`, `$(…)` and a subshell. Text that only mentions a command is not a
-command: `echo "git add ."`, a commit message, the body of a heredoc. A commit is judged where it
-would land: `cd` and `git -C` on the line are followed, and so is a branch the same line makes or
-moves to, so `git switch -c fix/12-upload && git commit -m …` runs from `main`.
+`time`, inside `bash -c '…'`, `$(…)`, a subshell and a shell function, written `f() { … }` or
+`function f { … }`. `--all` is refused under every name git reads as `--all`: cut short, as in
+`git add --al`, and as `--no-ignore-removal`. Text that only mentions a command is not a command:
+`echo "git add ."`, a commit message, a comment, the body of a heredoc. A commit is judged where it
+would land: `cd` and `git -C` on the line are followed, and so is a branch the same line makes,
+moves to or goes back to with `-`, so `git switch -c fix/12-upload && git commit -m …` runs from
+`main`, and `git checkout - && git commit -m …` is refused when the branch before was `main`.
 
 **A turn is sent back once.** The stop that follows is let through whatever state things are in, so
 a rule that cannot be satisfied never keeps you from getting your turn back.
 
 **An issue number is titled** when its title follows it on the same line: `#12 · Title`,
-`#12: Title`, `#12 — Title`, `#12 Title` with a capital, or a table row `| #12 | Title |`. Code, in
-a block or inline, the address of a link, and a number named as a pull request (`PR #12`) are not
+`#12: Title`, `#12 — Title`, `#12 Title` with a capital, `#12 (Title)`, or a table row
+`| #12 | Title |`. After `·`, `:` or a table bar the title may start with a digit, as in
+`#12 · 3 files at once`; after a dash it may not, so the range `#12–14` is still bare. Code, in a
+block or inline, the address of a link, and a number named as a pull request (`PR #12`) are not
 read.
 
 Things that look wrong and aren't, for these rules:
