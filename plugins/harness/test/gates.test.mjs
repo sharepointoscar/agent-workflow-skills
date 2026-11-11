@@ -566,6 +566,8 @@ test('destroying infrastructure waits for a person: `terraform destroy`, `terraf
     'bash -c "terraform init && terraform destroy -auto-approve"',
     'terraform plan -out=plan.bin && terraform apply -destroy',
     'yes yes | terraform destroy',
+    'terraform -chdir="$STACK" destroy',
+    'terraform -chdir="live/$ENVIRONMENT" apply -destroy',
   ]
   for (const command of destroys) {
     const held = attempt(box, repo, command)
@@ -579,7 +581,7 @@ test('destroying infrastructure waits for a person: `terraform destroy`, `terraf
   assert.match(forgotten.reason, /`terraform-state-rm`/, 'the prompt names the gate')
   assert.ok(forgotten.reason.includes('"`terraform state rm` runs only when a person approves it: Terraform forgets a resource that still exists."'), `the prompt quotes the gate: ${forgotten.reason}`)
   assert.equal(forgotten.ran, null)
-  for (const command of ['terraform -chdir=live/prod state rm module.db', "terraform state rm 'aws_instance.web[0]' aws_eip.web", 'terraform state rm -dry-run aws_instance.web']) {
+  for (const command of ['terraform -chdir=live/prod state rm module.db', "terraform state rm 'aws_instance.web[0]' aws_eip.web", 'terraform state rm -dry-run aws_instance.web', 'terraform -chdir="$STACK" state rm module.db', 'terraform state rm "$ADDRESS"']) {
     assert.match(decide(box, repo, command).reason ?? '', /`terraform-state-rm`/, command)
   }
   assert.deepEqual(asked(box, 'terraform'), [], 'held: nothing reached terraform')
@@ -664,6 +666,9 @@ test('deleting a Kubernetes namespace waits for a person: `kubectl delete namesp
     'rtk kubectl delete ns shop',
     'KUBECONFIG=/tmp/k.yaml kubectl delete ns shop',
     'kubectl get ns shop && kubectl delete ns shop',
+    'kubectl --context "$CONTEXT" delete ns shop',
+    'kubectl --context="$CONTEXT" delete namespace shop',
+    'kubectl -"$FLAG" delete namespace shop',
   ]
   for (const command of deletes) {
     const held = attempt(box, repo, command)
