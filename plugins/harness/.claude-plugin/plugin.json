@@ -9,9 +9,9 @@
   },
   "commands": {
     "receipt": {
-      "description": "Print the change receipt of the task on the current branch: how its result was produced.",
-      "argumentHint": "[issue number or branch] [--json] [--offline]",
-      "content": "Run this command with the Bash tool, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" $ARGUMENTS\n\nPass the arguments through exactly as the user typed them, and add none of your own. If the command exits with an error, show the error as printed and stop."
+      "description": "Print the change receipt of the task on the current branch: how its result was produced. With --post, also post it to the task's GitHub issue.",
+      "argumentHint": "[issue number or branch] [--json] [--offline] [--post]",
+      "content": "Run this command with the Bash tool, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" $ARGUMENTS\n\nPass the arguments through exactly as the user typed them, and add none of your own. In particular, never add --post: it writes a comment on a GitHub issue, and only the user may ask for that, by typing it. If the command exits with an error, show the error as printed and stop."
     }
   }
 }
