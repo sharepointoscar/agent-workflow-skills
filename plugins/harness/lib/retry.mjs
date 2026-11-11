@@ -94,10 +94,20 @@ const IDLE_FOR_MS = 7 * 24 * 60 * 60 * 1000
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** Text on one line, every run of whitespace one space, cut to `max` characters with a mark where it was cut. */
+/** Half of a character that takes two UTF-16 units: one that is not followed, or not preceded, by its other half. */
+const HALF_CHARACTER = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/**
+ * Text on one line, every run of whitespace one space, cut to `max` characters
+ * with a mark where it was cut. A cut that falls inside a character of two
+ * units (an emoji) leaves half of it, and so may the text as it arrives; a
+ * half is written as the replacement character, since text with half a
+ * character in it is not text a strict JSON reader accepts, and this is
+ * written to disk and handed to Claude Code.
+ */
 function brief(text, max) {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return (line.length > max ? `${line.slice(0, max - 1)}…` : line).replace(HALF_CHARACTER, '�')
 }
 
 /**
