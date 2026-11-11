@@ -13,6 +13,15 @@
  * the loop being stopped is the session's: an agent that hands the same
  * failing command to one subagent after another is still failing the same
  * way. A new session has a new file and so starts at zero.
+ *
+ * What "the same command" is: the line as it ran, in the directory it was
+ * started in, with the spacing outside quotes set aside. Another plugin's hook
+ * may rewrite a command before it runs (`ls x` runs as `rtk ls x`). Claude Code
+ * asks this hook about the line the agent typed and tells it afterwards about
+ * the line that ran, both under one `tool_use_id`. So every call is remembered
+ * from the moment it is asked for, and a failure is counted under the line
+ * that ran, with the line that was typed kept beside it. Either spelling finds
+ * the count the next time.
  */
 
 import { createHash } from 'node:crypto'
@@ -40,60 +49,137 @@ export function countsFile(sessionId) {
   return join(harnessHome(), 'retry', `${name}.json`)
 }
 
-/** What a command is counted under. */
-const commandId = (command) => sha256(command).slice(0, 32)
-
-const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {} })
-
 /**
- * What is on record for `command` in this session: `{ command, failures,
- * last_error, last_failed }`, or `null` when it has not failed.
+ * A command line as it is compared: nothing at either end, and every run of
+ * spaces and tabs outside quotes made one space. Inside single or double
+ * quotes, and after a backslash, a character is kept as it is, because there
+ * it is part of an argument: `ls "a  b"` and `ls "a b"` name two files.
+ *
+ * This is not a shell. It only has to give two spellings of one line the same
+ * answer and never throw; a quote that is not closed runs to the end.
  */
-export function failed({ sessionId, command }) {
-  return readJson(countsFile(sessionId))?.commands?.[commandId(command)] ?? null
+export function canonical(command) {
+  let out = ''
+  let quote = null // the quote character being read inside of, or null
+  let gap = false // blanks were passed over and one space is owed before the next character
+  const line = String(command ?? '').trim()
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i]
+    if (quote === null && (char === ' ' || char === '\t')) {
+      gap = true
+      continue
+    }
+    if (gap) out += ' '
+    gap = false
+    out += char
+    if (char === '\\' && quote !== "'" && i + 1 < line.length) out += line[++i]
+    else if (quote === null && (char === '"' || char === "'")) quote = char
+    else if (char === quote) quote = null
+  }
+  return out
 }
 
-/**
- * Count one failure of `command`. Hooks of one session run as separate
- * processes and several may report a failure at the same moment, so the count
- * is read, raised and written back under the file's lock.
- */
-export function recordFailure({ sessionId, command, error }) {
+/** What a command is counted under: the directory it is started in and its compared form. */
+const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slice(0, 32)
+
+const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {} })
+
+/** The count a typed command falls under: its own, or that of the command it was rewritten into. */
+function find(counts, typed) {
+  if (!counts) return null
+  return counts.commands[typed] ?? Object.values(counts.commands).find((entry) => entry.typed_as.includes(typed)) ?? null
+}
+
+/** Read a session's counts, let `alter` change them, and write them back, all under the file's lock. */
+function change(sessionId, alter) {
   const file = countsFile(sessionId)
   withLock(file, () => {
     const counts = readJson(file) ?? fresh(sessionId)
-    const entry = (counts.commands[commandId(command)] ??= { command: oneLine(command), failures: 0, last_error: '', last_failed: null })
-    entry.failures += 1
-    entry.last_error = oneLine(error)
-    entry.last_failed = new Date().toISOString()
+    if (alter(counts) === false) return // nothing changed, so nothing is written
     writeJsonAtomic(file, counts)
+  })
+}
+
+/** Take a call that was asked for off the list of calls still running; `null` when it was never on it. */
+function settle(counts, toolUseId) {
+  const attempt = counts.attempts[toolUseId] ?? null
+  delete counts.attempts[toolUseId]
+  return attempt
+}
+
+/**
+ * What is on record for the command an agent is asking for: `{ cwd, command,
+ * typed_as, failures, last_error, last_failed }`, or `null` when it has not
+ * failed in this session.
+ */
+export function failed({ sessionId, cwd, command }) {
+  return find(readJson(countsFile(sessionId)), commandId(cwd, command))
+}
+
+/**
+ * A call is about to run: keep the line as it was typed, and where, under the
+ * call's id, so that its outcome can be matched to it whatever another hook
+ * turns the line into.
+ */
+export function rememberAttempt({ sessionId, toolUseId, cwd, command }) {
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  change(sessionId, (counts) => {
+    counts.attempts[toolUseId] = { typed: commandId(cwd, command), cwd, at: new Date().toISOString() }
   })
 }
 
 /**
- * The command ran and did not fail: its count starts again. Nothing is
- * written when the command had no count, which is nearly every success.
+ * Count one failure of `command`, the line as it ran. Hooks of one session
+ * run as separate processes and several may report a failure at the same
+ * moment, so the count is read, raised and written back under the file's lock.
  */
-export function recordSuccess({ sessionId, command }) {
-  const file = countsFile(sessionId)
-  const id = commandId(command)
-  if (!readJson(file)?.commands?.[id]) return
-  withLock(file, () => {
-    const counts = readJson(file)
-    if (!counts?.commands?.[id]) return
-    delete counts.commands[id]
-    writeJsonAtomic(file, counts)
+export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
+  change(sessionId, (counts) => {
+    const attempt = settle(counts, toolUseId)
+    const place = attempt?.cwd ?? cwd
+    const ran = commandId(place, command)
+    const entry = (counts.commands[ran] ??= { cwd: place, command: oneLine(command), typed_as: [], failures: 0, last_error: '', last_failed: null })
+    entry.failures += 1
+    entry.last_error = oneLine(error)
+    entry.last_failed = new Date().toISOString()
+    if (attempt && attempt.typed !== ran && !entry.typed_as.includes(attempt.typed)) entry.typed_as.push(attempt.typed)
   })
 }
 
-/** What an agent reads in place of the result of an attempt that was refused. */
-export function attemptRefused({ entry, limit }) {
+/**
+ * The command ran and did not fail: its count starts again, under the line
+ * that ran and under the line that was typed.
+ */
+export function recordSuccess({ sessionId, toolUseId, cwd, command }) {
+  if (readJson(countsFile(sessionId)) === null) return // nothing was ever counted or asked for in this session
+  change(sessionId, (counts) => {
+    const attempt = settle(counts, toolUseId)
+    const worked = new Set([commandId(attempt?.cwd ?? cwd, command)])
+    if (attempt) worked.add(attempt.typed)
+    let changed = attempt !== null
+    for (const [id, entry] of Object.entries(counts.commands)) {
+      if (!worked.has(id) && !entry.typed_as.some((typed) => worked.has(typed))) continue
+      delete counts.commands[id]
+      changed = true
+    }
+    return changed
+  })
+}
+
+/**
+ * What an agent reads in place of the result of an attempt that was refused.
+ * `typed` is the line it asked for; the line that ran is shown beside it when
+ * another hook had made it a different one.
+ */
+export function attemptRefused({ entry, typed, limit }) {
   const one = entry.failures === 1
+  const asked = oneLine(typed)
   return [
     'Refused by the harness: this command was not run.',
     '',
     `Retry limit: ${entry.failures} identical attempt${one ? '' : 's'} at this command ${one ? 'has' : 'have'} failed in this session, and the limit is ${limit}, so it is not tried again.`,
-    `Command: ${entry.command}`,
+    `Command: ${asked}`,
+    ...(asked === entry.command ? [] : [`Ran as: ${entry.command}`]),
     `Last error: ${entry.last_error}`,
     'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach.',
   ].join('\n')
