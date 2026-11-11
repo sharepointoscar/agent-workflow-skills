@@ -25,14 +25,15 @@ export function tildify(path) {
 
 /**
  * Append one line to `<harness home>/logs/errors.log`. Never throws: a hook
- * that fails while reporting a failure has nowhere left to report it.
+ * that fails while reporting a failure has nowhere left to report it. The log
+ * holds stack traces, so it is created for its owner alone.
  */
 export function logError(hook, error, context = {}) {
   try {
     const dir = join(harnessHome(), 'logs')
-    mkdirSync(dir, { recursive: true })
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     const entry = { time: new Date().toISOString(), hook, error: String(error?.message ?? error), ...context, stack: error?.stack ?? null }
-    appendFileSync(join(dir, 'errors.log'), `${JSON.stringify(entry)}\n`)
+    appendFileSync(join(dir, 'errors.log'), `${JSON.stringify(entry)}\n`, { mode: 0o600 })
   } catch {
     // Deliberately empty, for the reason above.
   }

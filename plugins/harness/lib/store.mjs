@@ -10,6 +10,13 @@
 import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
+/**
+ * What the harness keeps holds command lines, file paths and stack traces, so
+ * the folders and files it creates are for their owner alone.
+ */
+export const PRIVATE_DIR = 0o700
+export const PRIVATE_FILE = 0o600
+
 /** The parsed file, or `null` when there is no file. Throws when the file is not JSON. */
 export function readJson(path) {
   let text
@@ -24,9 +31,9 @@ export function readJson(path) {
 
 /** Write `value` to `path` by writing a sibling file and renaming it over the target. */
 export function writeJsonAtomic(path, value) {
-  mkdirSync(dirname(path), { recursive: true })
+  mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR })
   const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`)
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: PRIVATE_FILE })
   renameSync(temporary, path)
 }
 
@@ -43,7 +50,7 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
  */
 export function withLock(path, fn, { waitMs = 15000, staleMs = 10000 } = {}) {
   const lock = `${path}.lock`
-  mkdirSync(dirname(path), { recursive: true })
+  mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR })
   const deadline = Date.now() + waitMs
   for (;;) {
     try {
