@@ -21,9 +21,14 @@ const NEWLINE = 10
  * one Claude Code is still writing: when it does not parse it is skipped
  * without being counted, and the next read picks it up whole. Returns
  * `{ found, lines, malformed }`; `found` is false when there is no file.
+ *
+ * When `visit` returns `false` the rest of the file is not read: what a
+ * caller wants from the first lines of a long transcript costs it no more
+ * than those lines. The counts then cover only what was read.
  */
 export function readTranscript(path, visit) {
   const stats = { found: true, lines: 0, malformed: 0 }
+  let stopped = false
   let fd
   try {
     fd = openSync(path, 'r')
@@ -47,17 +52,17 @@ export function readTranscript(path, visit) {
       return
     }
     stats.lines += 1
-    visit(entry)
+    if (visit(entry) === false) stopped = true
   }
 
   try {
     const chunk = Buffer.allocUnsafe(1 << 20)
     let carried = [] // the pieces of a line that spans chunks
-    for (;;) {
+    while (!stopped) {
       const size = readSync(fd, chunk, 0, chunk.length, null)
       if (size === 0) break
       let start = 0
-      for (let end = chunk.indexOf(NEWLINE, start); end !== -1 && end < size; end = chunk.indexOf(NEWLINE, start)) {
+      for (let end = chunk.indexOf(NEWLINE, start); !stopped && end !== -1 && end < size; end = chunk.indexOf(NEWLINE, start)) {
         const piece = chunk.subarray(start, end)
         handle(carried.length ? Buffer.concat([...carried, piece]).toString('utf8') : piece.toString('utf8'))
         carried = []
@@ -65,7 +70,7 @@ export function readTranscript(path, visit) {
       }
       if (start < size) carried.push(Buffer.from(chunk.subarray(start, size)))
     }
-    if (carried.length) handle(Buffer.concat(carried).toString('utf8'), false)
+    if (carried.length && !stopped) handle(Buffer.concat(carried).toString('utf8'), false)
   } finally {
     closeSync(fd)
   }

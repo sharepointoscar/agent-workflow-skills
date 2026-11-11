@@ -15,7 +15,7 @@
 import { readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { fileSafe } from './task.mjs'
+import { fileSafe, repoFolders } from './task.mjs'
 
 export const SCHEMA = 'harness-state/1'
 
@@ -53,9 +53,13 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const isEntry = (value) => isRecord(value) && typeof value.text === 'string' && typeof value.recorded_at === 'string'
 const isStep = (value) => value === null || (isRecord(value) && typeof value.text === 'string' && typeof value.set_at === 'string')
 
-/** `<harness home>/state/<repo>/<task>.json`, beside the receipts and filed the same way. */
+/**
+ * `<harness home>/state/<host>/<owner>/<repo>/<task>.json`, or
+ * `state/<folder>/<task>.json` for a repository with no remote: beside the
+ * receipts and filed the same way.
+ */
 export function statePath(home, repoName, taskKey) {
-  return join(home, 'state', fileSafe(repoName), `${fileSafe(taskKey)}.json`)
+  return join(home, 'state', ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
 }
 
 /**
@@ -351,7 +355,7 @@ function headline(state, issue) {
     return [`State of #${state.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
   if (state.branch) return [`State of branch ${oneLine(state.branch)}`, 'No issue number was found in the branch name, so this state is filed under the branch name.']
-  return [`State of ${oneLine(state.task)}`, 'HEAD was on no branch, so no issue number was found and this state is filed under the commit.']
+  return [`State of ${oneLine(state.task)}`]
 }
 
 /**

@@ -1,6 +1,7 @@
 /**
  * The little the harness asks of GitHub, through the `gh` CLI: an issue's
- * title to print beside its number, and, only when a person asks, one comment.
+ * title to print beside its number, and, only when a person asks, one comment
+ * that holds the receipt, replaced when the receipt is posted again.
  *
  * `gh` is run in the repository, without a shell, so it resolves the host and
  * the repository from the remotes the way it does for the person.
@@ -75,15 +76,64 @@ export function issueInfo(repoRoot, number) {
 }
 
 /**
- * Post `body` as one comment on issue `number`. This writes to GitHub, so it
- * is called only when a person asked for it by name; no hook calls it.
- * Every call adds a comment: asking twice posts twice.
+ * The last line of every receipt comment the harness posts: an HTML comment,
+ * which GitHub does not show. It is how the harness knows a comment as its
+ * own when the receipt is posted again.
+ */
+export const RECEIPT_MARKER = '<!-- harness:receipt -->'
+
+const firstLine = (text) => String(text ?? '').trim().split('\n')[0]
+
+/** Run `gh` in the repository with `input` on standard input. Returns `{ out, error }`. */
+function gh(repoRoot, args, input) {
+  const done = spawnSync('gh', args, { cwd: repoRoot, input, encoding: 'utf8', timeout: 30000 })
+  if (done.error) return { out: null, error: done.error.code === 'ENOENT' ? 'the gh CLI is not installed' : done.error.message }
+  if (done.status !== 0) return { out: null, error: firstLine(done.stderr) || `gh exited with ${done.status}` }
+  return { out: done.stdout, error: null }
+}
+
+/**
+ * Post `body` as the receipt comment on issue `number`. This writes to
+ * GitHub, so it is called only when a person asked for it by name; no hook
+ * calls it.
  *
- * Returns `{ ok, url, error }`. `url` is what gh printed, the comment's address.
+ * An issue holds one receipt comment. The first call adds it, with
+ * `RECEIPT_MARKER` as its last line. A later call replaces the text of that
+ * comment instead of adding another. The comment replaced is the latest one
+ * that the account `gh` is signed in as wrote and whose last line is the
+ * marker; no other comment is ever touched: not one somebody else wrote, with
+ * or without the marker, and not one that only quotes or mentions it.
+ *
+ * The comments are read first. When they cannot be read, or the earlier
+ * comment cannot be replaced, nothing is posted: adding a comment blind would
+ * pile up a second receipt.
+ *
+ * Returns `{ ok, url, replaced, error }`. `url` is the comment's address.
  */
 export function postIssueComment(repoRoot, number, body) {
-  const done = spawnSync('gh', ['issue', 'comment', String(number), '--body-file', '-'], { cwd: repoRoot, input: body, encoding: 'utf8', timeout: 30000 })
-  if (done.error) return { ok: false, url: null, error: done.error.code === 'ENOENT' ? 'the gh CLI is not installed' : done.error.message }
-  if (done.status !== 0) return { ok: false, url: null, error: done.stderr.trim().split('\n')[0] || `gh exited with ${done.status}` }
-  return { ok: true, url: done.stdout.trim() || null, error: null }
+  // A blank line first, so the marker is a block of its own and never part of the summary's last list item.
+  const marked = `${body.trimEnd()}\n\n${RECEIPT_MARKER}\n`
+
+  const listed = gh(repoRoot, ['issue', 'view', String(number), '--json', 'comments'])
+  let comments
+  try {
+    comments = listed.error ? null : JSON.parse(listed.out).comments
+  } catch {
+    comments = null
+  }
+  if (!Array.isArray(comments)) return { ok: false, url: null, replaced: false, error: `the comments on #${number} could not be read (${listed.error ?? 'gh answered with something that is not a list of comments'}), so nothing was posted` }
+
+  const own = comments.filter((c) => c?.viewerDidAuthor === true && typeof c.body === 'string' && c.body.trimEnd().split('\n').at(-1) === RECEIPT_MARKER).at(-1)
+  if (!own) {
+    const added = gh(repoRoot, ['issue', 'comment', String(number), '--body-file', '-'], marked)
+    if (added.error) return { ok: false, url: null, replaced: false, error: `gh could not comment on #${number}: ${added.error}` }
+    return { ok: true, url: added.out.trim() || null, replaced: false, error: null }
+  }
+
+  // GitHub edits a comment by the number at the end of its address.
+  const id = /#issuecomment-(\d+)$/.exec(String(own.url ?? ''))?.[1]
+  if (!id) return { ok: false, url: null, replaced: true, error: `gh could not replace the receipt comment on #${number}: its address does not give its number` }
+  const edited = gh(repoRoot, ['api', '--method', 'PATCH', `repos/{owner}/{repo}/issues/comments/${id}`, '--input', '-'], JSON.stringify({ body: marked }))
+  if (edited.error) return { ok: false, url: null, replaced: true, error: `gh could not replace the receipt comment on #${number}: ${edited.error}` }
+  return { ok: true, url: own.url, replaced: true, error: null }
 }

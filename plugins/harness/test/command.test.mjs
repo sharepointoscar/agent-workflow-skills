@@ -175,7 +175,8 @@ test('a person who asks with --post gets the summary posted as one comment on th
   assert.deepEqual(comments[0].args, ['issue', 'comment', '7', '--body-file', '-'])
   assert.match(comments[0].stdin, /^Change receipt for #7 · \[Task\] Every finished task leaves a receipt of how it was produced\n/)
   assert.match(comments[0].stdin, /- Tools: 5 calls \(Agent 1, Bash 4\)/)
-  assert.ok(posted.stdout.startsWith(comments[0].stdin), 'what is posted is exactly what is printed')
+  const printed = posted.stdout.slice(0, posted.stdout.indexOf('\nPosted as a comment'))
+  assert.equal(comments[0].stdin, `${printed}\n<!-- harness:receipt -->\n`, 'what is posted is exactly what is printed, and the line that marks the comment as the harness\'s')
   assert.match(posted.stdout, /Posted as a comment on #7: https:\/\/github\.com\/example\/shop\/issues\/7#issuecomment-1\n$/)
   assert.equal(comments[0].cwd, repo, 'gh runs in the repository, so it posts to that repository\'s issue')
 })
@@ -189,6 +190,26 @@ test('--post on a branch that names no issue refuses, and posts nothing', (t) =>
   assert.equal(posted.status, 1)
   assert.match(posted.stderr, /has no issue number, so there is no issue to post it to/)
   assert.deepEqual(box.ghCalls(), [])
+})
+
+test('a person can ask for the receipt of a feature by its feature number, and is told a feature has no issue to post to', (t) => {
+  // Ruling of 2026-11-11: `feat/F013-openapi-spec` names a Feature, filed as `F013.json`.
+  const { box, repo } = withReceipt(t, 'feat/F013-openapi-spec')
+  box.git(repo, 'checkout', '-q', 'main')
+  box.fakeGh({ issue: ISSUE })
+
+  const byNumber = box.command(repo, ['F013', '--offline'])
+  assert.equal(byNumber.status, 0, byNumber.stderr)
+  assert.match(byNumber.stdout, /^Change receipt for feature F013\n/)
+
+  const missing = box.command(repo, ['F999', '--offline'])
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /^No receipt yet for feature F999 in shop\. /)
+
+  const posted = box.command(repo, ['F013', '--post'])
+  assert.equal(posted.status, 1)
+  assert.match(posted.stderr, /the feature number F013, which has no issue number, so there is no issue to post it to/)
+  assert.deepEqual(box.ghCalls(), [], 'GitHub is not asked anything about a feature number')
 })
 
 test('when GitHub refuses the comment the person is told it was not posted', (t) => {
@@ -286,16 +307,21 @@ test('a person who asks to post #7 from the branch of another task posts the rec
   ended(box.hook(stopPayload({ sessionId: other, transcriptPath: paths.main, cwd: repo })))
   assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
 
+  // The first posts the comment and the second replaces it: either way one write, to issue 7.
+  const writesIn = () => box.ghCalls().filter((call) => call.args[0] === 'api' || (call.args[0] === 'issue' && call.args[1] === 'comment'))
   for (const typed of ['--post #7', '#7 --post']) {
-    const before = commentsIn(box).length
+    const before = writesIn().length
     const posted = typeReceiptCommand(box, repo, typed)
 
     assert.equal(posted.status, 0, `${typed}: ${posted.stderr}`)
-    const comments = commentsIn(box).slice(before)
-    assert.equal(comments.length, 1, `${typed}: one comment is posted`)
-    assert.equal(comments[0].args[2], '7', `${typed}: it goes to issue 7`)
-    assert.match(comments[0].stdin, /^Change receipt for #7 · /, `${typed}: and it is the receipt of issue 7`)
+    const writes = writesIn().slice(before)
+    assert.equal(writes.length, 1, `${typed}: one comment is posted or replaced`)
+    const [where, body] = writes[0].args[0] === 'api' ? [writes[0].args[3], JSON.parse(writes[0].stdin).body] : [writes[0].args[2], writes[0].stdin]
+    assert.ok(['7', 'repos/{owner}/{repo}/issues/comments/1'].includes(where), `${typed}: it goes to issue 7, or to the comment already posted there`)
+    assert.match(body, /^Change receipt for #7 · /, `${typed}: and it is the receipt of issue 7`)
   }
+  assert.equal(box.ghComments().length, 1, 'issue 7 holds one receipt comment')
+  assert.match(box.ghComments()[0].url, /\/issues\/7#issuecomment-1$/)
 })
 
 test('what a person types after /harness:receipt is read as text and never run by the shell', (t) => {
@@ -312,4 +338,208 @@ test('what a person types after /harness:receipt is read as text and never run b
   assert.equal(quoted.status, 2)
 
   for (const file of ['RAN-ONE', 'RAN-TWO', 'RAN-THREE']) assert.equal(existsSync(join(repo, file)), false, `${file} was not created`)
+})
+
+/**
+ * Bear's ruling of 2026-11-11 on posting: a second --post replaces the
+ * harness's earlier receipt comment on that issue instead of adding one, and
+ * only ever touches a comment the harness wrote itself, recognised by a marker.
+ */
+const MARKER = '<!-- harness:receipt -->'
+const editsIn = (box) => box.ghCalls().filter((call) => call.args[0] === 'api')
+
+test('a person who posts a receipt a second time finds one comment on the issue, holding the later receipt', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  const first = box.command(repo, ['--post'])
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(box.ghComments().length, 1)
+  const summary = first.stdout.slice(0, first.stdout.indexOf('\nPosted as a comment'))
+  assert.equal(box.ghComments()[0].body, `${summary}\n${MARKER}\n`, 'what is posted is what is printed, and a last line that marks it as the harness\'s')
+  assert.ok(!first.stdout.includes(MARKER), 'the marker is not printed to the person')
+
+  // More work on the task, then the receipt is posted again.
+  const later = '33333333-4444-4555-8666-777777777777'
+  const paths = transcriptPaths(join(box.projects, 'project'), later)
+  new Transcript({ sessionId: later, cwd: repo, branch: 'feat/7-receipt-probe' }).prompt('one more thing').bash('npm run lint', { result: 'clean' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: later, transcriptPath: paths.main, cwd: repo })))
+  const second = box.command(repo, ['--post'])
+
+  assert.equal(second.status, 0, second.stderr)
+  assert.equal(box.ghComments().length, 1, 'still one comment')
+  assert.match(box.ghComments()[0].body, /- Sessions: 2, /, 'and it is the later receipt')
+  assert.ok(box.ghComments()[0].body.endsWith(`\n${MARKER}\n`))
+  assert.equal(commentsIn(box).length, 1, 'no second comment was added')
+  assert.deepEqual(editsIn(box).map((call) => call.args), [['api', '--method', 'PATCH', 'repos/{owner}/{repo}/issues/comments/1', '--input', '-']])
+  assert.equal(editsIn(box)[0].cwd, repo, 'gh runs in the repository, so it edits that repository\'s comment')
+  assert.match(second.stdout, /\nReplaced the receipt comment on #7: https:\/\/github\.com\/example\/shop\/issues\/7#issuecomment-1\n$/)
+})
+
+test('posting a receipt never touches a comment the harness did not write: one by a person, one by somebody else, one that only quotes the marker', (t) => {
+  const { box, repo } = withReceipt(t)
+  const others = [
+    { id: 'IC_1', url: 'https://github.com/example/shop/issues/7#issuecomment-1', body: 'My own notes on this issue.', viewerDidAuthor: true, author: { login: 'the-viewer' } },
+    { id: 'IC_2', url: 'https://github.com/example/shop/issues/7#issuecomment-2', body: `Somebody else's receipt\n${MARKER}\n`, viewerDidAuthor: false, author: { login: 'somebody-else' } },
+    { id: 'IC_3', url: 'https://github.com/example/shop/issues/7#issuecomment-3', body: `> Change receipt for #7\n> ${MARKER}\n\nI read the receipt above and it looks right.`, viewerDidAuthor: true, author: { login: 'the-viewer' } },
+    { id: 'IC_4', url: 'https://github.com/example/shop/issues/7#issuecomment-4', body: `The marker is ${MARKER} and it goes last.`, viewerDidAuthor: true, author: { login: 'the-viewer' } },
+  ]
+  box.fakeGh({ issue: ISSUE, comments: others })
+
+  const posted = box.command(repo, ['--post'])
+
+  assert.equal(posted.status, 0, posted.stderr)
+  assert.deepEqual(box.ghComments().slice(0, 4), others, 'the four comments are as they were')
+  assert.equal(box.ghComments().length, 5, 'and the receipt is a comment of its own')
+  assert.deepEqual(editsIn(box), [])
+  assert.match(posted.stdout, /\nPosted as a comment on #7: /)
+})
+
+test('of several receipt comments the harness left on an issue, the latest is the one replaced', (t) => {
+  const { box, repo } = withReceipt(t)
+  const mine = (number) => ({ id: `IC_${number}`, url: `https://github.com/example/shop/issues/7#issuecomment-${number}`, body: `Change receipt for #7, as posted earlier (${number})\n${MARKER}\n`, viewerDidAuthor: true, author: { login: 'the-viewer' } })
+  box.fakeGh({ issue: ISSUE, comments: [mine(11), mine(12)] })
+
+  assert.equal(box.command(repo, ['--post']).status, 0)
+
+  assert.equal(box.ghComments().length, 2)
+  assert.deepEqual(box.ghComments()[0], mine(11), 'the older one is left as it was')
+  assert.match(box.ghComments()[1].body, /^Change receipt for #7 · \[Task\] Every finished task/)
+  assert.deepEqual(editsIn(box).map((call) => call.args[3]), ['repos/{owner}/{repo}/issues/comments/12'])
+})
+
+test('when the comments on the issue cannot be read, or the earlier comment cannot be replaced, nothing is posted and the person is told', (t) => {
+  const unread = withReceipt(t)
+  unread.box.fakeGh({ issue: ISSUE, failComments: true })
+  const first = unread.box.command(unread.repo, ['--post'])
+  assert.equal(first.status, 1)
+  assert.match(first.stdout, /^Change receipt for #7/, 'the summary is still printed')
+  assert.match(first.stderr, /Not posted: .*comments on #7 could not be read/)
+  assert.deepEqual([commentsIn(unread.box), editsIn(unread.box), unread.box.ghComments()], [[], [], []], 'a comment is not added blind, or a second receipt comment could pile up')
+
+  const unedited = withReceipt(t)
+  const earlier = { id: 'IC_1', url: 'https://github.com/example/shop/issues/7#issuecomment-1', body: `an earlier receipt\n${MARKER}\n`, viewerDidAuthor: true, author: { login: 'the-viewer' } }
+  unedited.box.fakeGh({ issue: ISSUE, comments: [earlier], failEdit: true })
+  const second = unedited.box.command(unedited.repo, ['--post'])
+  assert.equal(second.status, 1)
+  assert.match(second.stderr, /Not posted: gh could not replace the receipt comment on #7/)
+  assert.match(second.stderr, /HTTP 404/, "with gh's own reason")
+  assert.deepEqual(unedited.box.ghComments(), [earlier], 'and no second comment is added in its place')
+})
+
+test('the README tells a person where a receipt is kept, the line that names a task, the mark on a posted receipt and how to compare two runs', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1))
+  for (const needle of [
+    // Rulings of 2026-11-11: the host is part of the key, a line may name it,
+    // `wt/` is a work prefix, a feature number is filed as a feature, and a
+    // subagent's commits come before the line it inherits from its session.
+    '~/.claude/harness/receipts/<host>/<owner>/<repo>/<task>.json',
+    'HARNESS-TASK <owner>/<repo>#<issue>',
+    'HARNESS-TASK <owner>/<repo>@<branch>',
+    'HARNESS-TASK <repo>#<issue>',
+    'HARNESS-TASK <host>/<owner>/<repo>#<issue>',
+    'host not known',
+    // Ruling of 2026-11-11: one task must not end up in two files.
+    'exactly one host folder',
+    'One task is one file',
+    "carried into the host's file",
+    '`wt/`',
+    '`F013.json`',
+    'command position',
+    '<!-- harness:receipt -->',
+    '/harness:receipt --compare',
+    'tests_unknown',
+    'release/2026-11',
+    'detached HEAD',
+  ]) {
+    assert.ok(section.includes(needle), `the section mentions ${needle}`)
+  }
+  assert.ok(!section.includes('detached-<'), 'and no longer says a detached HEAD is filed under its commit')
+  assert.ok(!section.includes('asking twice posts twice'), 'or that posting twice leaves two comments')
+  assert.ok(!section.includes('wt/7-receipt'), 'or that a wt/ branch is filed under its name')
+  assert.ok(!section.includes('filed without a host even when its subagents'), 'or that a session and the subagent it sent into a checkout are filed apart')
+  const order = ['The `HARNESS-TASK` line that opens its own prompt or brief', 'its last `git commit` landed in', 'the line that opens the\n   session\'s first prompt', 'The directory it worked in'].map((step) => section.indexOf(step))
+  assert.ok(order.every((at) => at !== -1) && order.every((at, i) => i === 0 || at > order[i - 1]), `the order that names a subagent's task is the ruled one: ${order}`)
+})
+
+test('the README tells a person that a tool call they refused is still a tool call and a correction, but is no file read and no sign of where the agent worked', () => {
+  // Ruling of 2026-11-11 on a tool call the permission prompt refused.
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
+  for (const needle of [
+    'including the ones that failed or were refused',
+    'A Read the person refused at the permission prompt never ran, so its file is not among the files read',
+    'A tool call the person refused at the permission prompt is no sign of where an agent worked',
+    'refused a tool call',
+  ]) {
+    assert.ok(section.includes(needle), `the section says: ${needle}`)
+  }
+})
+
+test('a person who asks for a task\'s receipt from its checkout is told where work on it was filed without a host, instead of only that there is no receipt', (t) => {
+  // A session started outside the repository, whose HARNESS-TASK line names
+  // no host, is filed by owner and name alone. Nothing says which host that
+  // is, so it is not shown as the checkout's receipt. It is there all the
+  // same, and "no receipt yet" alone sends a person away from work that was
+  // recorded.
+  const box = sandbox(t)
+  const checkout = box.repo('tools-checkout', 'wt/7-fix')
+  box.git(checkout, 'remote', 'add', 'origin', 'https://github.com/acme/tools.git')
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate' }).prompt('HARNESS-TASK Acme/Tools#7\nPlan the fix.').bash('echo planning', { result: 'planning' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })))
+  assert.deepEqual(box.receiptFiles(), ['receipts/Acme/Tools/7.json'])
+  const filed = join(box.harnessHome, 'receipts', 'Acme', 'Tools', '7.json')
+  const before = readFileSync(filed, 'utf8')
+
+  for (const args of [['7', '--offline'], ['--offline'], ['7', '--json'], ['7', '--post']]) {
+    const asked = box.command(checkout, args)
+    assert.equal(asked.status, 1, args.join(' '))
+    assert.equal(asked.stdout, '', `${args.join(' ')}: it is not printed as this repository's receipt`)
+    assert.match(asked.stderr, /^No receipt yet for #7 in github\.com\/acme\/tools\. /, args.join(' '))
+    assert.ok(asked.stderr.includes(join(box.harnessHome, 'receipts', 'github.com', 'acme', 'tools', '7.json')), 'it still says where it looked')
+    assert.ok(asked.stderr.includes(`filed without a host at ${filed}`), `${args.join(' ')}: and where the work filed without a host is: ${asked.stderr}`)
+    assert.ok(asked.stderr.includes('HARNESS-TASK github.com/acme/tools#7'), `${args.join(' ')}: and the line that files such work here: ${asked.stderr}`)
+  }
+  assert.deepEqual(box.ghCalls(), [], 'nothing was posted, and GitHub was not asked')
+  assert.equal(readFileSync(filed, 'utf8'), before, 'the file is read by nobody and left as it is')
+
+  // Another task, and a repository nothing is filed for without a host: nothing more is said.
+  assert.doesNotMatch(box.command(checkout, ['9', '--offline']).stderr, /without a host/)
+  const other = box.repo('other-checkout', 'wt/7-fix')
+  box.git(other, 'remote', 'add', 'origin', 'https://github.com/globex/tools.git')
+  assert.doesNotMatch(box.command(other, ['7', '--offline']).stderr, /without a host/)
+
+  // Comparing two harness homes says the same of the home that has only that.
+  const empty = join(box.home, 'harness-empty')
+  const compared = box.command(checkout, ['7', '--compare', box.harnessHome, empty, '--offline'])
+  assert.equal(compared.status, 1)
+  assert.ok(compared.stderr.startsWith(`No receipt for #7 in github.com/acme/tools under ${box.harnessHome}`), compared.stderr)
+  assert.ok(compared.stderr.includes(`filed without a host at ${filed}`), compared.stderr)
+})
+
+test('the README tells a person which branch a task line may name, what "no receipt" says of work filed without a host, that a file holding no receipt is called damaged, what a lock that cannot be removed says, and what a refused test command counts as', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
+  for (const needle of [
+    // A HARNESS-TASK line.
+    'The branch of a line is a name git lets a branch have',
+    // Work filed without a host, asked for from the checkout.
+    '`/harness:receipt` in a checkout does not show it as that repository\'s receipt, and says where it is',
+    // A file that is there and is not a receipt.
+    'A file that is there and holds no receipt, `null` for one, is called damaged, by its path',
+    // A lock that is over and cannot be removed.
+    'A lock that is over and cannot be removed is not waited for either',
+    // A refused command is no test run and no attempt, and who refuses in a headless session.
+    'A test command the person refused at the permission prompt never ran, so it is no test run of any result',
+    'A refused call is no attempt, so the same call made once it is allowed is no retry',
+    'In a headless session nobody is asked',
+  ]) {
+    assert.ok(section.includes(needle), `the section says: ${needle}`)
+  }
 })

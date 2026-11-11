@@ -7,8 +7,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { shellWords, splitCommands } from './test-commands.mjs'
 
 const DEFAULT_WAIT_MS = 5000
 
@@ -58,36 +60,52 @@ function workTreeRoot(cwd) {
   throw new Error(`git rev-parse failed: ${stderr.split('\n')[0] || `exit ${status}`}`)
 }
 
+/**
+ * The host and the `owner/name` of a remote URL that has a host, as
+ * `{ host, slug }`, otherwise `null`.
+ *
+ * The host is the name alone, in lower case: what stands in front of it in
+ * the URL (a user name, a password, a token) and the port after it are not
+ * part of it and are never kept.
+ */
+export function remoteOf(url) {
+  if (!url) return null
+  const parsed = /^[a-z][a-z0-9+.-]*:\/\/([^/]+)\/(.+)$/i.exec(url) ?? /^([^/@\s]+@[^:/\s]+):(.+)$/.exec(url)
+  if (!parsed) return null
+  const host = parsed[1].slice(parsed[1].lastIndexOf('@') + 1).replace(/:\d*$/, '').toLowerCase()
+  const parts = parsed[2].replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
+  return host && parts.length >= 2 ? { host, slug: parts.slice(-2).join('/') } : null
+}
+
 /** `owner/name` from a remote URL that has a host, otherwise `null`. */
 export function remoteSlug(url) {
-  if (!url) return null
-  const path = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i.exec(url)?.[1] ?? /^[^/@\s]+@[^:/\s]+:(.+)$/.exec(url)?.[1]
-  if (!path) return null
-  const parts = path.replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
-  return parts.length >= 2 ? parts.slice(-2).join('/') : null
+  return remoteOf(url)?.slug ?? null
 }
 
 /**
  * The repository `cwd` is inside, or `null` when it is not inside a work tree.
  *
- * `name` is the same for every worktree of one repository: the remote's name
- * when there is an `origin`, otherwise the folder that holds the shared git
- * directory. `branch` is `null` on a detached HEAD, and `head` is `null` before
- * the first commit.
+ * `name` is what the repository is filed under, and is the same for every
+ * worktree of it: `host/owner/name` as its `origin` remote has it, or, when
+ * it has no remote with a host, the folder that holds the shared git
+ * directory. `host` is the host alone and `remote` the `owner/name` alone;
+ * both are `null` without such a remote. `branch` is `null` on a detached
+ * HEAD, and `head` is `null` before the first commit.
  */
 export function repoContext(cwd) {
   if (!cwd || !existsSync(cwd)) return null
   const root = workTreeRoot(cwd)
   if (!root) return null
 
-  const remote = remoteSlug(git(cwd, 'config', '--get', 'remote.origin.url'))
+  const remote = remoteOf(git(cwd, 'config', '--get', 'remote.origin.url'))
   const commonDir = resolve(cwd, git(cwd, 'rev-parse', '--git-common-dir') ?? '.git')
   const folder = basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir).replace(/\.git$/, '')
 
   return {
     root,
-    name: remote ? remote.split('/')[1] : folder,
-    remote,
+    name: remote ? `${remote.host}/${remote.slug}` : folder,
+    host: remote?.host ?? null,
+    remote: remote?.slug ?? null,
     branch: git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD'),
     head: git(cwd, 'rev-parse', '--verify', '--quiet', 'HEAD'),
   }
@@ -98,13 +116,15 @@ export function repoContext(cwd) {
  *
  * The base is the remote's default branch when one is recorded, then `main` or
  * `master`, remote before local. The current branch is never its own base.
+ * `tip` is the commit the branch is at, for a branch that is not the one
+ * checked out.
  */
-export function rollbackPoint(cwd, branch) {
+export function rollbackPoint(cwd, branch, tip = 'HEAD') {
   const candidates = [git(cwd, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'), 'origin/main', 'origin/master', 'main', 'master']
   for (const base of new Set(candidates.filter(Boolean))) {
     if (base === branch) continue
     if (git(cwd, 'rev-parse', '--verify', '--quiet', `${base}^{commit}`) === null) continue
-    const sha = git(cwd, 'merge-base', 'HEAD', base)
+    const sha = git(cwd, 'merge-base', tip, base)
     if (sha) return { sha, basis: `merge-base with ${base}` }
   }
   return { sha: null, basis: 'no base branch found' }
@@ -115,4 +135,86 @@ export function uncommittedCount(cwd) {
   const out = git(cwd, 'status', '--porcelain')
   if (out === null) return null
   return out === '' ? 0 : out.split('\n').length
+}
+
+/** The commit the local branch `branch` is at, or `null` when the repository has no such branch. */
+export function branchTip(cwd, branch) {
+  return git(cwd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)
+}
+
+/** The top of the work tree that holds `path`, found by looking for `.git` on the way up, or `null`. Git is not run. */
+export function workTreeOf(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return null
+  let dir = path
+  try {
+    if (!statSync(dir).isDirectory()) dir = dirname(dir)
+  } catch {
+    return null // it is not there (any more): nothing can be said about it
+  }
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return dir
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+}
+
+/** What the shell may put in front of a command without changing which command it is. */
+const BEFORE_GIT = /^(?:[({!]\s*|(?:then|else|do|if|elif|while|until|time|command|exec|sudo|env|rtk\s+proxy|rtk)\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/
+
+/**
+ * The simple commands of a shell command line that ran in `cwd`, in order,
+ * each as its words and the directory it ran in as far as the line itself
+ * says: `cwd`, moved by any `cd` earlier in the line. The directory is `null`
+ * once the line stops spelling it out (`cd "$DIR"`).
+ */
+function steps(line, cwd) {
+  const found = []
+  let here = typeof cwd === 'string' && cwd ? cwd : null
+  for (const { text } of splitCommands(line)) {
+    const words = shellWords(text.replace(BEFORE_GIT, ''))
+    if (words[0] === 'cd' || words[0] === 'pushd') here = words.length === 2 ? from(here, words[1]) : null
+    found.push({ words, here })
+  }
+  return found
+}
+
+/** The directory `path` names when read from `base`, or `null` when that cannot be told. */
+function from(base, path) {
+  if (typeof path !== 'string' || !path || path === '-') return null
+  if (path === '~' || path.startsWith('~/')) return join(homedir(), path.slice(1))
+  if (path.startsWith('~')) return null
+  if (isAbsolute(path)) return path
+  return base === null ? null : resolve(base, path)
+}
+
+/**
+ * The git commands in a shell command line that ran in `cwd`, in order, as
+ * `{ dir, verb, args }`.
+ *
+ * `dir` is the directory the command ran in as far as the line itself says:
+ * `cwd`, moved by any `cd` earlier in the line and by git's own `-C`. It is
+ * `null` when the line does not spell the directory out (`cd "$DIR"`), and
+ * such a command is evidence of nothing. `verb` is the git command (`commit`,
+ * `checkout`) and `args` the words after it; a word the line does not spell
+ * out is `null`.
+ */
+export function gitCommands(line, cwd) {
+  const found = []
+  for (const { words, here } of steps(line, cwd)) {
+    if (words[0] !== 'git') continue
+    let dir = here
+    let i = 1
+    for (; i < words.length && typeof words[i] === 'string' && words[i].startsWith('-'); i++) {
+      if (words[i] === '-C') dir = from(dir, words[++i])
+      else if (words[i] === '-c' || words[i] === '--git-dir' || words[i] === '--work-tree' || words[i] === '--namespace') i++
+    }
+    if (typeof words[i] === 'string') found.push({ dir, verb: words[i], args: words.slice(i + 1) })
+  }
+  return found
+}
+
+/** The directories a shell command line that ran in `cwd` moved into with `cd`, in order, where the line spells them out. */
+export function cdTargets(line, cwd) {
+  return steps(line, cwd).filter(({ words, here }) => (words[0] === 'cd' || words[0] === 'pushd') && here !== null).map(({ here }) => here)
 }

@@ -18,16 +18,34 @@ function modelsAndEffort(runs) {
   return efforts.length ? `${models} (effort ${efforts.join(', ')})` : models
 }
 
+/**
+ * The repository of a receipt as it is shown: `host/owner/name` when the
+ * receipt says its host, `owner/name` when it does not, and the folder name
+ * for a repository with no remote.
+ */
+const repoOf = (receipt) => (receipt.remote ? (receipt.host ? `${receipt.host}/${receipt.remote}` : receipt.remote) : receipt.repo)
+
+/**
+ * Said after the repository of a receipt whose host nothing told: one filed
+ * by a `HARNESS-TASK` line that names no host, for a repository no checkout
+ * of which was found, or one written before receipts were filed by host.
+ */
+const hostNote = (receipt) => (receipt.remote && !receipt.host ? ', host not known' : '')
+
 function headline(receipt, issue) {
   if (receipt.issue !== null) {
     if (issue?.title) return [`Change receipt for #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
     if (!issue) return [`Change receipt for #${receipt.issue}`, "The issue's title was not looked up (--offline)."]
     return [`Change receipt for #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
+  if (receipt.feature) {
+    const named = receipt.branch ? `the branch ${receipt.branch} is named for it` : 'the task is named for it'
+    return [`Change receipt for feature ${receipt.feature}`, `${receipt.feature} is a feature number, not an issue: ${named}, so this receipt is filed under the feature number.`]
+  }
   if (receipt.branch) {
     return [`Change receipt for branch ${receipt.branch}`, 'No issue number was found in the branch name, so this receipt is filed under the branch name.']
   }
-  return [`Change receipt for ${receipt.task}`, 'HEAD was on no branch, so no issue number was found and this receipt is filed under the commit.']
+  return [`Change receipt for ${receipt.task}`]
 }
 
 /** What the independent agents reported on their handoff lines. */
@@ -70,18 +88,92 @@ export function renderSummary(receipt, issue = null) {
   const lines = [
     ...headline(receipt, issue),
     '',
-    `- Repository: ${receipt.remote ?? receipt.repo}${receipt.branch ? `, branch ${receipt.branch}` : ''}`,
+    `- Repository: ${repoOf(receipt)}${hostNote(receipt)}${receipt.branch ? `, branch ${receipt.branch}` : ''}`,
     `- Rules: ${receipt.rules.sha256 ? `${receipt.rules.path} sha256 ${receipt.rules.sha256.slice(0, 12)}` : `${receipt.rules.path} was not found`}`,
     `- Commits: ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit yet'}, ${rollback}, ${uncommitted}`,
     `- Agents: ${mainText}; ${subagentText}`,
     `- Tools: ${plural(counts.tool_calls, 'call')}${tools.length ? ` (${tools.join(', ')})` : ''}`,
     `- Context: ${plural(counts.files_read, 'file')} read, ${plural(instructionFiles.length, 'instruction file')} loaded`,
-    `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed (${runners.join(', ')})` : 'none run'}`,
+    `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed${counts.tests_unknown ? `, ${counts.tests_unknown} result unknown` : ''} (${runners.join(', ')})` : 'none run'}`,
     `- Retries: ${counts.retries}`,
     `- Handoffs: ${handoffText(receipt, subagents)}`,
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,
     ...(counts.malformed_lines ? [`- Malformed transcript lines skipped: ${counts.malformed_lines}`] : []),
     `- Sessions: ${counts.sessions}, last updated ${receipt.updated_at}`,
+  ]
+  return `${lines.join('\n')}\n`
+}
+
+/** What a receipt is the receipt of: an issue by its number, a feature by its number, else the branch. */
+const taskOf = (receipt) => (receipt.issue !== null ? `#${receipt.issue}` : receipt.feature ? `feature ${receipt.feature}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task)
+const nameOf = (receipt) => `${taskOf(receipt)} in ${repoOf(receipt)}`
+
+/**
+ * Whether two receipts are of one task: the same task of the same repository
+ * on the same host. A receipt that does not say its host is not told apart
+ * from the other by the host.
+ */
+const isOneTask = (a, b) => taskOf(a) === taskOf(b) && (a.remote ?? a.repo) === (b.remote ?? b.repo) && (!a.host || !b.host || a.host === b.host)
+
+/** The headline of a comparison: the task, by number, title and use case when GitHub was asked. */
+function comparedTask(receipt, issue) {
+  if (receipt.issue === null) return [`Comparing two runs of ${taskOf(receipt)}`]
+  if (issue?.title) return [`Comparing two runs of #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
+  if (!issue) return [`Comparing two runs of #${receipt.issue}`]
+  return [`Comparing two runs of #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
+}
+
+/** One row of a comparison: the two values and what separates them. A count no agent reported is `null`. */
+function comparedRow(name, a, b) {
+  const [inA, inB] = [Number.isFinite(a), Number.isFinite(b)]
+  const difference = inA && inB ? (b === a ? 'same' : b > a ? `+${b - a}` : `-${a - b}`) : inA ? 'not reported in B' : inB ? 'not reported in A' : 'not reported in either'
+  return { cells: [name, inA ? String(a) : '-', inB ? String(b) : '-', difference], differs: inA !== inB || (inA && a !== b) }
+}
+
+/** Rows as a table: the first column to the left, the two values to the right. */
+function table(rows) {
+  const width = (column) => Math.max(...rows.map((row) => row[column].length))
+  const [name, a, b] = [width(0), width(1), width(2)]
+  return rows.map((row) => `${row[0].padEnd(name)}  ${row[1].padStart(a)}  ${row[2].padStart(b)}  ${row[3]}`)
+}
+
+/**
+ * Two receipts side by side, count for count. `labels` says where each came
+ * from, A then B. `issue` is what `issueInfo()` returned for the task's
+ * issue, or `null` when GitHub was not asked.
+ *
+ * Every count of a receipt has a row, in the receipt's own order, with the
+ * value in A, the value in B and the difference: `same`, how many more or
+ * fewer B has than A, or which of the two did not report it. The tools follow
+ * by name. Like the summary, it holds counts and names only.
+ */
+export function renderComparison(a, b, { labels, issue = null }) {
+  const about = (receipt) => {
+    const rules = receipt.rules.sha256 ? `rules sha256 ${receipt.rules.sha256.slice(0, 12)}` : 'no rules file found'
+    return `   ${repoOf(receipt)}${hostNote(receipt)}${receipt.branch ? `, branch ${receipt.branch}` : ''}, ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit'}, ${rules}, last updated ${receipt.updated_at}`
+  }
+  const sameOrNot = (x, y) => (x === y ? 'the same in A and B' : 'different in A and B')
+
+  const names = unique([...Object.keys(a.counts), ...Object.keys(b.counts)])
+  const counts = names.map((name) => comparedRow(name, a.counts[name], b.counts[name]))
+  const tools = unique([...Object.keys(a.tools), ...Object.keys(b.tools)]).sort().map((name) => comparedRow(name, a.tools[name] ?? 0, b.tools[name] ?? 0))
+  const differing = counts.filter((row) => row.differs).length
+
+  const lines = [
+    ...comparedTask(a, issue),
+    ...(isOneTask(a, b) ? [] : [`A is the receipt of ${nameOf(a)} and B is the receipt of ${nameOf(b)}: these are not two runs of one task.`]),
+    '',
+    `A: ${labels[0]}`,
+    about(a),
+    `B: ${labels[1]}`,
+    about(b),
+    `Rules: ${sameOrNot(a.rules.sha256, b.rules.sha256)}`,
+    `Accepted commit: ${sameOrNot(a.accepted_commit, b.accepted_commit)}`,
+    '',
+    ...table([['Count', 'A', 'B', 'Difference (B against A)'], ...counts.map((row) => row.cells)]),
+    ...(tools.length ? ['', ...table([['Tool', 'A', 'B', 'Difference (B against A)'], ...tools.map((row) => row.cells)])] : []),
+    '',
+    differing ? `${differing} of ${counts.length} counts differ.` : `0 of ${counts.length} counts differ: the two runs came out the same count for count.`,
   ]
   return `${lines.join('\n')}\n`
 }
