@@ -21,6 +21,7 @@ import { ended, SESSION } from './helpers/sessions.mjs'
 import { Transcript, transcriptPaths } from './helpers/transcript.mjs'
 
 const OTHER_SESSION = '22222222-3333-4444-8555-666666666666'
+const THIRD_SESSION = '33333333-4444-4555-8666-777777777777'
 const ISSUE = { title: '[Task] Every finished task leaves a receipt of how it was produced', body: '## Use case\n\nAfter a task finishes, a person can compare two runs of the same task count for count.\n' }
 
 /**
@@ -185,4 +186,48 @@ test('two runs of a feature are compared under its feature number', (t) => {
   const mixed = box.command(repo, ['--compare', join(homes.before, 'receipts/shop/F013.json'), join(other.homes.after, 'receipts/shop/7.json'), '--offline'])
   assert.equal(mixed.status, 0, mixed.stderr)
   assert.match(mixed.stdout, /\nA is the receipt of feature F013 in shop and B is the receipt of #7 in shop: these are not two runs of one task\.\n/)
+})
+
+test('the same owner and name on two GitHub hosts are not compared as one task, and a receipt that does not say its host is not told apart by it', (t) => {
+  // Ruling of 2026-11-11: the host is part of the key.
+  const box = sandbox(t)
+  const branch = 'feat/7-receipt-probe'
+  const homes = { dotCom: join(box.home, 'harness-dot-com'), enterprise: join(box.home, 'harness-enterprise'), noHost: join(box.home, 'harness-no-host') }
+  const stop = (home, sessionId, repo, onBranch, prompt) => {
+    const paths = transcriptPaths(join(box.projects, 'project'), sessionId)
+    new Transcript({ sessionId, cwd: repo, branch: onBranch }).prompt(prompt).bash('npm test', { result: 'all passing' }).write(paths.main)
+    ended(box.hook(stopPayload({ sessionId, transcriptPath: paths.main, cwd: repo, lastMessage: 'finished' }), { HARNESS_HOME: home }))
+  }
+  const dotCom = box.repo('checkout-one', branch)
+  const enterprise = box.repo('checkout-two', branch)
+  const elsewhere = box.repo('elsewhere', 'main')
+  box.git(dotCom, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  box.git(enterprise, 'remote', 'add', 'origin', 'git@github.ibm.com:acme/shop.git')
+  stop(homes.dotCom, SESSION, dotCom, branch, 'build the feature')
+  stop(homes.enterprise, OTHER_SESSION, enterprise, branch, 'build the feature')
+  // A session elsewhere, sent to the task by a line that names no host: nothing tells the host.
+  stop(homes.noHost, THIRD_SESSION, elsewhere, 'main', 'HARNESS-TASK acme/shop#7\nbuild the feature')
+
+  const files = {
+    dotCom: join(homes.dotCom, 'receipts/github.com/acme/shop/7.json'),
+    enterprise: join(homes.enterprise, 'receipts/github.ibm.com/acme/shop/7.json'),
+    noHost: join(homes.noHost, 'receipts/acme/shop/7.json'),
+  }
+
+  const twoHosts = box.command(dotCom, ['--compare', files.dotCom, files.enterprise, '--offline'])
+  assert.equal(twoHosts.status, 0, twoHosts.stderr)
+  assert.match(twoHosts.stdout, /\nA is the receipt of #7 in github\.com\/acme\/shop and B is the receipt of #7 in github\.ibm\.com\/acme\/shop: these are not two runs of one task\.\n/)
+  assert.match(twoHosts.stdout, /\n {3}github\.com\/acme\/shop, branch feat\/7-receipt-probe, /, 'each side is shown with its host')
+  assert.match(twoHosts.stdout, /\n {3}github\.ibm\.com\/acme\/shop, branch feat\/7-receipt-probe, /)
+
+  const oneUnknown = box.command(dotCom, ['--compare', files.dotCom, files.noHost, '--offline'])
+  assert.equal(oneUnknown.status, 0, oneUnknown.stderr)
+  assert.ok(!/not two runs of one task/.test(oneUnknown.stdout), 'nothing says the two are on different hosts, so they are not called two tasks')
+  assert.match(oneUnknown.stdout, /\n {3}acme\/shop, host not known, /, 'and the receipt that does not say its host is shown as such')
+
+  // Under a harness home, the task is looked for under the host of the repository the command is run in.
+  const underHomes = box.command(dotCom, ['--compare', homes.dotCom, homes.enterprise, '--offline'])
+  assert.equal(underHomes.status, 1)
+  assert.match(underHomes.stderr, /^No receipt for #7 in github\.com\/acme\/shop under /)
+  assert.ok(underHomes.stderr.includes(join(homes.enterprise, 'receipts', 'github.com', 'acme', 'shop', '7.json')), 'and the person is told where it was looked for')
 })
