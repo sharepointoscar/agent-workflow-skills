@@ -7,7 +7,7 @@
  * file itself is replaced in one step so a reader never sees half of it.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /**
@@ -39,6 +39,39 @@ export function writeJsonAtomic(path, value) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
+/** What is said when the lock's path holds something the harness did not put there. */
+const inTheWay = (lock, what) =>
+  new Error(`could not lock: ${lock} is in the way and is not a lock (a lock is an empty folder, and this is ${what}). It was left as it is. Remove it, and the next write goes through.`)
+
+/**
+ * Whether the lock at `lock` is gone: released by its holder since it was
+ * found, or older than `staleMs` and removed here.
+ *
+ * Only an empty folder is ever removed, because that is all a lock is.
+ * Anything else at the lock's path was not put there by the harness and
+ * cannot be waited out, so it is thrown as the reason: a file or a link at
+ * once, a folder with something in it once it is older than a lock may be.
+ */
+function lockIsGone(lock, staleMs) {
+  let found
+  try {
+    found = lstatSync(lock)
+  } catch (error) {
+    if (error.code === 'ENOENT') return true // the holder released it between the two calls
+    throw error
+  }
+  if (!found.isDirectory()) throw inTheWay(lock, found.isSymbolicLink() ? 'a link' : 'a file')
+  if (Date.now() - found.mtimeMs <= staleMs) return false
+  try {
+    rmdirSync(lock)
+  } catch (error) {
+    if (error.code === 'ENOENT') return true // another waiter took it over first
+    if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') throw inTheWay(lock, 'a folder with something in it')
+    throw error
+  }
+  return true
+}
+
 /**
  * Run `fn` while holding the lock for `path`, and return what it returns.
  *
@@ -47,6 +80,10 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
  * process that died holding it and is taken over; `waitMs` is longer than
  * `staleMs` so a waiter always outlasts a dead holder. Keep `fn` short: do the
  * slow work before asking for the lock.
+ *
+ * It never waits without end. The time left is checked on every pass, whatever
+ * the pass found, and something at the lock's path that is not a lock is
+ * thrown as the reason instead of being waited for.
  */
 export function withLock(path, fn, { waitMs = 15000, staleMs = 10000 } = {}) {
   const lock = `${path}.lock`
@@ -59,16 +96,8 @@ export function withLock(path, fn, { waitMs = 15000, staleMs = 10000 } = {}) {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
     }
-    try {
-      if (Date.now() - statSync(lock).mtimeMs > staleMs) {
-        rmdirSync(lock)
-        continue
-      }
-    } catch {
-      continue // the holder released it between the two calls: try again at once
-    }
     if (Date.now() > deadline) throw new Error(`could not lock ${path} within ${waitMs} ms`)
-    sleep(25)
+    if (!lockIsGone(lock, staleMs)) sleep(25) // held: wait; gone: try again at once
   }
   try {
     return fn()
