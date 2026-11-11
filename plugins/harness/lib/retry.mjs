@@ -56,12 +56,14 @@ const VERSION = 1
  * the record is rewritten around every Bash call, so each is kept as its
  * opening characters: enough to recognise in a refusal, and no more of
  * somebody's output than that. A command is still told apart by all of it,
- * through its hash. The lists are bounded the same way: the commands that
+ * through its hash, and an error by its first `COMPARED_ERROR` characters,
+ * through a hash too. The lists are bounded the same way: the commands that
  * failed most recently, the calls asked for most recently and not yet
  * answered, and the typed lines known for one command.
  */
 const SHOWN_COMMAND = 240
 const SHOWN_ERROR = 300
+const COMPARED_ERROR = 64_000
 const KEPT_COMMANDS = 100
 const KEPT_ATTEMPTS = 100
 const KEPT_TYPED = 8
@@ -161,9 +163,13 @@ const NOISE = [
   [/\s+/g, ' '],
 ]
 
-/** An error as it is compared: its text with everything in `NOISE` read as the same wherever it appears. */
+/**
+ * An error as it is compared: its first `COMPARED_ERROR` characters, with
+ * everything in `NOISE` read as the same wherever it appears. What differs
+ * only beyond those characters does not make it another error.
+ */
 function comparedError(error) {
-  let text = String(error ?? '')
+  let text = String(error ?? '').slice(0, COMPARED_ERROR)
   for (const [noise, as] of NOISE) text = text.replace(noise, as)
   return text.trim()
 }
