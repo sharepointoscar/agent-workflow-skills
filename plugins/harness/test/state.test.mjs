@@ -320,3 +320,23 @@ test('recording into a state file that can no longer be read keeps the damaged f
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['A decision recorded after the file was damaged'])
   assert.match(readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8'), /was set aside/)
 })
+
+test('text handed to the command on standard input is recorded as written, whatever a shell would have made of it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const stdin = (input, ...args) => spawnSync(process.execPath, [STATE_COMMAND, ...args], { cwd: repo, env: box.env, encoding: 'utf8', input })
+  const typed = 'Use $(touch RAN-ONE) and `touch RAN-TWO`; touch RAN-THREE & it\'s "quoted" #10 > RAN-FOUR'
+
+  const recorded = stdin(`decision ${typed}\n`, '--args-stdin')
+  assert.equal(recorded.status, 0, recorded.stderr)
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), [typed])
+
+  // A decision may talk about the option itself: only the first word on the command line is read as one.
+  record(box, repo, 'decision', 'Text', 'reaches', 'the', 'script', 'through', '--args-stdin')
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), [typed, 'Text reaches the script through --args-stdin'])
+
+  assert.equal(stdin('--json\n', '--args-stdin').stdout, readFileSync(stateFile(box, 'shop', '10'), 'utf8'), 'the file itself, when that is what is asked for')
+  assert.match(stdin('\n', '--args-stdin', '--offline').stderr, /^--args-stdin takes the word and the text from standard input, so it is given alone\./)
+  assert.match(stdin('--args-stdin decision again\n', '--args-stdin').stderr, /^--args-stdin cannot be given on standard input\./)
+  assert.equal(readState(box, 'shop', '10').decisions.length, 2, 'neither refused call recorded anything')
+})
