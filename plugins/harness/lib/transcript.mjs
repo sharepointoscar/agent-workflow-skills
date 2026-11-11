@@ -17,8 +17,10 @@ const NEWLINE = 10
  *
  * The file is read in pieces and never held whole, since a long session's
  * transcript runs to many megabytes. A line that is not a JSON object is
- * skipped and counted in `malformed`. Returns `{ found, lines, malformed }`;
- * `found` is false when there is no file.
+ * skipped and counted in `malformed`. A last line with no newline after it is
+ * one Claude Code is still writing: when it does not parse it is skipped
+ * without being counted, and the next read picks it up whole. Returns
+ * `{ found, lines, malformed }`; `found` is false when there is no file.
  */
 export function readTranscript(path, visit) {
   const stats = { found: true, lines: 0, malformed: 0 }
@@ -30,14 +32,14 @@ export function readTranscript(path, visit) {
     throw error
   }
 
-  const handle = (text) => {
+  const handle = (text, finished = true) => {
     const line = text.trim()
     if (!line) return
     let entry
     try {
       entry = JSON.parse(line)
     } catch {
-      stats.malformed += 1
+      if (finished) stats.malformed += 1
       return
     }
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -63,7 +65,7 @@ export function readTranscript(path, visit) {
       }
       if (start < size) carried.push(Buffer.from(chunk.subarray(start, size)))
     }
-    if (carried.length) handle(Buffer.concat(carried).toString('utf8'))
+    if (carried.length) handle(Buffer.concat(carried).toString('utf8'), false)
   } finally {
     closeSync(fd)
   }
