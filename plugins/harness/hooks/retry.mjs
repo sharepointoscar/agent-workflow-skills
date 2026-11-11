@@ -12,7 +12,8 @@
  * - `PostToolUseFailure`: the command failed, and that is counted. A command
  *   that was interrupted did not fail, and is not.
  * - `PostToolUse`: the command ran and did not fail, so its count starts
- *   again.
+ *   again. A command that was moved to the background has not ended, so it
+ *   has neither failed nor succeeded, and its count stays where it was.
  * - `UserPromptSubmit`: a prompt arrived in the session's own conversation.
  *   It may be the person replying, which is what lets a stopped command be
  *   tried again, so it is noted. Whether a person sent it is asked of the
@@ -29,6 +30,17 @@
 
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit } from '../lib/retry.mjs'
+
+/**
+ * Whether a call Claude Code reports as done has in fact not ended. Claude
+ * Code runs `PostToolUse` as soon as a command is in the background, whether
+ * the agent started it there (`run_in_background`) or it ran out of time and
+ * was moved there; both carry `backgroundTaskId` in the result (seen live on
+ * 2.1.311, the second with `timedOutAfterMs` as well). What becomes of the
+ * command after that reaches no hook. `interrupted` is the result's own word
+ * for a command that was cut short; it was not seen set live.
+ */
+const unfinished = (response) => response !== null && typeof response === 'object' && (Boolean(response.backgroundTaskId) || response.interrupted === true)
 
 guard('retry', (input) => {
   if (input.hook_event_name === 'UserPromptSubmit') {
@@ -53,7 +65,8 @@ guard('retry', (input) => {
     if (input.is_interrupt === true) forgetAttempt(call)
     else recordFailure({ ...call, error: input.error })
   } else if (input.hook_event_name === 'PostToolUse') {
-    recordSuccess(call)
+    if (unfinished(input.tool_response)) forgetAttempt(call)
+    else recordSuccess(call)
   }
   return pass()
 })
