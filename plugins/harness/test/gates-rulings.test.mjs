@@ -733,3 +733,67 @@ test('in a repository that lists production commands, a person is asked before a
   const plain = cloned(box, 'plain').repo
   await answers(box, free(plain, ['git remote add upstream git@example.invalid:o/r.git', 'git remote set-url origin git@example.invalid:o/r.git', 'git remote rename origin upstream', 'git config remote.origin.url git@example.invalid:o/r.git', `git -c remote.origin.url=${origin} fetch origin`, 'git config "$NAME" "$VALUE"']))
 })
+
+test('a shell handed a script the line does not spell out is held where production commands are listed and the repository is not fit to deploy from', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS })
+
+  // What a person can count on: a production command cannot be slipped past the gate inside a script that only exists once the line runs.
+  await answers(
+    box,
+    [
+      'sh -c "$(cat scripts/deploy.sh)" x prod',
+      'bash -c "$CMD"',
+      'bash -c "$(printf \'./scripts/deploy.sh %s\' prod)"',
+      'bash -lc "$CMD"',
+      'zsh -c "$CMD"',
+      'sh -c "npm test; $AFTER"',
+      'sh -c "./scripts/$NAME.sh prod"',
+      'bash -c `cat scripts/deploy.sh`',
+      'eval "$CMD"',
+      'eval "$(cat scripts/deploy.sh)"',
+      'eval $CMD',
+      'eval ./scripts/"$NAME".sh prod',
+      'bash <(cat scripts/deploy.sh) prod',
+      'bash <(echo ./scripts/deploy.sh prod)',
+      'bash <<< "$CMD"',
+      'bash <<< "$(cat scripts/deploy.sh)"',
+      'sh <<EOF\n$CMD\nEOF',
+      'echo "$CMD" | sh',
+      'printf "%s\\n" "$CMD" | bash',
+      'rtk bash -c "$CMD"',
+      'timeout 60 sh -c "$CMD"',
+      'env STAGE=prod bash -c "$CMD"',
+      'cd scripts && sh -c "$(cat deploy.sh)" x prod',
+    ].map((command) => ({ cwd: repo, command, want: 'ask', gate: 'production-deploy', says: /Could not be judged: [\s\S]*made when the line runs[\s\S]*the repository is on `feat\/x`/ })),
+  )
+
+  // A script that is spelled out is read as before, and text with a variable in it that no shell is handed is nobody's business.
+  await answers(
+    box,
+    free(repo, [
+      'bash -c "npm test"',
+      "sh -c 'echo $HOME'",
+      "bash -c 'cd \"$DIR\" && make test'",
+      'eval "npm test"',
+      "bash <<'EOF'\nnpm test -- \"$FILTER\"\nEOF",
+      'bash scripts/build.sh',
+      'bash scripts/build.sh "$TARGET"',
+      'echo "hello $USER"',
+      'echo "$OUTPUT" | grep error',
+      'printf "%s\\n" "$LINES" | sort',
+      'cat <<EOF\n$NOTES\nEOF',
+    ]),
+  )
+  await answers(box, [
+    { cwd: repo, command: 'bash -c "./scripts/deploy.sh prod"', want: 'deny', gate: 'production-deploy' },
+    { cwd: repo, command: "sh -c './scripts/deploy.sh prod'", want: 'deny', gate: 'production-deploy' },
+  ])
+
+  // Where a production command would be let through anyway, and where none is listed, such a shell is not held.
+  const fit = cloned(box, 'fit', { files: DEPLOYS }).repo
+  box.git(fit, 'reset', '-q', '--hard', 'origin/main')
+  const plain = cloned(box, 'plain', { branch: 'feat/x' }).repo
+  await answers(box, [...free(fit, ['bash -c "$CMD"', 'eval "$CMD"', 'sh -c "$(cat scripts/deploy.sh)" x prod']), ...free(plain, ['bash -c "$CMD"', 'eval "$(ssh-agent)"', 'echo "$CMD" | sh'])])
+})
