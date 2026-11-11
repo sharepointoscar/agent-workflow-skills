@@ -134,3 +134,17 @@ test('the state is filed under the same task as the receipt, so every branch nam
   assert.deepEqual(box.files(), ['state/shop/10.json', 'state/shop/chore%2Ftidy-docs.json'])
   assert.match(record(box, repo, 'show').stdout, /^State of branch chore\/tidy-docs\nNo issue number was found in the branch name/)
 })
+
+test('the state file and the folders made for it can be read by their owner alone', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  record(box, repo, 'decision', 'A decision may quote a command line or a path')
+
+  const mode = (...parts) => statSync(join(box.harnessHome, ...parts)).mode & 0o777
+  assert.equal(mode(), 0o700)
+  assert.equal(mode('state'), 0o700)
+  assert.equal(mode('state', 'shop'), 0o700)
+  assert.equal(mode('state', 'shop', '10.json'), 0o600)
+  assert.deepEqual(readdirSync(join(box.harnessHome, 'state', 'shop')), ['10.json'], 'no lock and no temporary file is left beside it')
+})
