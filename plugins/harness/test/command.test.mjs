@@ -131,3 +131,14 @@ test('a receipt whose work ran no tests and loaded no rules file says so instead
   assert.match(shown.stdout, /~\/\.claude\/CLAUDE\.md was not found/)
   assert.match(shown.stdout, /no subagents/)
 })
+
+test('when git does not answer the command says so in one line instead of printing a stack trace', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.slowGit(1500)
+
+  const shown = box.command(repo, ['--offline'], { HARNESS_GIT_TIMEOUT_MS: '300' })
+
+  assert.equal(shown.status, 1)
+  assert.equal(shown.stdout, '')
+  assert.match(shown.stderr, /^git rev-parse did not answer within 300 ms\n$/)
+})
