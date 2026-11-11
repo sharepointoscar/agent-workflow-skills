@@ -170,3 +170,44 @@ test('a push that reaches the default branch by another spelling is still refuse
     assertFree(box, feature.repo, command)
   }
 })
+
+test('a destroy is still held when it is spelled as an option with a value, or put in the variables Terraform reads its options from: `terraform apply -destroy=true`, `TF_CLI_ARGS_apply=-destroy terraform apply`', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'infra', { branch: 'feat/x' })
+
+  // What a person can count on: they are asked before infrastructure is destroyed, however the destroy is switched on.
+  for (const command of [
+    'terraform apply -destroy=true',
+    'terraform apply --destroy=true -auto-approve',
+    'terraform apply -destroy=1',
+    'terraform apply -auto-approve -destroy=TRUE',
+    'terraform -chdir=live apply -destroy=t',
+    'TF_CLI_ARGS=-destroy terraform apply',
+    'TF_CLI_ARGS_apply=-destroy terraform apply -auto-approve',
+    'TF_CLI_ARGS_apply="-auto-approve -destroy" terraform apply',
+    'env TF_CLI_ARGS_apply=-destroy terraform apply',
+    'export TF_CLI_ARGS_apply=-destroy; terraform apply -auto-approve',
+    'export TF_CLI_ARGS="-destroy" && terraform -chdir=live apply',
+    'TF_CLI_ARGS_apply=-destroy; terraform apply',
+  ]) {
+    assertHeld(box, repo, command, 'terraform-destroy')
+  }
+  const unread = assertHeld(box, repo, 'TF_CLI_ARGS_apply="$FLAGS" terraform apply', 'terraform-destroy')
+  assert.match(unread.reason, /Could not be judged: /, 'options made when the line runs may hold `-destroy`')
+
+  // An apply that destroys nothing, and a plan that only shows what a destroy would do, still run.
+  for (const command of [
+    'terraform apply -destroy=false',
+    'terraform apply -destroy=0 -auto-approve',
+    'TF_CLI_ARGS=-no-color terraform apply',
+    'TF_CLI_ARGS_apply=-auto-approve terraform apply',
+    'TF_CLI_ARGS_plan=-destroy terraform plan',
+    'TF_CLI_ARGS_plan=-destroy terraform apply',
+    'TF_CLI_ARGS=-destroy terraform plan',
+    'TF_VAR_destroy=true terraform apply',
+    'export TF_CLI_ARGS_apply=-auto-approve; terraform apply',
+    '(export TF_CLI_ARGS_apply=-destroy); terraform apply',
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
