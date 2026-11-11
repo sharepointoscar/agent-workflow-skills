@@ -17,7 +17,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -903,7 +903,7 @@ test('a production deploy is refused from a feature branch and from a default br
   assert.equal(onBranch.refused, true, 'the hook answers `deny`')
   assert.equal(onBranch.held, false, 'refused, not asked about')
   assert.match(onBranch.reason, /`production-deploy`/, 'the refusal names the gate')
-  assert.ok(onBranch.reason.includes('"Production is built and deployed only from the default branch, level with its upstream."'), `the refusal quotes the gate: ${onBranch.reason}`)
+  assert.ok(onBranch.reason.includes('"Production is built and deployed only from the default branch, level with its upstream, with everything committed."'), `the refusal quotes the gate: ${onBranch.reason}`)
   assert.ok(onBranch.reason.includes(deploy), 'the refusal shows the command')
   assert.match(onBranch.reason, /listed as a production command: `\.\/scripts\/deploy\.sh prod`/, 'says which entry of the list it is')
   assert.match(onBranch.reason, /the repository is on `feat\/x`, not on its default branch `main`/, 'and what is wrong')
@@ -987,6 +987,70 @@ test('a production deploy is refused from a feature branch and from a default br
   assert.equal(ahead.refused, true, 'ahead of its upstream')
   assert.match(ahead.reason, /`main` is not level with `origin\/main`: 0 behind, 1 ahead/)
   assert.deepEqual(deploys(repo), ['deployed prod', 'deployed staging', 'deployed prod'], 'three real runs in all: two from a level default branch, one that is not production')
+})
+
+test('a production deploy is refused while the tree holds work that is not committed: a changed file, a staged file and a new file are named, an ignored file does not count, and it runs once everything is committed and pushed', (t) => {
+  const box = sandbox(t)
+  const { repo } = deployable(box, 'shop', ['./scripts/deploy.sh prod'])
+  const deploy = './scripts/deploy.sh prod'
+  const commit = (message) => box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', message)
+
+  // On the default branch, level with its upstream, nothing uncommitted: it runs.
+  const clean = attempt(box, repo, deploy)
+  assert.equal(clean.silent, true, `clean -> ${clean.reason}`)
+  assert.deepEqual(deploys(repo), ['deployed prod'])
+  // The log it leaves is ignored by the repository, and an ignored file is not work waiting to be committed.
+  assert.equal(existsSync(join(repo, 'deploys.log')), true)
+  assert.equal(decide(box, repo, deploy).silent, true, 'an ignored file does not count')
+
+  // A tracked file changed and not committed: what would be deployed is not what is on the default branch.
+  write(join(repo, 'note.txt'), 'changed\n')
+  const changed = attempt(box, repo, deploy)
+  assert.equal(changed.refused, true, 'the hook answers `deny`')
+  assert.equal(changed.held, false, 'refused, not asked about')
+  assert.match(changed.reason, /`production-deploy`/, 'the refusal names the gate')
+  assert.ok(changed.reason.includes('"Production is built and deployed only from the default branch, level with its upstream, with everything committed."'), `the refusal quotes the gate: ${changed.reason}`)
+  assert.match(changed.reason, /listed as a production command: `\.\/scripts\/deploy\.sh prod`; the tree holds work that is not committed: `note\.txt`\)/, 'and names the file')
+  assert.match(changed.reason, /Instead: .*nothing left uncommitted/s, 'and says what to do instead')
+  assert.equal(changed.ran, null)
+
+  // Staged is still not committed.
+  box.git(repo, 'add', 'note.txt')
+  assert.match(decide(box, repo, deploy).reason, /not committed: `note\.txt`\)/, 'a staged file')
+
+  // New files the repository does not ignore, one of them in a new folder, which is named as the folder.
+  write(join(repo, 'draft.txt'))
+  write(join(repo, 'docs', 'plan', 'outline.txt'))
+  const several = decide(box, repo, deploy)
+  assert.equal(several.refused, true)
+  assert.match(several.reason, /not committed: `note\.txt`, `docs\/`, `draft\.txt`\)/, 'changed files first, then new ones')
+
+  // It is the tree as a whole that counts, wherever in the repository the command is typed.
+  assert.match(decide(box, join(repo, 'scripts'), './deploy.sh prod').reason, /not committed: `note\.txt`, `docs\/`, `draft\.txt`\)/)
+
+  // Many files: the first eight are named and the rest are counted.
+  for (let n = 1; n <= 12; n += 1) write(join(repo, `new-${String(n).padStart(2, '0')}.txt`))
+  const many = decide(box, repo, deploy)
+  assert.match(many.reason, /not committed: `note\.txt`, `docs\/`, `draft\.txt`, `new-01\.txt`, `new-02\.txt`, `new-03\.txt`, `new-04\.txt`, `new-05\.txt` and 7 more\)/)
+  assert.doesNotMatch(many.reason, /new-06/, 'the list is cut short')
+
+  assert.deepEqual(deploys(repo), ['deployed prod'], 'nothing was deployed from the tree with work in it')
+
+  // Committed: clean, and now one commit ahead of the upstream, which is refused for that.
+  box.git(repo, 'add', '.')
+  commit('feat: the work')
+  assert.match(decide(box, repo, deploy).reason, /`main` is not level with `origin\/main`: 0 behind, 1 ahead/)
+
+  // Pushed: on the default branch, level, nothing uncommitted. It runs.
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  const again = attempt(box, repo, deploy)
+  assert.equal(again.silent, true, `committed and pushed -> ${again.reason}`)
+  assert.equal(again.ran.status, 0, again.ran.stderr)
+  assert.deepEqual(deploys(repo), ['deployed prod', 'deployed prod'])
+
+  // A file removed and not committed counts as well.
+  rmSync(join(repo, 'draft.txt'))
+  assert.match(decide(box, repo, deploy).reason, /not committed: `draft\.txt`\)/, 'a removed file')
 })
 
 test('with no list of production commands nothing is treated as a deploy, and a list that cannot be used is said the next time a gate speaks', (t) => {
