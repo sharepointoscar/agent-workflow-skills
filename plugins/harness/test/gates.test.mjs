@@ -178,3 +178,25 @@ test('a subagent that asks for `gh issue close` is held for the same approval as
   assert.equal(fromSubagent.reason, fromSession.reason, 'word for word what the session is shown')
   assert.deepEqual(asked(box, 'gh'), [], 'neither reached gh, so the issue is still open')
 })
+
+test('with nobody there to approve, `gh pr create` does not run, and the agent is told to wait for a person rather than find another way', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/11-gates' })
+  standIns(box)
+  const command = 'gh pr create --base main --title "feat: gates" --body "## Features"'
+
+  // A headless run: bypass mode, and no person to answer the prompt the hook asks for.
+  const headless = attempt(box, repo, command, { permission_mode: 'bypassPermissions' })
+  assert.equal(headless.held, true, 'the hook answers `ask` in bypass mode, and Claude Code does not run a held call that nobody approves')
+  assert.match(headless.reason, /`pr-create`/, 'the reason names the gate')
+  assert.ok(headless.reason.includes('"A pull request is opened only when a person approves opening it."'), `the reason quotes the gate: ${headless.reason}`)
+  assert.ok(headless.reason.includes('gh pr create --base main'), 'the reason shows the command')
+  assert.match(headless.reason, /does not run/, 'the agent, who reads the reason in place of a result, is told the command did not run')
+  assert.match(headless.reason, /another way/, 'and not to reach the same result another way')
+  assert.equal(headless.ran, null)
+  assert.deepEqual(asked(box, 'gh'), [], 'gh was never asked to open a pull request')
+
+  for (const spelled of ['gh pr new --fill', 'gh pr create -f', 'gh -R example/shop pr create --fill', 'gh pr --repo example/shop create --fill']) {
+    assert.equal(decide(box, repo, spelled).held, true, spelled)
+  }
+})
