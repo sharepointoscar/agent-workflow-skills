@@ -237,3 +237,87 @@ test('the git and gh commands the rules judge are the same commands the reader r
   assert.deepEqual(commit.args.map((arg) => arg.text), ['commit', '-m', 'docs'], 'for git the options ahead of its command are set aside, as they are for the rules')
   assert.equal(commit.dir, '/work/docs')
 })
+
+test('a command is found behind the programs that run another: sudo, nice, timeout, stdbuf, caffeinate and arch', () => {
+  // Ruling 9. A person who banned `git add .` has banned it with `sudo` in front as well.
+  const lines = [
+    'sudo git add .',
+    'sudo -u deploy git add .',
+    'sudo -udeploy git add .',
+    'sudo -E -u deploy -- git add .',
+    'sudo -nH git add .',
+    'sudo --user=deploy git add .',
+    'sudo --user deploy git add .',
+    'sudo GIT_DIR=.git git add .',
+    'nice git add .',
+    'nice -n 10 git add .',
+    'nice -10 git add .',
+    'nice --adjustment=5 git add .',
+    'timeout 30 git add .',
+    'timeout -s KILL 30s git add .',
+    'timeout --signal=KILL -k 5 30 git add .',
+    'timeout --foreground 1m git add .',
+    'stdbuf -oL git add .',
+    'stdbuf -o L -e 0 git add .',
+    'stdbuf --output=L git add .',
+    'caffeinate git add .',
+    'caffeinate -i git add .',
+    'caffeinate -dims -t 60 git add .',
+    'arch -arm64 git add .',
+    'arch -x86_64 git add .',
+    'arch -arch arm64 -e A=b git add .',
+    'sudo nice -n 5 timeout 30 env A=b git add .',
+    'rtk sudo git add .',
+    'cd src && sudo /usr/bin/git add .',
+  ]
+  for (const line of lines) assert.deepEqual(runs(line), ['git add .'], JSON.stringify(line))
+
+  // A word the wrapper takes for itself is not the command, and a wrapper asked to run nothing runs nothing.
+  assert.deepEqual(runs('sudo -u git ls'), [], 'the word after -u is the user')
+  assert.deepEqual(runs('timeout git add .'), [], 'the word after timeout is how long to wait')
+  assert.deepEqual(runs('nice -n git add .'), [], 'the word after -n is the adjustment')
+  assert.deepEqual(runs('caffeinate -t git add .'), [])
+  assert.deepEqual(runs('sudo -l git add .'), [], 'sudo -l lists what may be run and runs nothing')
+  assert.deepEqual(runs('sudo -e git'), [], 'sudo -e edits a file')
+  for (const line of ['sudo', 'nice', 'timeout 30', 'caffeinate -i', 'arch']) assert.deepEqual(everything(line), [], `${line}: nothing follows, so nothing is run`)
+  assert.deepEqual(everything('sudo -u deploy npm publish'), ['npm publish'], 'the wrapper is set aside for every program, not only git')
+})
+
+test('a command is found in what xargs and find -exec are told to run, and a placeholder in it is not a literal', () => {
+  // Ruling 9.
+  const lines = [
+    'xargs git add .',
+    'git ls-files -m | xargs git add .',
+    'xargs -0 -n 1 git add .',
+    'xargs -I{} git add .',
+    'xargs -I % -P 4 git add .',
+    'xargs --max-args=1 --null git add .',
+    'xargs -- git add .',
+    'find . -name "*.txt" -exec git add . \\;',
+    "find . -type f -execdir git add . ';'",
+    'find . -ok git add . \\;',
+    'find . -exec echo {} \\; -exec git add . \\;',
+    'sudo find . -exec sudo git add . \\;',
+  ]
+  for (const line of lines) assert.ok(runs(line).includes('git add .'), JSON.stringify(line))
+
+  assert.deepEqual(runs('git ls-files -m | xargs git add'), ['git ls-files -m', 'git add'], 'what xargs adds from its input is not on the line')
+  assert.deepEqual(everything('find . -name "*.log" -exec rm {} +'), ['find . -name *.log -exec rm {} +', 'rm {}'], 'find is reported, then what it runs')
+  assert.deepEqual(everything('xargs -n 1 rm -f'), ['xargs -n 1 rm -f', 'rm -f'])
+
+  // The name a placeholder stands for exists only when the command runs.
+  const [inFind] = invocations('find . -name "*.md" -exec git add {} \\;', '/work')
+  assert.deepEqual(inFind.args.map((arg) => [arg.text, arg.exact]), [['add', true], ['{}', false]])
+  const [inXargs] = invocations('git ls-files | xargs -I % git add %', '/work').slice(-1)
+  assert.deepEqual(inXargs.args.map((arg) => arg.exact), [true, false])
+
+  // What find and xargs take for themselves is not a command.
+  assert.deepEqual(runs('find . -name git -newer add'), [])
+  assert.deepEqual(runs('xargs -I git echo add'), [])
+  assert.deepEqual(runs('xargs'), [])
+  assert.deepEqual(runs('find . -exec echo "git add ." \\;'), [], 'a command that is only written down, inside what find runs')
+
+  // -execdir runs in the directory of each file it finds, which the line does not spell out.
+  assert.deepEqual(places('find src -execdir git commit -m x \\;'), [['/work', false]])
+  assert.deepEqual(places('cd src && find . -exec git commit -m x \\;'), [['/work/src', true]])
+})

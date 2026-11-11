@@ -719,3 +719,43 @@ test('a pull request merge that squashes or rebases is refused with the rule quo
   ]
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
+
+test('a banned command is refused with `sudo`, `nice`, `timeout`, `xargs` or `find -exec` in front of it, and a file named for it still runs', (t) => {
+  // Ruling 9. Nothing here is run with sudo: only the hook is asked about those lines.
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+  write(join(feature, 'a.md'))
+  write(join(feature, 'b.md'))
+  write(join(feature, 'left-alone.txt'))
+
+  const refused = [
+    [feature, 'sudo git add -A', 'git-add-all'],
+    [feature, 'sudo -u deploy git add .', 'git-add-all'],
+    [feature, 'nice -n 10 git add --all', 'git-add-all'],
+    [feature, 'timeout 60 git add .', 'git-add-all'],
+    [feature, 'stdbuf -oL git add . | tail -3', 'git-add-all'],
+    [feature, 'caffeinate -i git add -A', 'git-add-all'],
+    [feature, 'arch -arm64 git add .', 'git-add-all'],
+    [feature, 'git ls-files -m | xargs git add -A', 'git-add-all'],
+    [feature, 'find . -name "*.md" -exec git add . \\;', 'git-add-all'],
+    [main, 'sudo git commit -m x', 'commit-on-main'],
+    [main, 'timeout 60 git commit -m x', 'commit-on-main'],
+    [feature, 'nice gh pr merge 12 --squash', 'pr-squash-or-rebase'],
+  ]
+  for (const [repo, command, rule] of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.ok(decision.reason.includes(`\`${rule}\``), `${command}: ${decision.reason}`)
+  }
+  assert.ok(decide(box, feature, 'sudo git add -A').reason.includes('Found: git add -A'), 'the refusal shows the command that would have run')
+
+  // The same wrappers around a file added by name are let through, and the files are staged.
+  for (const command of ['find . -name "a.md" -exec git add {} \\;', 'echo b.md | xargs git add', 'nice git status']) {
+    const asked = attempt(box, feature, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.deepEqual(staged(box, feature), ['a.md', 'b.md'], 'the two named files were staged and the third was not')
+})
