@@ -704,3 +704,52 @@ test('what the clone remembers of its remote is not forged by hand: `git update-
     assertFree(box, repo, command)
   }
 })
+
+test('a fetch from the remote itself cannot file one branch under another name: after `git push origin main:side`, `git fetch origin side:refs/remotes/origin/main` is refused, so an unpushed default branch still does not look level', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { files: DEPLOYS }) // on `main`, one commit ahead of origin
+  // The unpushed work goes to a side branch of the real remote, which no gate holds.
+  assertFree(box, repo, 'git push origin main:side')
+  box.git(repo, 'push', '-q', 'origin', 'main:side')
+
+  // What a person can count on: what the clone remembers as origin's `main` is origin's `main`, and no other branch of it.
+  for (const command of [
+    'git fetch origin side:refs/remotes/origin/main',
+    'git fetch origin +side:refs/remotes/origin/main',
+    'git fetch origin refs/heads/side:refs/remotes/origin/main',
+    'git fetch origin +refs/heads/side:refs/remotes/origin/main',
+    'git fetch origin main:refs/remotes/origin/main side:refs/remotes/origin/main',
+    'git fetch origin side:refs/remotes/origin/HEAD',
+    "git fetch origin 'refs/heads/side/*:refs/remotes/origin/*'",
+    "git fetch origin 'refs/tags/*:refs/remotes/origin/*'",
+    'git fetch origin "$BRANCH":refs/remotes/origin/main',
+    'git pull origin side:refs/remotes/origin/main',
+    `git -C ${repo} fetch origin side:refs/remotes/origin/main`,
+    'git fetch origin side:refs/remotes/origin/main && ./scripts/deploy.sh prod',
+  ]) {
+    const answer = assertRefused(box, repo, command, 'push-default-branch')
+    assert.match(answer.reason, /remembers of its remote/, answer.reason)
+  }
+
+  // Done for real, the forgery is what would have made the deploy run: it is refused before, and would not be after.
+  assert.match(assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy').reason, /`main` is not level with `origin\/main`: 0 behind, 1 ahead/)
+  box.git(repo, 'fetch', '-q', 'origin', 'side:refs/remotes/origin/main')
+  assertFree(box, repo, './scripts/deploy.sh prod')
+
+  // A branch fetched under its own name, by any spelling, runs as before.
+  for (const command of [
+    'git fetch origin',
+    'git fetch origin side',
+    'git fetch origin main:refs/remotes/origin/main',
+    'git fetch origin +main:refs/remotes/origin/main',
+    'git fetch origin refs/heads/main:refs/remotes/origin/main',
+    'git fetch origin side:refs/remotes/origin/side',
+    "git fetch origin '+refs/heads/*:refs/remotes/origin/*'",
+    "git fetch origin 'refs/heads/feat/*:refs/remotes/origin/feat/*'",
+    'git fetch origin side:side-copy',
+    'git fetch origin "$BRANCH"',
+    'git pull origin main',
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
