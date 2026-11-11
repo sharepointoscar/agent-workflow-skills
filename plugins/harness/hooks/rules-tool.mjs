@@ -13,16 +13,17 @@
  */
 
 import { logError } from '../lib/home.mjs'
-import { denyToolCall, guard, pass } from '../lib/hook.mjs'
+import { denyToolCall, guard, pass, warnToolCall } from '../lib/hook.mjs'
 import { invocations } from '../lib/rules/command.mjs'
 import { TOOL_CHECKS } from '../lib/rules/tool.mjs'
-import { commandRefused } from '../lib/rules/verdict.mjs'
+import { commandRefused, commandWarned, judge } from '../lib/rules/verdict.mjs'
 
 guard('rules-tool', (input) => {
   const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
   if (typeof line !== 'string') return pass()
 
-  const calls = invocations(line, input.cwd ?? process.cwd())
+  const cwd = input.cwd ?? process.cwd()
+  const calls = invocations(line, cwd)
   if (!calls.length) return pass()
 
   // One check that breaks must not switch the others off.
@@ -34,5 +35,11 @@ guard('rules-tool', (input) => {
       logError('rules-tool', error, { event: input.hook_event_name ?? null, check: check.name })
     }
   }
-  return findings.length ? denyToolCall(commandRefused(findings)) : pass()
+  if (!findings.length) return pass()
+
+  // The settings are read only now, so a command no rule is about costs no more than reading it.
+  const verdict = judge(findings, cwd)
+  if (verdict.blocked.length) return denyToolCall(commandRefused(verdict))
+  if (verdict.warned.length) return warnToolCall(commandWarned(verdict))
+  return pass()
 })
