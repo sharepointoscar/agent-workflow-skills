@@ -151,6 +151,38 @@ test('staging everything is refused wherever it sits in the line and however it 
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
 
+const personSettings = (box) => join(box.harnessHome, 'config.json')
+const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
+const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
+
+test('a rule a person set to `off` lets the command run; one set to `warn` lets it run and says so', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  assert.equal(attempt(box, repo, 'git add .').refused, true, 'with no settings the rule blocks')
+  assert.deepEqual(staged(box, repo), [])
+
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  const off = attempt(box, repo, 'git add .')
+  assert.equal(off.refused, false)
+  assert.equal(off.silent, true, 'a rule that is off says nothing')
+  assert.equal(off.ran.status, 0, off.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'off: the command ran')
+
+  box.git(repo, 'reset', '-q')
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  const warned = attempt(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /`git-add-all`/, 'the warning names the rule')
+  assert.ok(warned.toldAgent.includes('"Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."'), 'and quotes it')
+  assert.ok(warned.toldAgent.includes('git add .'), 'and shows the command')
+  assert.match(warned.toldAgent, /not stopped.*set to warn/s, 'and says the command was let through because the rule is set to warn')
+  assert.equal(warned.toldPerson, warned.toldAgent, 'the person is shown what the agent is told')
+  assert.equal(warned.ran.status, 0, warned.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'warn: the command ran')
+})
+
 test('a line that only mentions a banned command runs: an echo, a commit message, a here-document, a comment', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
