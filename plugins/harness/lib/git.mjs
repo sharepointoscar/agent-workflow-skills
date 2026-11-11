@@ -70,10 +70,11 @@ export function remoteSlug(url) {
 /**
  * The repository `cwd` is inside, or `null` when it is not inside a work tree.
  *
- * `name` is the same for every worktree of one repository: the remote's name
- * when there is an `origin`, otherwise the folder that holds the shared git
- * directory. `branch` is `null` on a detached HEAD, and `head` is `null` before
- * the first commit.
+ * `name` is what the repository is filed under, and is the same for every
+ * worktree of it: `owner/name` as its `origin` remote has it, or, when it has
+ * no remote with a host, the folder that holds the shared git directory.
+ * `remote` is the `owner/name` alone, or `null`. `branch` is `null` on a
+ * detached HEAD, and `head` is `null` before the first commit.
  */
 export function repoContext(cwd) {
   if (!cwd || !existsSync(cwd)) return null
@@ -86,7 +87,7 @@ export function repoContext(cwd) {
 
   return {
     root,
-    name: remote ? remote.split('/')[1] : folder,
+    name: remote ?? folder,
     remote,
     branch: git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD'),
     head: git(cwd, 'rev-parse', '--verify', '--quiet', 'HEAD'),

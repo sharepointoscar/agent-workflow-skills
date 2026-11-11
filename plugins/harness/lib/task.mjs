@@ -68,9 +68,36 @@ const HASH_LENGTH = 16
  * name is never the name of something else.
  */
 export function fileSafe(name) {
+  return safeName(name, false)
+}
+
+function safeName(name, isFolder) {
   const encoded = encodeURIComponent(name).replace(/\*/g, '%2A')
-  const safe = /^\.+$/.test(encoded) ? encoded.replace(/\./g, '%2E') : encoded
+  const dotted = /^\.+$/.test(encoded) ? encoded.replace(/\./g, '%2E') : encoded
+  const safe = isFolder ? dotted.replace(/\.(?=json)/gi, '%2E') : dotted
   if (safe.length <= NAME_MAX) return safe
   const hash = createHash('sha256').update(name).digest('hex').slice(0, HASH_LENGTH)
   return `${safe.slice(0, NAME_MAX - HASH_LENGTH - 2)}%%${hash}`
+}
+
+/**
+ * The folders a repository's receipts and state are kept in, outermost first,
+ * given its name from `repoContext()`.
+ *
+ * A repository with a remote is `owner/name` and gets a folder for the owner
+ * and one inside it for the name, so two repositories of the same name under
+ * two owners never share a file. A repository with no remote is named for its
+ * folder and keeps that one folder. What is before the last slash is the
+ * owner, so no name gives more than two folders.
+ *
+ * Each folder is made safe the way a file name is. On top of that a folder
+ * never holds `.json`, which every file of a task does (the file, its lock,
+ * its temporary file): the folder of the repository `acme/7.json` can then
+ * never be the file of task 7 of a repository with no remote in a folder
+ * called `acme`.
+ */
+export function repoFolders(repoName) {
+  const parts = String(repoName).split('/').filter(Boolean)
+  const names = parts.length > 1 ? [parts.slice(0, -1).join('/'), parts.at(-1)] : [parts[0] ?? String(repoName)]
+  return names.map((name) => safeName(name, true))
 }

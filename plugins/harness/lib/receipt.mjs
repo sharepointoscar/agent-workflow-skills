@@ -17,7 +17,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
-import { fileSafe } from './task.mjs'
+import { fileSafe, repoFolders } from './task.mjs'
 import { testRunner } from './test-commands.mjs'
 import { readTranscript } from './transcript.mjs'
 
@@ -41,9 +41,13 @@ const addOnce = (list, value) => {
 const stable = (value) =>
   JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? sortKeys(v) : v))
 
-/** `<harness home>/receipts/<repo>/<task>.json` */
+/**
+ * `<harness home>/receipts/<owner>/<repo>/<task>.json`, or
+ * `receipts/<folder>/<task>.json` for a repository with no remote.
+ * `repoName` is the repository's name from `repoContext()`.
+ */
 export function receiptPath(home, repoName, taskKey) {
-  return join(home, 'receipts', fileSafe(repoName), `${fileSafe(taskKey)}.json`)
+  return join(home, 'receipts', ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
 }
 
 /** The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md`, or `null` when there is no such file. */
