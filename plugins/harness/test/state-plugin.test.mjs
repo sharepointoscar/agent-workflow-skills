@@ -82,3 +82,36 @@ test('what is given after /harness:state is recorded as written and never run by
   assert.equal(typeStateCommand(box, repo, 'step Reading the review').status, 0)
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).current_step.text, 'Reading the review')
 })
+
+test('the README says where the state is kept, how an agent adds to it, and how much of it a session is handed', async () => {
+  const { CONTEXT_MAX, KINDS, STEP, TEXT_MAX } = await import('../lib/state.mjs')
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('\n## The harness plugin\n')
+  const next = readme.indexOf('\n## ', start + 1)
+  const harness = readme.slice(start, next === -1 ? undefined : next)
+  const from = harness.indexOf('\n### The state of a task\n')
+  assert.notEqual(from, -1, 'the harness section has a part for the state of a task')
+  const to = harness.indexOf('\n### ', from + 1)
+  const section = harness.slice(from, to === -1 ? undefined : to)
+
+  const number = (n) => n.toLocaleString('en-US')
+  for (const needle of [
+    '~/.claude/harness/state/<repo>/<task>.json',
+    '/harness:state',
+    'SessionStart',
+    'HARNESS_HOME',
+    '--args-stdin',
+    '--json',
+    '--offline',
+    `${number(TEXT_MAX)} characters`,
+    `${number(CONTEXT_MAX)} characters`,
+    '.damaged-',
+    STEP,
+    ...Object.keys(KINDS),
+    ...Object.values(KINDS).map((kind) => kind.list),
+    'current_step',
+    'updated_at',
+  ]) {
+    assert.ok(section.includes(needle), `the section mentions ${needle}`)
+  }
+})
