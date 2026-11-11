@@ -11,7 +11,9 @@
  *            #12 is done                #18–#32
  *
  * After `·`, `:`, a dash or a table bar, any word counts as the start of a
- * title. After a space alone, the word must start with a capital, or
+ * title; after `·`, `:` or a table bar it may start with a digit, as in
+ * `#12 · 3 files at once`, and after a dash it may not, or the range `#12–14`
+ * would count. After a space alone, the word must start with a capital, or
  * "#12 is done" would count. The word may be set off by a quote or a bracket,
  * as in `#12 (Upload endpoint)`. Bold, a link or a repository name around the
  * number change nothing.
@@ -41,8 +43,12 @@ const CLOSING = /^[*_~]*(?:\]\([^)\s]*\))?[*_~]*/
  * by bold, code, a quote or a bracket: `#12 (Upload endpoint)` is titled. A
  * hyphen separates only with a space on both sides, so `#12-related` has no
  * title.
+ *
+ * After `·`, `:` or a table bar the word may start with a digit, since titles
+ * do: `#12 · 3 files at once`. After a dash it may not: `#12–14` and
+ * `#12 - 14` are ranges, which name issues by number alone.
  */
-const TITLE = /^(?:(?:[ \t]*[·:|—–][ \t]*|[ \t]+-{1,2}[ \t]+)[*_~`"'“‘[(]*\p{L}|[ \t]+[*_~`"'“‘[(]*\p{Lu})/u
+const TITLE = /^(?:[ \t]*[·:|][ \t]*[*_~`"'“‘[(]*[\p{L}\p{N}]|(?:[ \t]*[—–][ \t]*|[ \t]+-{1,2}[ \t]+)[*_~`"'“‘[(]*\p{L}|[ \t]+[*_~`"'“‘[(]*\p{Lu})/u
 
 /** The same text with `from`..`to` blanked. Line breaks stay, so every position still means what it did. */
 const blank = (text, from, to) => text.slice(0, from) + text.slice(from, to).replace(/[^\n]/g, ' ') + text.slice(to)
