@@ -7,7 +7,7 @@
  * gate itself word for word, and the command that met it.
  */
 
-import { tildify } from '../home.mjs'
+import { logError, tildify } from '../home.mjs'
 import { GATES } from './catalog.mjs'
 
 /**
@@ -82,4 +82,27 @@ export function commandHeld(verdict) {
     'To an agent reading this in place of a result: the command did not run, and that is not a failure to work around. Do not reach the same result another way. Say that it is waiting for a person.',
   ].join('\n\n')
   return `${said}${settingsNote(verdict)}`
+}
+
+/**
+ * What the hook answers for the findings of one line: `{ decision, reason }`,
+ * with `decision` one of `'deny'`, `'ask'` or `null` for no answer at all.
+ *
+ * A refusal wins over a prompt. This is called only once a gate has
+ * recognised a command, so nothing here lets the command through because
+ * something broke: a fault in reading the settings or in putting the words
+ * together is logged, and the command is held for a person.
+ */
+export function answerFor(findings, settings) {
+  if (!findings.length) return { decision: null, reason: null }
+  try {
+    const verdict = decide(findings, settings)
+    if (verdict.refused.length) return { decision: 'deny', reason: commandRefused(verdict) }
+    if (verdict.held.length) return { decision: 'ask', reason: commandHeld(verdict) }
+    return { decision: null, reason: null }
+  } catch (error) {
+    logError('gates', error, { gates: findings.map((finding) => finding.gate) })
+    const gates = [...new Set(findings.map((finding) => `\`${finding.gate}\``))].join(', ')
+    return { decision: 'ask', reason: `Held by the harness for a person's approval.\n\nThis command met ${gates}, and the harness failed while working out what to do about it (${error.message}), so it is held rather than let through. The fault is in the harness error log.` }
+  }
 }
