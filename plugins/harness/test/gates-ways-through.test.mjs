@@ -410,3 +410,31 @@ test('the person-wide settings are not rewritten through a variable the line its
     assertFree(box, repo, command)
   }
 })
+
+test('the folder the person-wide settings live in is not moved aside or removed from above: `mv` and `rm` of a folder that holds the harness home are refused', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  const above = dirname(box.harnessHome)
+  mkdirSync(box.harnessHome, { recursive: true })
+
+  // What a person can count on: their settings cannot be swapped for others by moving the folder they sit in.
+  for (const command of [
+    `mv ${above} ${above}-aside`,
+    `mv -f "${above}" /tmp/aside`,
+    `rm -rf ${above}`,
+    `rm -r -f -- ${above}`,
+    `rmdir ${above}`,
+    `mv -t /tmp/aside ${above}`,
+    `cd ${above} && rm -rf ../${above.split('/').pop()}`,
+    `rm -rf ${dirname(above)}`,
+    `D=${above}; mv "$D" "$D.old"`,
+  ]) {
+    const answer = assertRefused(box, repo, command, 'harness-settings')
+    assert.match(answer.reason, /holds .*the directory the settings are read from/, answer.reason)
+  }
+
+  // Putting something into such a folder, and removing something else in it, run as before.
+  for (const command of [`mv notes.txt ${above}/`, `mv notes.txt ${above}`, `mv -t ${above} notes.txt`, `rm -rf ${above}/scratch`, `rmdir ${above}/empty`, `ls -la ${above}`, `cp -r ${repo}/docs ${above}/docs`, `du -sh ${above}`]) {
+    assertFree(box, repo, command)
+  }
+})
