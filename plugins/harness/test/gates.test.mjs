@@ -163,3 +163,18 @@ test('a push straight to `main` is refused outright, with no prompt, and origin 
   assert.equal(asked.ran, null, 'a refused command is never run, even with a person ready to approve')
   assert.equal(onOrigin(box, origin, 'main'), before, "origin's main has not moved")
 })
+
+test('a subagent that asks for `gh issue close` is held for the same approval as the session', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/11-gates' })
+  standIns(box)
+
+  const fromSession = attempt(box, repo, 'gh issue close 1')
+  const fromSubagent = attempt(box, repo, 'gh issue close 1', SUBAGENT)
+  assert.equal(fromSubagent.held, true, 'the subagent is held too')
+  assert.match(fromSubagent.reason, /`issue-close`/, 'the prompt names the gate')
+  assert.ok(fromSubagent.reason.includes('"An issue is closed only when a person approves closing it."'), `the prompt quotes the gate: ${fromSubagent.reason}`)
+  assert.ok(fromSubagent.reason.includes('gh issue close 1'), 'the prompt shows the command')
+  assert.equal(fromSubagent.reason, fromSession.reason, 'word for word what the session is shown')
+  assert.deepEqual(asked(box, 'gh'), [], 'neither reached gh, so the issue is still open')
+})
