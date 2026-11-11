@@ -1,0 +1,105 @@
+/**
+ * #9 · [Task] The same failing command is stopped after three attempts.
+ *
+ * An agent that keeps failing the same way is stopped and sent to a person,
+ * instead of trying the same thing again until the session is used up.
+ *
+ * Each test drives the real hook script the way Claude Code does, with the
+ * fields seen live on 2.1.311: the hook is asked before a Bash call, the
+ * command is run for real unless the hook refused it, and the hook is then
+ * told how the command ended, as a failure when it exited non-zero and as a
+ * success otherwise.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
+const SESSION = '11111111-2222-4333-8444-555555555555'
+let calls = 0
+
+/**
+ * A session as Claude Code runs one. `bash(command)` asks for a command the
+ * way an agent does and says what became of it: `refused` with the `reason`
+ * the agent reads, or `ran` with the real process result. `rewrite` stands in
+ * for another plugin's hook that changes the command before it runs: the hook
+ * under test is asked about the command as typed and told about it as it ran,
+ * which is what Claude Code does.
+ */
+function claude(box, cwd, { sessionId = SESSION, agentId = null, rewrite = (command) => command } = {}) {
+  const tell = (event, command, toolUseId, at, more = {}) => {
+    const payload = {
+      session_id: sessionId,
+      transcript_path: join(box.projects, 'project', `${sessionId}.jsonl`),
+      cwd: at,
+      prompt_id: 'prompt-under-test',
+      permission_mode: 'bypassPermissions',
+      effort: { level: 'medium' },
+      ...(agentId ? { agent_id: agentId, agent_type: 'general-purpose' } : {}),
+      hook_event_name: event,
+      tool_name: 'Bash',
+      tool_input: { command, description: 'under test' },
+      tool_use_id: toolUseId,
+      ...more,
+    }
+    const hook = spawnSync(process.execPath, [RETRY_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: at })
+    assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
+    return hook.stdout
+  }
+
+  return {
+    bash(command, { in: at = cwd } = {}) {
+      const toolUseId = `toolu_under_test_${++calls}`
+      const answer = tell('PreToolUse', command, toolUseId, at)
+      const decision = answer ? JSON.parse(answer).hookSpecificOutput : null
+      if (decision?.permissionDecision === 'deny') return { refused: true, reason: decision.permissionDecisionReason, ran: null }
+      assert.equal(answer, '', 'a command that is let through gets no answer at all from the hook')
+
+      const line = rewrite(command)
+      const started = Date.now()
+      const ran = spawnSync('/bin/sh', ['-c', line], { cwd: at, env: box.env, encoding: 'utf8' })
+      const duration_ms = Date.now() - started
+      const said =
+        ran.status === 0
+          ? tell('PostToolUse', line, toolUseId, at, { tool_response: { stdout: ran.stdout, stderr: ran.stderr, interrupted: false, isImage: false, noOutputExpected: false }, duration_ms })
+          : tell('PostToolUseFailure', line, toolUseId, at, { error: `Exit code ${ran.status}\n${ran.stderr.trim()}`, is_interrupt: false, duration_ms })
+      assert.equal(said, '', 'the hook only records how a command ended: it prints nothing')
+      return { refused: false, reason: null, ran }
+    },
+  }
+}
+
+/** Ask for `command` `times` times and require that each attempt ran and failed. */
+function failing(session, command, times, options) {
+  for (let attempt = 1; attempt <= times; attempt += 1) {
+    const tried = session.bash(command, options)
+    assert.equal(tried.refused, false, `attempt ${attempt} at \`${command}\` runs`)
+    assert.notEqual(tried.ran.status, 0, `attempt ${attempt} at \`${command}\` fails`)
+  }
+}
+
+test('an agent whose `ls /nonexistent` failed three times is refused a fourth identical attempt, and is told three attempts failed', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+
+  failing(session, 'ls /nonexistent', 3)
+
+  const fourth = session.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'the fourth identical attempt is refused')
+  assert.equal(fourth.ran, null, 'a refused command is never run')
+  assert.match(fourth.reason, /^Refused by the harness: this command was not run\./)
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/, `the reason says three attempts failed: ${fourth.reason}`)
+  assert.match(fourth.reason, /the limit is 3/)
+  assert.ok(fourth.reason.includes('Command: ls /nonexistent'), 'the reason quotes the command')
+  assert.match(fourth.reason, /Last error: Exit code \d+ .*No such file or directory/, 'the reason quotes the last error, on one line')
+  assert.match(fourth.reason, /change approach/, 'the reason says to change approach')
+  assert.match(fourth.reason, /escalate to a person/, 'or to escalate to a person')
+
+  const fifth = session.bash('ls /nonexistent')
+  assert.equal(fifth.refused, true, 'and every identical attempt after it')
+  assert.equal(fifth.reason, fourth.reason, 'a refused attempt is not a failure: the count stays at three')
+})
