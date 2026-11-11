@@ -381,6 +381,92 @@ jq -rn --slurpfile a /tmp/run-a/receipts/<repo>/<task>.json \
 One line per count, the first run's value then the second's. An empty value is a count nobody
 reported.
 
+### Mechanical rules
+
+Five rules a script can decide with no judgement are held by hooks, for the session and for every
+subagent. A banned command is refused before it runs, and the agent reads the rule where the
+command's output would have been. A turn that would end with a rule broken is sent back to work,
+with the rule as its next instruction.
+
+| Rule | Held | What is refused |
+|---|---|---|
+| `git-add-all` | before a Bash command | `git add .`, `git add -A`, `git add --all`: files are added by path |
+| `commit-on-main` | before a Bash command | a `git commit` that would land on `main` |
+| `pr-squash-or-rebase` | before a Bash command | `gh pr merge` with `--squash` or `--rebase` |
+| `uncommitted-files` | when a turn ends | ending with uncommitted files in the repository the session is in |
+| `bare-issue-number` | when a turn ends | a last message that names an issue as `#12` with no title after it |
+
+What the agent reads names the rule, quotes it, shows what broke it and says what to do instead:
+
+```
+Refused by the harness: this command was not run.
+
+Rule `git-add-all`: "Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused."
+Found: git add .
+Instead: add each file by its path, as in `git add path/to/file`.
+```
+
+**Each rule has a mode:** `block`, which is the default, `warn` or `off`. Set it by the rule's name
+under `rules`, in either of two JSON files. `~/.claude/harness/config.json` holds for you everywhere;
+`.claude/harness.json` at the top of a repository holds for that repository and wins, rule by rule.
+
+```json
+{ "rules": { "uncommitted-files": "warn", "bare-issue-number": "off" } }
+```
+
+With `warn` the command runs, or the turn ends, and the same words are shown as a warning: to the
+agent and to you for a command, to you alone for a turn, since the agent has stopped. With `off`
+nothing is said. A settings file that is wrong never switches a rule off: broken JSON, a rule name
+that does not exist, or a mode that is not one of the three leaves the rule at `block`, and the next
+refusal says what is wrong with the file and tells the agent to tell you. The repository's file is
+an ordinary file in the repository, so a change to it, by anyone, shows in the diff.
+
+**A command is read the way a shell reads it.** `git` and `gh` are found wherever they sit on the
+line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`, `command` or
+`time`, inside `bash -c '…'`, `$(…)` and a subshell. Text that only mentions a command is not a
+command: `echo "git add ."`, a commit message, the body of a heredoc. A commit is judged where it
+would land: `cd` and `git -C` on the line are followed, and so is a branch the same line makes or
+moves to, so `git switch -c fix/12-upload && git commit -m …` runs from `main`.
+
+**A turn is sent back once.** The stop that follows is let through whatever state things are in, so
+a rule that cannot be satisfied never keeps you from getting your turn back.
+
+**An issue number is titled** when its title follows it on the same line: `#12 · Title`,
+`#12: Title`, `#12 — Title`, `#12 Title` with a capital, or a table row `| #12 | Title |`. Code, in
+a block or inline, the address of a link, and a number named as a pull request (`PR #12`) are not
+read.
+
+Things that look wrong and aren't, for these rules:
+
+- **"Stop hook error occurred" when a turn is sent back, and "hook error:" before a refusal.** That
+  is how Claude Code announces a hook that held something. The hook worked.
+- **`git add .gitignore` and `git add ./src/a.py` run.** They are paths. So do `git add -u`,
+  `git add src/`, `git add *` and `git commit -a`: the rule is about `.`, `-A` and `--all`.
+- **`gh pr merge --merge` runs**, and so do `git merge` and `git push` on `main`. These rules are
+  about how a pull request is merged and where a commit is made, not whether to merge.
+- **The first commit of a new repository is refused** when it is made on `main`. Start on a branch,
+  or set `commit-on-main` to `off` in that repository.
+- **A turn that changed nothing is sent back** because files were already uncommitted when it
+  started. The rule looks at the repository, not at who changed what.
+- **A turn ends with the rule still broken** after it was sent back once. Once is the limit.
+- **"The #1 reason" is sent back.** Anything shaped like an issue number is read as one; write it in
+  words. And **"#12: it works now" is let through**: words in the place of a title are taken for
+  one, because the hook cannot check a title against the tracker.
+- **A rule did not fire for a command inside a script, an alias, `xargs` or `sudo`.** Only what is
+  spelled out on the command line is read.
+- **Nothing was refused when `git` stalled or the hook broke.** A rules hook that cannot check lets
+  the command run, or the turn end, and writes why to `~/.claude/harness/logs/errors.log`. It never
+  traps you.
+- **A subagent started in one repository and working in another by absolute path** has its settings
+  read, and its uncommitted files looked for, in the directory Claude Code reports for it, which is
+  the one it was started in.
+
+A later hook that refuses is built from the same pieces. `lib/hook.mjs` has `guard(name, handler)`,
+which lets the action proceed and logs if the handler breaks, and the answers a handler returns:
+`denyToolCall(reason)`, `warnToolCall(message)`, `sendBack(reason)`, `tellPerson(message)` and
+`pass()`. `lib/config.mjs` has `loadConfig(cwd)`, the two settings files merged into one object,
+with a top-level key for each concern.
+
 ### Settings
 
 | Environment variable | Does | Default |
