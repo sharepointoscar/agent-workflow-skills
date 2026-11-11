@@ -332,7 +332,9 @@ Which task an agent's work is filed under is decided in this order:
 
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
-work is still filed and the receipt says no checkout was found.
+work is still filed and the receipt says no checkout was found. A tool call the person refused at
+the permission prompt is no sign of where an agent worked: it did not run, so the file it named, the
+folder it would have moved to and the commit it would have made decide nothing.
 
 **Which host a line means.** A line names an owner and a name, and the host is read from the remote
 of the checkout the agent worked in or committed to. So the first two forms are all an agent working
@@ -395,7 +397,9 @@ How the counts are defined, since two receipts are only comparable if a count al
 thing:
 
 - **Tool calls** are every call an agent made, including the ones that failed or were refused.
-- **Files read** are the files the Read tool was pointed at.
+- **Files read** are the files the Read tool was pointed at. A Read the person refused at the
+  permission prompt never ran, so its file is not among the files read; the refused call is still a
+  tool call, and the refusal a user correction.
 - **Test commands** are Bash calls that run a known test runner (`npm test`, `node --test`,
   `pytest`, `go test`, `cargo test`, `vitest`, `jest`, `playwright test` and the like). The list is
   in `plugins/harness/lib/test-commands.mjs`. A runner counts only in command position: where the
