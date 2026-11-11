@@ -14,4 +14,7 @@ export const RULES = {
   'commit-on-main': {
     text: 'No commit is made on `main`. Work is committed on a branch of its own.',
   },
+  'pr-squash-or-rebase': {
+    text: 'A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused.',
+  },
 }

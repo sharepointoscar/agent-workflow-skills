@@ -108,5 +108,47 @@ function commitOnMain(calls) {
   return findings
 }
 
+/**
+ * The flags of `gh pr merge` that take a value (gh 2.95 manual). The word
+ * after one is its value, so `--subject "--squash"` asks for no squash.
+ */
+const GH_VALUE_FLAGS = new Set(['--author-email', '--body', '--body-file', '--match-head-commit', '--subject', '--repo'])
+const GH_VALUE_LETTERS = 'AbFtR'
+/** What gh reads as "off" after a flag's `=`. */
+const OFF = new Set(['false', 'False', 'FALSE', 'f', 'F', '0'])
+
+/** Whether the words after `gh` are `pr merge` with `--squash`, `--rebase`, `-s` or `-r` switched on. */
+function squashesOrRebases(args) {
+  const named = [] // the words that are neither flags nor the value of one
+  const flags = new Set()
+  for (let i = 0; i < args.length; i += 1) {
+    const { text } = args[i]
+    if (text.startsWith('--')) {
+      const [name, value] = text.split(/=(.*)/s, 2)
+      if (value === undefined && GH_VALUE_FLAGS.has(name)) i += 1
+      else if (!OFF.has(value)) flags.add(name)
+    } else if (/^-[A-Za-z]/.test(text)) {
+      // Short flags may be run together; one that takes a value ends the run.
+      for (let k = 1; k < text.length; k += 1) {
+        if (GH_VALUE_LETTERS.includes(text[k])) {
+          if (k === text.length - 1) i += 1
+          break
+        }
+        flags.add(`-${text[k]}`)
+      }
+    } else {
+      named.push(text)
+    }
+  }
+  return named[0] === 'pr' && named[1] === 'merge' && ['--squash', '-s', '--rebase', '-r'].some((flag) => flags.has(flag))
+}
+
+/** `gh pr merge` with `--squash` or `--rebase`. A merge with `--merge`, or with no method named, is not this rule's business. */
+function squashOrRebase(calls) {
+  return calls
+    .filter((call) => call.program === 'gh' && squashesOrRebases(call.args))
+    .map((call) => ({ rule: 'pr-squash-or-rebase', found: call.shown, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `--merge`.' }))
+}
+
 /** Every check made on a Bash command line, in the order their findings are reported. */
-export const TOOL_CHECKS = [addAll, commitOnMain]
+export const TOOL_CHECKS = [addAll, commitOnMain, squashOrRebase]
