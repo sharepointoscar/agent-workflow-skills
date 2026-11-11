@@ -100,7 +100,13 @@ if (flags.has('--json')) {
 }
 
 const issue = receipt.issue !== null && !flags.has('--offline') ? issueInfo(ctx.root, receipt.issue) : null
-const summary = renderSummary(receipt, issue)
+let summary
+try {
+  summary = renderSummary(receipt, issue)
+} catch (error) {
+  // Damage the check above cannot see, deep inside the receipt.
+  fail(`The receipt at ${file} is damaged and cannot be summarised (${error.message}). It is rebuilt the next time a session on that branch stops. --json prints it as it is.`)
+}
 process.stdout.write(summary)
 
 if (post) {

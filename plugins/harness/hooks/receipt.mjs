@@ -119,6 +119,9 @@ function save(ctx, task, runs) {
   }
   for (const run of runs) localize(run, ctx.root)
 
+  const fresh = () => mergeReceipt(null, { ctx, task, runs, ...facts })
+  const rebuilt = (error) => logError('receipt', error, { file, note: 'the existing receipt could not be read and was rebuilt from this stop' })
+
   withLock(file, () => {
     let existing = null
     try {
@@ -126,8 +129,20 @@ function save(ctx, task, runs) {
       if (existing !== null && !isReceipt(existing)) throw new Error('the file is not a receipt this version of the harness wrote')
     } catch (error) {
       existing = null
-      logError('receipt', error, { file, note: 'the existing receipt could not be read and was rebuilt from this stop' })
+      rebuilt(error)
     }
-    writeJsonAtomic(file, mergeReceipt(existing, { ctx, task, runs, ...facts }))
+    if (existing === null) return writeJsonAtomic(file, fresh())
+
+    let receipt
+    try {
+      receipt = mergeReceipt(existing, { ctx, task, runs, ...facts })
+    } catch (error) {
+      // Damage the check above cannot see, inside one of an entry's lists. A
+      // receipt that cannot be added to is rebuilt like one that cannot be
+      // read, or no later stop could ever write this task's receipt.
+      rebuilt(error)
+      receipt = fresh()
+    }
+    writeJsonAtomic(file, receipt)
   })
 }
