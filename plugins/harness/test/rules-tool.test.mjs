@@ -150,3 +150,26 @@ test('staging everything is refused wherever it sits in the line and however it 
   const allowed = ['git add a.txt', 'git add src/', 'git add -u', 'git add -p a.txt', 'git add -N a.txt', 'git add "$FILE"', 'git add *.txt', 'git add -- a.txt', 'git add ..hidden', 'git add .a', 'git status', 'git diff .', 'git log -A1 .', 'git commit -m "x" .']
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
+
+test('a line that only mentions a banned command runs: an echo, a commit message, a here-document, a comment', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  const mentions = [
+    'echo "git add ."',
+    'echo git add -A',
+    'git add a.txt && git commit -m "git add . was the mistake, see #12"',
+    ["cat <<'EOF' > notes.md", 'Never run git add . or git add -A.', 'gh pr merge --squash is refused too.', 'EOF'].join('\n'),
+    ['git add notes.md && git commit -m "$(cat <<\'EOF\'', 'docs: why git add . is refused', '', 'git add --all stages what nobody looked at.', 'EOF', ')"'].join('\n'),
+    'git status # then git add .',
+    'grep -rn "git add \\." . || true',
+  ]
+  for (const command of mentions) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.equal(box.git(repo, 'log', '--format=%s', '-2'), 'docs: why git add . is refused\ngit add . was the mistake, see #12', 'both commits were made, with the messages as written')
+})
