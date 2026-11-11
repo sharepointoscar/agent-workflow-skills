@@ -145,3 +145,39 @@ test('a resumed session and a session whose context was just compacted are hande
     assert.match(context, /^Failures \(1\):\n- The first run of the suite timed out$/m, `${source}: and what failed since`)
   }
 })
+
+test('the state handed to a session is bounded: the step and the newest entries are kept, the oldest are left out first, and the session is told how many there are', async (t) => {
+  const { CONTEXT_MAX, TEXT_MAX, record: write } = await import('../lib/state.mjs')
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'step', 'The step is never left out')
+  const file = stateFile(box, 'shop', '10')
+  const where = { ctx: { name: 'shop', branch: 'feat/10-state-probe' }, task: { key: '10', issue: 10 } }
+  const longest = (label) => `${label} ${'x'.repeat(TEXT_MAX - label.length - 1)}`
+  for (let i = 1; i <= 30; i++) write(file, where, { kind: 'decision', text: longest(`decision ${i} of 30`) })
+  for (let i = 1; i <= 30; i++) write(file, where, { kind: 'artifact', text: longest(`artifact ${i} of 30`) })
+  write(file, where, { kind: 'failure', text: 'the only failure' })
+  write(file, where, { kind: 'approval', text: 'the only pending approval' })
+
+  const context = contextOf(startSession(box, repo))
+
+  assert.ok(CONTEXT_MAX < CLAUDE_CODE_INLINE_MAX, 'the bound is under what Claude Code keeps inline')
+  assert.ok(context.length <= CONTEXT_MAX, `${context.length} characters is within the bound of ${CONTEXT_MAX}`)
+  assert.match(context, /^Current step \(set [^)]+\): The step is never left out$/m)
+  assert.match(context, /^Waiting for a person's approval \(1\):\n- the only pending approval$/m)
+  assert.match(context, /^Failures \(1\):\n- the only failure$/m)
+
+  const shown = (heading) => Number(new RegExp(`^${heading} \\(30, the (\\d+) newest shown\\):$`, 'm').exec(context)?.[1])
+  const decisions = shown('Decisions')
+  const artifacts = shown('Artifacts')
+  assert.ok(decisions >= 1 && decisions < 30, `some decisions are shown and some are not (${decisions})`)
+  assert.ok(artifacts >= 1 && artifacts <= decisions, `artifacts make room before decisions do (${artifacts} artifacts, ${decisions} decisions)`)
+  for (const [kind, count] of [['decision', decisions], ['artifact', artifacts]]) {
+    assert.ok(context.includes(`- ${kind} 30 of 30 `), `the newest ${kind} is shown`)
+    assert.ok(context.includes(`- ${kind} ${31 - count} of 30 `), `the newest ${count} are shown, without a gap`)
+    assert.ok(!context.includes(`- ${kind} ${30 - count} of 30 `), 'the one before them is not')
+    assert.ok(!context.includes(`- ${kind} 1 of 30 `), `the oldest ${kind} is left out`)
+  }
+  assert.match(context, /With `show` alone on the middle line, the whole record is printed\./, 'and the session is told how to see the rest')
+  assert.ok(record(box, repo, 'show', '--offline').stdout.includes('1. decision 1 of 30 '), 'the file still holds every entry')
+})
