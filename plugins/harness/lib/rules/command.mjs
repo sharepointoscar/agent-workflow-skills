@@ -54,7 +54,7 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  *
  * @typedef {object} Command
  * @property {string | null} program  the program's name, without the directory it was found in: `git`, `npm`, `rm`. `null` when the line names it at run time, as in `"$TOOL" destroy`
- * @property {string | null} subcommand  for git, its command word (`add`, `commit`) when that is literal; otherwise `null`
+ * @property {string | null} subcommand  for git, its command word (`add`, `commit`) when that is literal; otherwise `null`. `git --help <command>` and `git -h <command>` are `git help <command>`, and their command word is `help`
  * @property {import('./shell.mjs').Word[]} args  every word after the program. For git, the options it takes ahead of its command are set aside: its `args` are the command word and everything after it
  * @property {string} dir  the directory it runs in: the last one that could be read off the line
  * @property {boolean} dirRead  false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
@@ -369,12 +369,16 @@ function moved(place, args, program) {
 /** A git command: the options git takes before its command are read and set aside. */
 function gitCall(words, place, input) {
   let at = { dir: place.dir, dirRead: place.dirRead }
+  let help = null
   let i = 1
   while (words[i]?.text.startsWith('-')) {
     const option = words[i].text
     if (option === '-C' && words[i + 1]) at = step(at, words[i + 1])
+    if (option === '--help' || option === '-h') help = words[i]
     i += GIT_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
   }
+  // `git --help commit` and `git -h commit` are `git help commit`: they show the manual and run nothing.
+  if (help) return { program: 'git', subcommand: 'help', args: [{ ...help, text: 'help', exact: true }, ...words.slice(i)], ...at, shown: shown(words), input }
   const command = words[i]
   return { program: 'git', subcommand: command?.exact ? command.text : null, args: words.slice(i), ...at, shown: shown(words), input }
 }

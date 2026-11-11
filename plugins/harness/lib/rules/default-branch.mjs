@@ -25,6 +25,7 @@
 
 import { existsSync } from 'node:fs'
 import { ask as git, GitSilent } from './ask.mjs'
+import { commitOptions } from './git-options.mjs'
 
 const RULE = 'commit-on-default-branch'
 
@@ -52,7 +53,11 @@ const MADE_AT_RUN_TIME = /[$`]/
  */
 function landing(call) {
   const args = call.args.slice(1)
-  if (call.subcommand === 'commit') return { onCurrent: true }
+  if (call.subcommand === 'commit') {
+    // `--dry-run`, `-h` and `--help` show what a commit would do, and make none.
+    const asked = commitOptions(args)
+    return asked.dryRun || asked.help ? null : { onCurrent: true }
+  }
   if (LANDS_ON_CURRENT.has(call.subcommand)) {
     const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
     const options = dashes === -1 ? args : args.slice(0, dashes)
