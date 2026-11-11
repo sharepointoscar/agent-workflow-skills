@@ -546,6 +546,25 @@ test('a commit after `git checkout -` or `git switch -` is judged by the branch 
   assert.equal(box.git(blog, 'symbolic-ref', '--short', 'HEAD'), 'feat/3-posts', 'nothing of the refused line ran')
 })
 
+test('a refused commit says whether the repository is on `main` already or the line itself moves it there', (t) => {
+  // An agent on a feature branch that reads "which is on `main`" has been told something that is not so,
+  // and is not told that the word to change is the move earlier on its own line.
+  const box = sandbox(t)
+  const onMain = box.repo('shop', 'main')
+  const onBranch = box.repo('blog', 'feat/3-posts') // main is the branch it was on before
+
+  const already = decide(box, onMain, 'git commit -m x')
+  assert.equal(already.refused, true)
+  assert.ok(already.reason.includes(`(in ${onMain}, which is on \`main\`)`), already.reason)
+
+  for (const command of ['git checkout main && git commit -m x', 'git switch main; git commit -m x', 'git checkout - && git commit -m x']) {
+    const moved = decide(box, onBranch, command)
+    assert.equal(moved.refused, true, command)
+    assert.ok(moved.reason.includes(`(in ${onBranch}, which an earlier command on this line moves to \`main\`)`), `${command}: ${moved.reason}`)
+    assert.ok(!moved.reason.includes('which is on `main`'), `${command}: the repository is on feat/3-posts, and the refusal must not say it is on main`)
+  }
+})
+
 test('a commit in a directory the line does not spell out is judged where the line could last be followed, and the refusal says so', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
