@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -42,11 +42,33 @@ function bashCall(cwd, command, extra = {}) {
  */
 const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
 
-/** Hand the hook one call and read its answer. The command itself is not run. */
+/**
+ * What the tool hook wrote down because it broke or could not check. What is
+ * wrong with a settings file is written down under another name, and is not
+ * one of these.
+ */
+function hookFailures(box) {
+  const log = join(box.harnessHome, 'logs', 'errors.log')
+  if (!existsSync(log)) return []
+  const entries = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  return entries.filter((entry) => entry.hook === 'rules-tool').map((entry) => entry.error)
+}
+
+/**
+ * Hand the hook one call and read its answer. The command itself is not run.
+ *
+ * A hook that breaks, or cannot check, lets the command run and says nothing,
+ * which is also what it does for a command it read and found nothing against.
+ * So "it ran" proves a rule only when the hook did not fail: a failure the
+ * test did not ask for fails the test, with the hook's own reason. A test
+ * about a hook that cannot check says so by setting its own wait for git.
+ */
 function decide(box, cwd, command, extra = {}, env = {}) {
   const payload = extra.tool_name ? { ...bashCall(cwd, ''), ...extra } : bashCall(cwd, command, extra)
+  const failedBefore = hookFailures(box).length
   const hook = spawnSync(process.execPath, [TOOL_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...PATIENT, ...env }, encoding: 'utf8', cwd })
   assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
+  if (!('HARNESS_GIT_TIMEOUT_MS' in env)) assert.deepEqual(hookFailures(box).slice(failedBefore), [], `the hook could not judge \`${command}\`, so what it answered proves nothing`)
   const answer = hook.stdout ? JSON.parse(hook.stdout) : null
   const specific = answer?.hookSpecificOutput ?? {}
   return {
