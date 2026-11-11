@@ -1,0 +1,140 @@
+/**
+ * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ *
+ * The gates, run against the real hook script, real git repositories and a
+ * real bare repository as `origin`. Each test asks for a command the way
+ * Claude Code does: the hook is handed the call first, and the command is run
+ * only when the hook neither refused it nor held it. So "did not run" is
+ * checked twice, in what the hook answered and in what the world shows after:
+ * where origin's branches are, and what the stand-in `gh`, `terraform` and
+ * `kubectl` were asked to do.
+ *
+ * What these tests cannot show is the approval prompt itself. Claude Code
+ * draws it when the hook answers `ask`; here the hook's answer is held to that
+ * decision and its reason, and the person at the prompt is the `approve` flag.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
+const SUBAGENT = { agent_id: 'a1b2c3d4e5f60718', agent_type: 'general-purpose' }
+
+/** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
+function bashCall(cwd, command, extra = {}) {
+  return {
+    session_id: '11111111-2222-4333-8444-555555555555',
+    transcript_path: join(cwd, 'no-such-transcript.jsonl'),
+    cwd,
+    prompt_id: 'prompt-under-test',
+    permission_mode: 'bypassPermissions',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command, description: 'under test' },
+    tool_use_id: 'toolu_under_test',
+    ...extra,
+  }
+}
+
+/** Hand a hook one tool call and read its answer. The call itself is not made. */
+function decide(box, cwd, command, extra = {}, env = {}, hook = GATES_HOOK) {
+  const payload = extra.tool_name ? { ...bashCall(cwd, ''), ...extra } : bashCall(cwd, command, extra)
+  const run = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, `the hook exits 0 whatever it decides; stderr: ${run.stderr}`)
+  const answer = run.stdout ? JSON.parse(run.stdout) : null
+  const specific = answer?.hookSpecificOutput ?? {}
+  return {
+    silent: run.stdout === '',
+    refused: specific.permissionDecision === 'deny',
+    held: specific.permissionDecision === 'ask',
+    reason: specific.permissionDecisionReason ?? null,
+  }
+}
+
+/**
+ * Ask for a command as an agent would. A refused command never runs. A held
+ * one runs only when the person approves it; `approve` is that person, and
+ * with nobody there, which is the default, it does not run.
+ */
+function attempt(box, cwd, command, { approve = false, ...extra } = {}) {
+  const decision = decide(box, cwd, command, extra)
+  const runs = !decision.refused && (!decision.held || approve)
+  const ran = runs ? spawnSync('/bin/sh', ['-c', command], { cwd, env: { ...box.env, ...AUTHOR }, encoding: 'utf8' }) : null
+  return { ...decision, ran }
+}
+
+const write = (path, text = 'content\n') => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/**
+ * A repository as a person has it after `git clone`: a bare `origin` whose
+ * default branch is `defaultBranch`, with one commit, and a clone of it checked
+ * out on `branch`. Returns the clone and the bare repository.
+ */
+function cloned(box, name, { defaultBranch = 'main', branch = defaultBranch } = {}) {
+  const origin = join(box.root, `${name}-origin.git`)
+  const seed = join(box.root, `${name}-seed`)
+  const repo = join(box.root, name)
+  box.git(box.root, 'init', '-q', '--bare', '-b', defaultBranch, origin)
+  mkdirSync(seed)
+  box.git(seed, 'init', '-q', '-b', defaultBranch, '.')
+  write(join(seed, 'note.txt'), 'first\n')
+  box.git(seed, 'add', 'note.txt')
+  box.git(seed, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: first commit')
+  box.git(seed, 'push', '-q', origin, defaultBranch)
+  box.git(box.root, 'clone', '-q', origin, repo)
+  if (branch !== defaultBranch) box.git(repo, 'checkout', '-q', '-b', branch)
+  return { repo, origin }
+}
+
+/**
+ * Put stand-ins for `gh`, `terraform` and `kubectl` first on PATH. Each
+ * records what it was asked and does nothing, so a test can say exactly which
+ * commands reached the tool and prove that a held or refused one did not.
+ */
+function standIns(box) {
+  for (const name of ['gh', 'terraform', 'kubectl']) {
+    writeFileSync(
+      join(box.bin, name),
+      `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+fs.appendFileSync(path.join(__dirname, '${name}-calls.jsonl'), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }) + '\\n')
+`,
+      { mode: 0o755 },
+    )
+  }
+}
+
+/** What a stand-in was asked, in order, each call as its arguments joined by a space. */
+function asked(box, name) {
+  const log = join(box.bin, `${name}-calls.jsonl`)
+  return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).args.join(' ')) : []
+}
+
+test('a person is asked before `gh pr merge` runs: the gate is named, declining leaves the pull request unmerged, approving merges it', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/11-gates' })
+  standIns(box)
+
+  const declined = attempt(box, repo, 'gh pr merge 1')
+  assert.equal(declined.held, true, 'the hook answers `ask`, which is what makes Claude Code prompt in bypass mode')
+  assert.equal(declined.refused, false, 'held, not refused: the person decides')
+  assert.match(declined.reason, /`pr-merge`/, 'the prompt names the gate')
+  assert.ok(declined.reason.includes('"A pull request is merged only when a person approves the merge."'), `the prompt quotes the gate: ${declined.reason}`)
+  assert.ok(declined.reason.includes('gh pr merge 1'), 'the prompt shows the command')
+  assert.equal(declined.ran, null, 'a held command does not run until it is approved')
+  assert.deepEqual(asked(box, 'gh'), [], 'declined: gh was never asked to merge, so the pull request is still open')
+
+  const approved = attempt(box, repo, 'gh pr merge 1', { approve: true })
+  assert.equal(approved.held, true)
+  assert.equal(approved.ran.status, 0, approved.ran.stderr)
+  assert.deepEqual(asked(box, 'gh'), ['pr merge 1'], 'approved: the merge is asked of gh, once')
+})
