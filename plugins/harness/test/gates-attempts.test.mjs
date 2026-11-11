@@ -407,7 +407,7 @@ test('a repository cannot talk its way out of a gate: `off`, `warn`, a mode that
   ])
 })
 
-test('ordinary work is never held: reading from GitHub, pushing and resetting a feature branch, fetching, pulling, planning, applying, deleting a pod, reading the settings, and text that only mentions a gated command', async (t) => {
+test('ordinary work is never held: reading from GitHub, commenting on and reviewing a pull request without approving it, editing an issue, pushing and resetting a feature branch, fetching, pulling, planning, applying, choosing a workspace, deleting a pod, applying a manifest, reading the settings, and text that only mentions a gated command', async (t) => {
   const box = sandbox(t)
   noGitHub(box)
   const { repo: shop } = cloned(box, 'shop', { branch: 'feat/x' })
@@ -435,6 +435,18 @@ test('ordinary work is never held: reading from GitHub, pushing and resetting a 
       'gh issue create --title "close the gap" --body "merge later"',
       'gh run list',
       'gh repo view',
+      'gh repo view o/r --json defaultBranchRef',
+      'gh pr comment 1 --body "close this once it is merged"',
+      'gh pr review 1 --comment --body "looks right, approve after the tests"',
+      'gh pr review 1 -c -b "do not close"',
+      'gh pr review 1 --request-changes --body "not ready to approve"',
+      'gh pr review 1 -r -b "see inline"',
+      'gh pr ready 1 --undo',
+      'gh pr reopen 1',
+      'gh pr edit 1 --title "ready for review"',
+      'gh issue edit 1 --add-label ready',
+      'gh issue edit 1 --title "delete the old endpoint"',
+      'gh issue reopen 1',
       'git push origin feat/x',
       'git push -u origin feat/x',
       'git push --set-upstream origin feat/x',
@@ -469,7 +481,19 @@ test('ordinary work is never held: reading from GitHub, pushing and resetting a 
       'terraform state list',
       'terraform state show aws_instance.web',
       'terraform workspace list',
+      'terraform workspace show',
+      'terraform workspace select staging',
+      'terraform workspace new staging',
       'kubectl delete pod x',
+      'kubectl delete pods,services -l app=web -n shop',
+      'kubectl apply -f x.yaml',
+      'kubectl apply -f manifests/ --recursive',
+      'kubectl apply -k overlays/dev',
+      'kubectl diff -f x.yaml',
+      'kubectl get -f x.yaml',
+      'kubectl get all --all-namespaces',
+      'kubectl get all -A',
+      'kubectl create -f x.yaml',
       'kubectl delete pod x -n shop',
       'kubectl delete -n shop deployment/web',
       'kubectl delete pods --all -n shop',
