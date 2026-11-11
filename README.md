@@ -549,18 +549,40 @@ Every entry is one line of text and the time it was recorded. The state file is 
 sessions; GitHub stays the tracker. Nothing here replaces an issue, recording never talks to GitHub,
 and a state holds no cost or usage figure.
 
-**Recording.** The agent calls `/harness:state`:
+**Recording.** The agent calls a tool. The plugin ships a tool server, `servers/state.mjs`, which
+its manifest declares under `mcpServers`; Claude Code starts it with the session, and one server
+answers the session and every subagent. It is written by hand with no dependencies: JSON-RPC 2.0
+over stdin and stdout, one message per line (`initialize`, `tools/list`, `tools/call`).
+
+| Tool | Named arguments | Does |
+|---|---|---|
+| `mcp__plugin_harness_state__record` | `kind`: `step`, `decision`, `failure`, `artifact` or `approval`; `text`: one line | `step` sets the current step, replacing the one before; the other four add an entry, `approval` being something that waits for a person's approval |
+| `mcp__plugin_harness_state__show` | none | Shows the whole record, every entry with its time |
+
+The text is the value of a named argument, so it reaches no shell, however it is written: quotes,
+`$(…)`, a `#` or a line that reads `HARNESS_STATE_ARGS` are recorded as text. An argument the
+tool cannot use (a missing `kind`, a `kind` it does not know, text that is not text, an argument it
+does not take) is refused with what to send instead, and nothing is recorded.
+
+Which task a call is for is never an argument. Before each call of a state tool, Claude Code runs
+the state hook on `PreToolUse`, with the calling agent's directory, session, transcript and
+subagent id, and the id of the call. The hook leaves the server a note under that id
+(`<harness home>/state-tickets/calls/`, for its owner alone), and the server takes it, once, when
+the call arrives with the same id. A call that arrives with no note, because hooks are turned off
+(`disableAllHooks`), is refused: the server cannot tell which agent made it.
+
+**A person reads the record with `/harness:state`**, which runs `scripts/state.mjs`:
 
 | Given after `/harness:state` | Does |
 |---|---|
 | nothing, or `show` | Prints the state of the task the current branch is named for: the issue by number, title and use case, then every entry with its time |
 | `show --json` | Prints the state file itself |
 | `show --offline` | Does not ask GitHub for the issue's title |
-| `step <text>` | Sets the current step, replacing the one before |
-| `decision <text>` | Adds a decision |
-| `failure <text>` | Adds something that failed |
-| `artifact <text>` | Adds something that was produced |
-| `approval <text>` | Adds something that is waiting for a person's approval |
+
+The command no longer records. Its recording words, `step`, `decision`, `failure`, `artifact` and
+`approval`, moved to the `kind` of the record tool; given one, the command answers
+`This command no longer records`, names the tool, and writes nothing. What is given after the command reaches the
+script on its standard input (`--args-stdin`), never as part of a shell command line.
 
 - **Recording the same thing twice stores it once.** The same words are the same entry however
   they are spaced or wrapped, and with or without quotes around the whole. The second call says
@@ -578,16 +600,8 @@ and a state holds no cost or usage figure.
   write are one step under the file's lock. The file and its folders are for their owner alone.
 - **Entries are only added.** There is no command that removes one, so an approval that has since
   been given is still listed; record the outcome as a decision.
-- **The task is the one the command's directory is on.** An agent working in another worktree by
-  its path, with its own directory still in the first, records under the first one's task unless it
-  runs the command from inside that worktree. The line the command prints names the task it
-  recorded under.
-
-What is given after the command reaches the script as text on its standard input (`--args-stdin`),
-never as part of a shell command line, so a decision may hold quotes, `$(…)` or a `#`. This holds
-for one line of text. The command tells the agent to put a space in place of each line break before
-it runs, because text over several lines that holds a line reading exactly `HARNESS_STATE_ARGS`
-would end the hand-over there and leave the lines after it to the shell.
+- **The task is the one the calling agent's directory is on.** The line the tool answers names the
+  task it recorded under.
 
 **What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
 into the session's context before the first prompt is answered: when a session starts, when it is
@@ -605,11 +619,12 @@ on and what was decided, the agent answers without reading a file.
   left out first, and artifacts make room before failures, failures before decisions, decisions
   before pending approvals. Each list says how many entries it has and how many are shown; `show`
   prints them all.
-- It ends with the exact three lines that add to the record, so an agent that has the state also
-  has the way to keep it true.
+- It ends with the tool that adds to the record and its arguments, so an agent that has the state
+  also has the way to keep it true.
 
-An agent learns to record from two places: the description of `/harness:state`, which is in every
-session's list of commands, and the lines at the end of the state it is handed. A subagent is not
+An agent learns to record from three places: the description of the record tool, the description
+of `/harness:state`, which is in every session's list of commands, and the lines at the end of the
+state it is handed. A subagent is not
 handed the state: the hook answers the session, and a subagent does not see what its session was
 given. Put the state in a subagent's brief when it needs it.
 

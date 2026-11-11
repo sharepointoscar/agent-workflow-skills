@@ -4,9 +4,9 @@
  * A receipt says how a result was produced, and is built from transcripts. The
  * state is what no transcript holds in a form the next session can use: the
  * step the work is on, the decisions made, what failed, what was produced and
- * what is waiting for a person's approval. The agent records each with the
- * state command as it works, and a hook hands the record to the next session
- * on the same task.
+ * what is waiting for a person's approval. The agent records each through the
+ * tools of the plugin's tool server as it works (`servers/state.mjs`), and a
+ * hook hands the record to the next session on the same task.
  *
  * The file is the record between sessions. GitHub stays the tracker: nothing
  * here is an issue, a comment or a board, and nothing here talks to GitHub.
@@ -45,8 +45,15 @@ export const KINDS = {
 /** The word that sets the current step. */
 export const STEP = 'step'
 
-/** The delimiter of the text handed to the state command on standard input. */
-export const ARGS_DELIMITER = 'HARNESS_STATE_ARGS'
+/**
+ * What the tools of the plugin's tool server are called to the model:
+ * `mcp__plugin_<plugin>_<server>__<tool>`, as seen live on Claude Code
+ * 2.1.311 for a server declared in a plugin's manifest. The plugin is
+ * `harness` and its server `state`.
+ */
+export const TOOL_PREFIX = 'mcp__plugin_harness_state__'
+export const RECORD_TOOL = `${TOOL_PREFIX}record`
+export const SHOW_TOOL = `${TOOL_PREFIX}show`
 
 const SECTIONS = Object.values(KINDS)
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -234,22 +241,15 @@ export function taskLabel({ task, issue, branch }) {
   return branch ? `branch ${oneLine(branch)}` : oneLine(task)
 }
 
-/** `text` inside single quotes for a POSIX shell, so no character of it is read as anything else. */
-const shellQuote = (text) => `'${text.replaceAll("'", `'\\''`)}'`
-
-/** The command line that hands `words` to the state command as text no shell reads. */
-function commandLines(command, words) {
-  return [`node ${shellQuote(command)} --args-stdin <<'${ARGS_DELIMITER}'`, words, ARGS_DELIMITER]
-}
-
-/** How an agent adds to the record: the exact lines to run, and what the first word means. */
-function howToRecord(command) {
+/**
+ * How an agent adds to the record: the tool to call and its named arguments.
+ * The text is an argument of a tool call, so it reaches no shell.
+ */
+function howToRecord() {
   return [
-    `To keep this record true as the work goes on, record each of these when it happens: the step you start, a decision the next session must not undo, a failure it should know about, an artifact you produce, and anything you stop on to wait for approval. Run the three lines below with the Bash tool. The middle line is one word, then one line of text of at most ${TEXT_MAX} characters:`,
+    "To keep this record true as the work goes on, record each of these when it happens: the step you start, a decision the next session must not undo, a failure it should know about, an artifact you produce, and anything you stop on to wait for a person's approval.",
     '',
-    ...commandLines(command, 'decision <what was decided, and why>'),
-    '',
-    `The word is \`${STEP}\`, which replaces the current step, or one of ${Object.keys(KINDS).map((kind) => `\`${kind}\``).join(', ')}, which add an entry (\`approval\` is for something waiting for a person's approval). Recording the same entry twice stores it once. With \`show\` alone on the middle line, the whole record is printed.`,
+    `Record with the \`${RECORD_TOOL}\` tool: \`kind\` is \`${STEP}\`, which replaces the current step, or one of ${Object.keys(KINDS).map((kind) => `\`${kind}\``).join(', ')}, which add an entry (\`approval\` is for something waiting for a person's approval); \`text\` is one line of at most ${TEXT_MAX} characters. Recording the same entry twice stores it once. The \`${SHOW_TOOL}\` tool shows the whole record.`,
   ]
 }
 
@@ -294,7 +294,7 @@ function sectionLines(state, { list, heading }, shown) {
  * decisions and the decisions before the pending approvals. Each list says
  * how many entries it has and how many are shown.
  */
-export function renderContext(state, { command, max = CONTEXT_MAX }) {
+export function renderContext(state, { max = CONTEXT_MAX } = {}) {
   const step = state.current_step
   const branch = state.branch ? shownName(state.branch) : null
   const task = taskLabel({ task: shownName(state.task), issue: state.issue, branch })
@@ -309,7 +309,7 @@ export function renderContext(state, { command, max = CONTEXT_MAX }) {
       step ? `Current step (set ${shownTime(step.set_at)}): ${clip(oneLine(step.text))}` : 'Current step: none recorded.',
       ...SECTIONS.flatMap((section) => ['', ...sectionLines(state, section, shown[section.list])]),
       '',
-      ...howToRecord(command),
+      ...howToRecord(),
     ].join('\n')
 
   const shown = Object.fromEntries(SECTIONS.map(({ list }) => [list, 0]))
@@ -336,22 +336,26 @@ export function renderContext(state, { command, max = CONTEXT_MAX }) {
  * It says so, names the file for the person and passes on nothing from inside
  * it. Saying nothing would leave the agent believing there is no state.
  */
-export function renderUnreadable({ ctx, task, file, reason, command }) {
+export function renderUnreadable({ ctx, task, file, reason }) {
   return [
     `The harness plugin keeps the recorded state of this task (${taskLabel({ task: task.key, issue: task.issue, branch: ctx.branch })}, repository ${oneLine(ctx.name)}) in a file, and that file could not be read: ${reason}.`,
     `File: ${file}`,
     '',
-    'None of what it held is in this context: the step this task was on, the decisions made, what failed and what is waiting for approval are not known here. Tell the person so before you rely on anything about where this task stands. The file is left as it is. The next thing recorded with the state command moves it aside under a new name, where a person can still open it, and starts a new record.',
+    'None of what it held is in this context: the step this task was on, the decisions made, what failed and what is waiting for approval are not known here. Tell the person so before you rely on anything about where this task stands. The file is left as it is. The next thing recorded moves it aside under a new name, where a person can still open it, and starts a new record.',
     '',
-    ...howToRecord(command),
+    ...howToRecord(),
   ].join('\n')
 }
 
-/** The first two lines of the record as a person reads it: the task by number, title and use case. */
-function headline(state, issue) {
+/**
+ * The first two lines of the record as a person reads it: the task by number,
+ * title and use case. `notLookedUp` is the line said when GitHub was not
+ * asked, or `null` to say nothing.
+ */
+function headline(state, issue, notLookedUp) {
   if (state.issue !== null) {
     if (issue?.title) return [`State of #${state.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
-    if (!issue) return [`State of #${state.issue}`, "The issue's title was not looked up (--offline)."]
+    if (!issue) return [`State of #${state.issue}`, ...(notLookedUp ? [notLookedUp] : [])]
     return [`State of #${state.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
   }
   if (state.branch) return [`State of branch ${oneLine(state.branch)}`, 'No issue number was found in the branch name, so this state is filed under the branch name.']
@@ -361,12 +365,13 @@ function headline(state, issue) {
 /**
  * The whole record as text a person reads in a terminal: every entry, each
  * with the time it was recorded. `issue` is what `issueInfo()` returned for
- * the record's issue, or `null` when GitHub was not asked.
+ * the record's issue, or `null` when GitHub was not asked; `notLookedUp`
+ * is then the line that says so.
  */
-export function renderState(state, issue = null) {
+export function renderState(state, issue = null, { notLookedUp = "The issue's title was not looked up (--offline)." } = {}) {
   const step = state.current_step
   const lines = [
-    ...headline(state, issue),
+    ...headline(state, issue, notLookedUp),
     '',
     `- Repository: ${oneLine(state.repo)}${state.branch ? `, last recorded from branch ${oneLine(state.branch)}` : ''}`,
     `- Current step: ${step ? `${oneLine(step.text)} (set ${oneLine(step.set_at)})` : 'none recorded'}`,
