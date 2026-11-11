@@ -62,10 +62,14 @@ function explain(findings, { withInstead }) {
     .join('\n\n')
 }
 
-/** What an agent reads in place of the result of a command that was refused. */
-export function commandRefused(verdict) {
+/** What was refused, said as what it is: a Bash command, or a file one of the file tools was about to write. */
+export const COMMAND_NOT_RUN = 'this command was not run'
+export const FILE_NOT_WRITTEN = 'this file was not written'
+
+/** What an agent reads in place of the result of a call that was refused. `notDone` is one of the two above. */
+export function commandRefused(verdict, notDone = COMMAND_NOT_RUN) {
   const also = verdict.held.length ? `\n\nAlso on this line, and held for a person's approval once nothing on it is refused:\n\n${explain(verdict.held, { withInstead: false })}` : ''
-  return `Refused by the harness: this command was not run.\n\n${explain(verdict.refused, { withInstead: true })}${also}${settingsNote(verdict)}`
+  return `Refused by the harness: ${notDone}.\n\n${explain(verdict.refused, { withInstead: true })}${also}${settingsNote(verdict)}`
 }
 
 /**
@@ -85,19 +89,20 @@ export function commandHeld(verdict) {
 }
 
 /**
- * What the hook answers for the findings of one line: `{ decision, reason }`,
- * with `decision` one of `'deny'`, `'ask'` or `null` for no answer at all.
+ * What the hook answers for the findings of one tool call: `{ decision,
+ * reason }`, with `decision` one of `'deny'`, `'ask'` or `null` for no answer
+ * at all. `notDone` says what a refusal stopped: see `commandRefused`.
  *
  * A refusal wins over a prompt. This is called only once a gate has
  * recognised a command, so nothing here lets the command through because
  * something broke: a fault in reading the settings or in putting the words
  * together is logged, and the command is held for a person.
  */
-export function answerFor(findings, settings) {
+export function answerFor(findings, settings, notDone = COMMAND_NOT_RUN) {
   if (!findings.length) return { decision: null, reason: null }
   try {
     const verdict = decide(findings, settings)
-    if (verdict.refused.length) return { decision: 'deny', reason: commandRefused(verdict) }
+    if (verdict.refused.length) return { decision: 'deny', reason: commandRefused(verdict, notDone) }
     if (verdict.held.length) return { decision: 'ask', reason: commandHeld(verdict) }
     return { decision: null, reason: null }
   } catch (error) {
