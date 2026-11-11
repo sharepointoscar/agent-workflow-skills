@@ -11,9 +11,11 @@ import { commands } from './commands.mjs'
 import { Repos, gitGates } from './git.mjs'
 import { githubGates } from './github.mjs'
 import { kubectlGates, terraformGates } from './infra.mjs'
+import { productionGate } from './production.mjs'
 
 /**
- * The findings of every gate for `line`, started in `cwd`.
+ * The findings of every gate for `line`, started in `cwd`. `settings` gives
+ * each repository's list of production commands.
  *
  * Reading the line cannot fail, and a gate that has recognised a command and
  * cannot judge it reports that as a finding rather than throwing. So this
@@ -21,10 +23,12 @@ import { kubectlGates, terraformGates } from './infra.mjs'
  * recognised.
  * @returns {import('./finding.mjs').Finding[]}
  */
-export function findingsFor(line, cwd) {
+export function findingsFor(line, cwd, settings) {
   const repos = new Repos()
   const findings = []
   for (const command of commands(line, cwd)) {
+    // Any program may be on a repository's list of production commands. It is judged by what the line leaves before it runs.
+    findings.push(...productionGate(command, repos, settings))
     if (command.program === 'git') findings.push(...gitGates(command, repos))
     else if (command.program === 'gh') findings.push(...githubGates(command))
     else if (command.program === 'terraform') findings.push(...terraformGates(command))

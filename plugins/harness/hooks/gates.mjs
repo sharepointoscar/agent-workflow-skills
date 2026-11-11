@@ -30,11 +30,12 @@ guard('gates', (input) => {
   const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
   if (typeof line !== 'string') return pass()
 
-  const findings = findingsFor(line, input.cwd ?? process.cwd())
+  const settings = new Settings()
+  const findings = findingsFor(line, input.cwd ?? process.cwd(), settings)
   if (!findings.length) return pass()
 
   try {
-    const verdict = decide(findings, new Settings())
+    const verdict = decide(findings, settings)
     if (verdict.refused.length) return denyToolCall(commandRefused(verdict))
     if (verdict.held.length) return askToolCall(commandHeld(verdict))
     return pass()

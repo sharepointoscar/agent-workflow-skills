@@ -61,6 +61,11 @@ export const GATES = {
     text: 'Nothing is pushed straight to the default branch. Work reaches it through a pull request.',
     instead: 'push the branch the work is on, as in `git push -u origin <branch>`. The default branch is reached through a pull request, which a person approves.',
   },
+  'production-deploy': {
+    mode: 'block',
+    text: 'Production is built and deployed only from the default branch, level with its upstream.',
+    instead: 'merge the work into the default branch through a pull request, switch to the default branch, pull, and run the command there.',
+  },
 }
 
 export const MODES = ['off', 'ask', 'block']

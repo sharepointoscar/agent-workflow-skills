@@ -19,8 +19,9 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readConfig } from '../config.mjs'
+import { configFiles, readConfig } from '../config.mjs'
 import { harnessHome, logError, tildify } from '../home.mjs'
+import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
 
 /** Keys under `gates` that are not the name of a gate. */
@@ -57,11 +58,34 @@ function modesIn(gates, path, problems) {
 }
 
 /**
+ * The production commands a repository's file lists, each as its words. An
+ * entry is used when it is one command typed in full: no variable, no chain.
+ */
+function productionIn(gates, path, problems) {
+  const list = gates.production_commands
+  if (list === undefined) return []
+  if (!Array.isArray(list)) {
+    problems.push(`\`gates.production_commands\` in ${tildify(path)} is not a list of commands, so it was ignored.`)
+    return []
+  }
+  const entries = []
+  for (const text of list) {
+    const steps = typeof text === 'string' ? readLine(text).filter((step) => step.type === 'command') : []
+    const words = steps.length === 1 ? steps[0].words : []
+    if (words.length && words.every((word) => word.exact && word.text)) entries.push({ text: text.trim(), words: words.map((word) => word.text) })
+  }
+  const unusable = list.length - entries.length
+  if (unusable) problems.push(`${unusable} ${unusable === 1 ? 'entry' : 'entries'} of \`gates.production_commands\` in ${tildify(path)} ${unusable === 1 ? 'is' : 'are'} not a command typed in full, so ${unusable === 1 ? 'it was' : 'they were'} ignored.`)
+  return entries
+}
+
+/**
  * The gate settings for the repository `dir` is in.
  *
- * Returns `{ modes, repo, problems, files }`: `modes` the mode of every gate
- * by name, `repo` the `gates` object of the repository's own file, `problems`
- * one sentence per setting that was ignored, `files` the two paths.
+ * Returns `{ modes, production, problems, files }`: `modes` the mode of every
+ * gate by name, `production` the commands the repository lists as production
+ * (`{ text, words }` each), `problems` one sentence per setting that was
+ * ignored, `files` the two paths.
  *
  * Never throws. When the files cannot be found or read at all, every gate is
  * at the mode it ships with, which no failure can make softer.
@@ -74,24 +98,49 @@ export function gateSettings(dir) {
     read = readConfig(dir)
   } catch (error) {
     logError('gates', error, { reading: 'settings', dir })
-    return { modes, repo: {}, problems: [`The harness settings could not be read (${error.message}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
+    return { modes, production: [], problems: [`The harness settings could not be read (${error.message}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
   }
   const { files } = read
   const problems = [...read.problems]
 
-  for (const [name, mode] of modesIn(gatesIn(files.person, problems), files.person, problems)) modes[name] = mode
+  const person = gatesIn(files.person, problems)
+  for (const [name, mode] of modesIn(person, files.person, problems)) modes[name] = mode
+  if (person.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${tildify(files.person)} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
 
   const repo = files.repo ? gatesIn(files.repo, problems) : {}
   for (const [name, mode] of modesIn(repo, files.repo, problems)) {
     if (strictness(mode) > strictness(modes[name])) modes[name] = mode
     else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.repo)}, which is softer than \`${modes[name]}\`. A repository's file can make a gate stricter, never softer, so it was ignored. Only ${tildify(files.person)} can soften a gate.`)
   }
-  return { modes, repo, problems, files }
+  return { modes, production: files.repo ? productionIn(repo, files.repo, problems) : [], problems, files }
+}
+
+/**
+ * The production commands the repository `dir` is in lists, and nothing
+ * else. This is read for every command of every line, so it says nothing and
+ * logs nothing about a file it cannot use: that is told by `gateSettings`,
+ * when a gate speaks. Never throws; when git cannot say where the repository
+ * is, the fault is logged and the list is empty.
+ */
+function productionCommands(dir) {
+  try {
+    const { repo } = configFiles(dir)
+    return repo ? productionIn(gatesIn(repo, []), repo, []) : []
+  } catch (error) {
+    logError('gates', error, { reading: 'production commands', dir })
+    return []
+  }
 }
 
 /** The settings of every repository one line touches, read once each. */
 export class Settings {
   #read = new Map()
+  #production = new Map()
+
+  productionFor(dir) {
+    if (!this.#production.has(dir)) this.#production.set(dir, productionCommands(dir))
+    return this.#production.get(dir)
+  }
 
   for(dir) {
     if (!this.#read.has(dir)) this.#read.set(dir, gateSettings(dir))
