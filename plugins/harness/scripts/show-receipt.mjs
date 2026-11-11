@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { repoContext } from '../lib/git.mjs'
 import { issueInfo, postIssueComment } from '../lib/github.mjs'
 import { harnessHome } from '../lib/home.mjs'
-import { receiptPath } from '../lib/receipt.mjs'
+import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
 import { renderSummary } from '../lib/summary.mjs'
 import { issueFromBranch, taskFor } from '../lib/task.mjs'
@@ -90,6 +90,7 @@ try {
   fail(`The receipt at ${file} could not be read: ${error.message}`)
 }
 if (!receipt) fail(`No receipt yet for ${task.issue === null ? task.key : `#${task.issue}`} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
+if (!isReceipt(receipt)) fail(`The receipt at ${file} is damaged: it is not a receipt this version of the harness wrote. It is rebuilt the next time a session on that branch stops.`)
 
 if (post && receipt.issue === null) fail(`This receipt is filed under ${receipt.branch ? `the branch ${receipt.branch}` : receipt.task}, which has no issue number, so there is no issue to post it to.`)
 

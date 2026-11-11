@@ -19,7 +19,7 @@ import { existsSync } from 'node:fs'
 import { repoContext, rollbackPoint, uncommittedCount } from '../lib/git.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
-import { buildRun, didWork, localize, mergeReceipt, receiptPath, rulesVersion } from '../lib/receipt.mjs'
+import { buildRun, didWork, isReceipt, localize, mergeReceipt, receiptPath, rulesVersion } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
 import { taskFor } from '../lib/task.mjs'
 import { listSubagents } from '../lib/transcript.mjs'
@@ -123,7 +123,9 @@ function save(ctx, task, runs) {
     let existing = null
     try {
       existing = readJson(file)
+      if (existing !== null && !isReceipt(existing)) throw new Error('the file is not a receipt this version of the harness wrote')
     } catch (error) {
+      existing = null
       logError('receipt', error, { file, note: 'the existing receipt could not be read and was rebuilt from this stop' })
     }
     writeJsonAtomic(file, mergeReceipt(existing, { ctx, task, runs, ...facts }))

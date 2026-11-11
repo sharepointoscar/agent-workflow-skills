@@ -263,6 +263,27 @@ export function localize(run, repoRoot) {
   return run
 }
 
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** Whether `run` holds everything the totals and the summary are computed from. */
+const isRun = (run) =>
+  isRecord(run) &&
+  typeof run.session_id === 'string' &&
+  typeof run.role === 'string' &&
+  ['models', 'effort', 'instructions', 'test_commands', 'retries'].every((key) => Array.isArray(run[key])) &&
+  ['tools', 'files_read', 'user_corrections'].every((key) => isRecord(run[key])) &&
+  ['user_prompts', 'malformed_lines'].every((key) => typeof run[key] === 'number') &&
+  typeof run.user_corrections.total === 'number'
+
+/**
+ * Whether `value` is a receipt this version wrote and can read: the schema it
+ * names, its totals, and every agent whole. A file that is JSON but is not
+ * this is damaged, and is rebuilt rather than added to.
+ */
+export function isReceipt(value) {
+  return isRecord(value) && value.schema === SCHEMA && isRecord(value.counts) && isRecord(value.tools) && isRecord(value.rules) && Array.isArray(value.agents) && value.agents.every(isRun)
+}
+
 const runKey = (run) => `${run.session_id}\u0000${run.agent_id ?? ''}`
 const total = (agents, pick) => agents.reduce((sum, agent) => sum + pick(agent), 0)
 
@@ -298,7 +319,7 @@ export function countsOf(agents) {
  * a rebuild that was told nothing.
  */
 export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, now }) {
-  const entries = new Map((existing?.schema === SCHEMA ? existing.agents : []).map((run) => [runKey(run), run]))
+  const entries = new Map((isReceipt(existing) ? existing.agents : []).map((run) => [runKey(run), run]))
   for (const run of runs) {
     const before = entries.get(runKey(run))
     entries.set(runKey(run), {
