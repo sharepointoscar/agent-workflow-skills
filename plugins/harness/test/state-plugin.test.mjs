@@ -28,3 +28,57 @@ test('Claude Code runs the state hook every time a session starts: new, resumed,
   assert.ok(state[0].timeout <= 30, 'a session start is not kept waiting long')
   assert.ok(existsSync(join(PLUGIN_ROOT, 'hooks', 'state.mjs')))
 })
+
+/**
+ * What typing `/harness:state <given>` runs, and what an agent runs when it
+ * calls the command. Claude Code puts the plugin's folder and what was given
+ * into the command's text, and the agent runs the command line it is handed
+ * (seen live on 2.1.311 for `/harness:receipt`, which is defined the same
+ * way). So this is that line, run by a real shell.
+ */
+function typeStateCommand(box, cwd, given) {
+  const { content } = readJson('.claude-plugin', 'plugin.json').commands.state
+  const lines = content.split('\n')
+  const start = lines.findIndex((line) => line.startsWith('node '))
+  const blank = lines.findIndex((line, i) => i > start && line.trim() === '')
+  const commandLine = lines.slice(start, blank === -1 ? undefined : blank).join('\n').replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replaceAll('$ARGUMENTS', given)
+  return spawnSync('/bin/sh', ['-c', commandLine], { cwd, env: box.env, encoding: 'utf8' })
+}
+
+test('/harness:state runs the state command that ships in the plugin, and its description tells an agent when to call it', () => {
+  const state = readJson('.claude-plugin', 'plugin.json').commands?.state
+  assert.ok(state, 'the manifest declares a `state` command, which Claude Code offers as /harness:state')
+
+  const script = /\$\{CLAUDE_PLUGIN_ROOT\}(\/[\w./-]+\.mjs)/.exec(state.content)?.[1]
+  assert.equal(script, '/scripts/state.mjs')
+  assert.ok(existsSync(join(PLUGIN_ROOT, script)), 'the script the command runs exists')
+  assert.match(state.content, /\$ARGUMENTS/, 'what is given after the command reaches the script')
+  assert.equal(state.allowedTools, undefined, 'the command pre-approves nothing: running it is asked for like any other Bash call')
+
+  // The description is all an agent sees of the command before it calls it.
+  for (const word of ['step', 'decision', 'failure', 'artifact', 'approval']) assert.match(state.description, new RegExp(`\\b${word}`), `the description names the ${word}`)
+  assert.match(state.description, /next session/, 'and says why to record: the next session inherits it')
+  for (const word of ['show', 'step', 'decision', 'failure', 'artifact', 'approval']) assert.ok(state.argumentHint.includes(word), `the hint offers ${word}`)
+})
+
+test('what is given after /harness:state is recorded as written and never run by the shell', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.fakeGh({ issue: null }) // the tests may not talk to GitHub
+  const given = 'Use $(touch RAN-ONE) and `touch RAN-TWO`; touch RAN-THREE & it\'s "quoted" #10 > RAN-FOUR'
+
+  const recorded = typeStateCommand(box, repo, `decision ${given}`)
+
+  assert.equal(recorded.status, 0, recorded.stderr)
+  assert.match(recorded.stdout, /^Decision recorded for issue #10 in shop\.\n$/)
+  const file = join(box.harnessHome, 'state', 'shop', '10.json')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).decisions.map((entry) => entry.text), [given])
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text was run')
+
+  const shown = typeStateCommand(box, repo, '')
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^State of #10\n/, 'with nothing given, the state is shown')
+  assert.equal(typeStateCommand(box, repo, '--json').stdout, readFileSync(file, 'utf8'))
+  assert.equal(typeStateCommand(box, repo, 'step Reading the review').status, 0)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).current_step.text, 'Reading the review')
+})
