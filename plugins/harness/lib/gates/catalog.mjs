@@ -37,6 +37,14 @@ export const GATES = {
     mode: 'ask',
     text: 'A pull request is closed without being merged only when a person approves closing it.',
   },
+  'pr-ready': {
+    mode: 'ask',
+    text: 'A draft pull request is marked ready for review only when a person approves it.',
+  },
+  'pr-approve': {
+    mode: 'ask',
+    text: 'An approving review is left on a pull request only when a person approves it.',
+  },
   'issue-delete': {
     mode: 'ask',
     text: 'An issue is deleted only when a person approves it: a deleted issue cannot be brought back.',
