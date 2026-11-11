@@ -167,3 +167,17 @@ test('when git does not answer at the end of a turn, the turn ends and the reaso
   const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   assert.ok(log.some((entry) => entry.hook === 'rules-stop' && /did not answer/.test(entry.error)), 'the log says git did not answer')
 })
+
+test('a turn whose last message says "fixed #12" is sent back once with that text; "fixed #12 · Title" ends', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+
+  const bare = endTurn(box, repo, { message: 'fixed #12' })
+  assert.equal(bare.sentBack, true, 'the turn does not end')
+  assert.match(bare.reason, /`bare-issue-number`/, 'the reason names the rule')
+  assert.ok(bare.reason.includes('"An issue is not named by its number alone. Its title follows the number, as in `#12 · Title`."'), `the reason quotes the rule: ${bare.reason}`)
+  assert.ok(bare.reason.includes('#12 in "fixed #12"'), 'the reason shows the offending text')
+
+  assert.equal(endTurn(box, repo, { message: 'fixed #12', again: true }).silent, true, 'the agent is sent back once: the next stop of the same turn ends it')
+  assert.equal(endTurn(box, repo, { message: 'fixed #12 · Title' }).silent, true, 'with the title after the number the turn ends and nothing is said')
+})
