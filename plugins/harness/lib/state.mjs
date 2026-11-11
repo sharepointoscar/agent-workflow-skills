@@ -67,6 +67,18 @@ export function oneLine(text) {
   return String(text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
 }
 
+/**
+ * `line` without the pair of quotes put around the whole of it. An agent
+ * handing text to a command tends to quote it, and `"x"` and `x` are the same
+ * entry to a person. Quotes that are part of the text stay: a line is only
+ * unwrapped when the quote that opens and closes it appears nowhere inside.
+ */
+function unquoted(line) {
+  const quote = line[0]
+  if ((quote !== '"' && quote !== "'") || line.length < 2 || !line.endsWith(quote) || line.slice(1, -1).includes(quote)) return line
+  return line.slice(1, -1).trim()
+}
+
 /** An input the state command was given and cannot record. The message is for the agent that gave it. */
 export class RefusedInput extends Error {}
 
@@ -80,7 +92,7 @@ export class UnreadableState extends Error {}
  */
 export function checkText(kind, text) {
   if (kind !== STEP && !Object.hasOwn(KINDS, kind)) throw new RefusedInput(`"${kind}" is not something the state holds. It holds: ${[STEP, ...Object.keys(KINDS)].join(', ')}.`)
-  const line = oneLine(text)
+  const line = unquoted(oneLine(text))
   if (!line) throw new RefusedInput(`Nothing was given to record as the ${kind}.`)
   if (line.length > TEXT_MAX) throw new RefusedInput(`One ${kind} is at most ${TEXT_MAX} characters and this one is ${line.length}. Say it shorter; nothing was recorded.`)
   return line
