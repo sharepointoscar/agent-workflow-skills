@@ -20,7 +20,8 @@
  * the prompt hook for a message a person sends, and also for a background
  * subagent reporting back and for a wake-up the agent scheduled for itself,
  * and hands the hook the same fields each time. Who started the turn is in
- * the session's transcript, which is written after the hook has run. So a
+ * the session's transcript (`promptSource` and `origin` on the prompt's
+ * line), which is written after the hook has run. So a
  * prompt is only noted when it arrives, and the transcript is asked who sent
  * it when a stopped command is next asked for.
  *
@@ -439,16 +440,27 @@ export function noteReply({ sessionId, promptId, transcript }) {
  * `'system'`, with nothing for a prompt the transcript does not speak of.
  *
  * A turn Claude Code started on its own is written with `promptSource:
- * "system"` (seen for a background subagent reporting back, which also has an
- * `origin`, and for a scheduled wake-up). A prompt is a person's when a line
- * of it names any other source and no line of it names the system. A prompt
- * with no line that names a source is not known, and is nobody's reply.
+ * "system"` (seen for a background agent reporting back, which also has an
+ * `origin` of kind `task-notification`, and for a scheduled prompt, which has
+ * none). Such a line is never a person's, whatever else it says.
+ *
+ * A person's prompt is written with `origin: { kind: "human" }` by an
+ * interactive session (`promptSource` then says how it was sent: `"typed"`,
+ * `"queued"`, `"suggestion_accepted"`), and with no `origin` and
+ * `promptSource: "sdk"` by a headless one. So a line is a person's when its
+ * origin is of kind `human`, or when it has no origin and names a source that
+ * is not the system.
+ *
+ * A prompt is a person's when a line of it is, and no line of it is the
+ * system's or says something else: an origin of another kind, or one that is
+ * not an object, is not recognised. A prompt that is neither is not known,
+ * and is nobody's reply.
  *
  * Returns `{ senders, unread }`; `unread` maps each transcript that could
  * not be read to the reason.
  */
 function whoSent(replies) {
-  const senders = new Map()
+  const said = new Map() // prompt id → what its lines say of who sent it
   const unread = new Map()
   const wanted = new Map() // transcript path → the prompt ids to look for in it
   for (const reply of replies) wanted.set(reply.transcript, (wanted.get(reply.transcript) ?? new Set()).add(reply.prompt_id))
@@ -456,14 +468,31 @@ function whoSent(replies) {
     try {
       readTranscript(transcript, (entry) => {
         if (entry.type !== 'user' || entry.isSidechain === true || !ids.has(entry.promptId)) return
-        if (entry.promptSource === 'system' || isPlainObject(entry.origin)) senders.set(entry.promptId, 'system')
-        else if (typeof entry.promptSource === 'string' && !senders.has(entry.promptId)) senders.set(entry.promptId, 'person')
+        const sender = senderOf(entry)
+        if (sender) said.set(entry.promptId, (said.get(entry.promptId) ?? new Set()).add(sender))
       })
     } catch (error) {
       unread.set(transcript, brief(error?.message ?? error, SHOWN_ERROR))
     }
   }
+  const senders = new Map()
+  for (const [promptId, all] of said) {
+    if (all.has('system')) senders.set(promptId, 'system')
+    else if (all.has('person') && !all.has('unrecognised')) senders.set(promptId, 'person')
+  }
   return { senders, unread }
+}
+
+/**
+ * What one line of a transcript says of who sent its prompt: `'system'`,
+ * `'person'`, `'unrecognised'`, or `null` for a line that does not speak of it
+ * (the result of a tool call is written under its prompt too).
+ */
+function senderOf(entry) {
+  if (entry.promptSource === 'system') return 'system'
+  const origin = entry.origin ?? null
+  if (origin === null) return typeof entry.promptSource === 'string' ? 'person' : entry.promptSource === undefined ? null : 'unrecognised'
+  return isPlainObject(origin) && origin.kind === 'human' ? 'person' : 'unrecognised'
 }
 
 /**
