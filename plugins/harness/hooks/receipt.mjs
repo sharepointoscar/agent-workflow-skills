@@ -40,6 +40,7 @@ function onStop(input) {
     sessionId: input.session_id,
     agentType: input.agent_type || null,
     effort: input.effort?.level ?? null,
+    lastMessage: input.last_assistant_message ?? null,
   })
   if (!main.found) throw new Error(`transcript not found: ${input.transcript_path}`)
 
@@ -63,6 +64,7 @@ function onSubagentStop(input) {
     agentId: input.agent_id,
     agentType: input.agent_type || null,
     effort: input.effort?.level ?? null,
+    lastMessage: input.last_assistant_message ?? null,
   })
   if (!built.found) throw new Error(`subagent transcript not found: ${input.agent_transcript_path}`)
 

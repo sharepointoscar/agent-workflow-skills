@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
 import { fileSafe } from './task.mjs'
 import { testRunner } from './test-commands.mjs'
@@ -56,14 +57,16 @@ export function rulesVersion() {
  *
  * `role` is `main` for the session's own agent and `subagent` otherwise.
  * `agentType` and `effort` are what the hook was told; the transcript's own
- * record is used where the hook was told nothing.
+ * record is used where the hook was told nothing. `lastMessage` is the
+ * agent's final message as the hook was handed it, which reaches the
+ * transcript only after the hook has run.
  *
  * Returns `{ found, cwd, run }`. `found` is false when the transcript does not
  * exist. `cwd` is the last working directory the transcript records, which is
  * where the agent's work belongs. `run.files_read` still holds absolute paths:
  * pass the run to `localize()` once the repository is known.
  */
-export function buildRun({ transcriptPath, role, sessionId, agentId = null, agentType = null, effort = null }) {
+export function buildRun({ transcriptPath, role, sessionId, agentId = null, agentType = null, effort = null, lastMessage = null }) {
   const models = []
   const requestedModels = []
   const efforts = []
@@ -75,6 +78,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const instructions = new Map()
   const prompts = new Set()
   let attributedType = null
+  let reported = null // the latest handoff line found in the transcript
   let cwd = null
   let unnumberedPrompts = 0
   let interrupts = 0
@@ -100,9 +104,14 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       addOnce(efforts, entry.effort)
       if (!attributedType && typeof entry.attributionAgent === 'string') attributedType = entry.attributionAgent
       for (const block of [].concat(entry.message?.content ?? [])) {
+        // A message that ends a turn may end with the handoff line.
+        if (block?.type === 'text' && entry.message?.stop_reason !== 'tool_use') reported = parseHandoff(block.text) ?? reported
         if (block?.type !== 'tool_use' || typeof block.name !== 'string' || seenCalls.has(block.id)) continue
         seenCalls.add(block.id)
         calls.push({ id: block.id, name: block.name, input: block.input ?? {} })
+        // In auto mode a subagent delivers its report through this tool
+        // instead of as text (Claude Code hooks reference; not seen live).
+        if (block.name === 'SubagentHandback') reported = parseHandoff(block.input?.message) ?? reported
       }
       return
     }
@@ -206,6 +215,8 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       // Prompts a person typed. A subagent is prompted by its parent, not by a person.
       user_prompts: role === 'main' ? prompts.size + unnumberedPrompts : 0,
       user_corrections: { interrupts, rejected_tool_calls: rejections, total: corrections },
+      // What the agent itself reported on the last line of its handoff, or null.
+      handoff: parseHandoff(lastMessage) ?? reported,
       malformed_lines: stats.malformed,
       transcript: tildify(transcriptPath),
     },
@@ -249,9 +260,7 @@ export function countsOf(agents) {
     retries: total(agents, (a) => a.retries.reduce((x, r) => x + r.retries, 0)),
     user_prompts: total(agents, (a) => a.user_prompts),
     user_corrections: total(agents, (a) => a.user_corrections.total),
-    qa_fixes: null,
-    review_findings: null,
-    rule_violations: null,
+    ...totalHandoffs(agents.map((a) => a.handoff)),
     malformed_lines: total(agents, (a) => a.malformed_lines),
   }
 }
@@ -261,7 +270,8 @@ export function countsOf(agents) {
  *
  * A run replaces the earlier entry for the same agent of the same session, in
  * place; any other entry is kept as it was. What only the hook is told (the
- * agent type, the effort) survives a rebuild that was told nothing.
+ * agent type, the effort, a handoff line not yet in the transcript) survives
+ * a rebuild that was told nothing.
  */
 export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, now }) {
   const entries = new Map((existing?.schema === SCHEMA ? existing.agents : []).map((run) => [runKey(run), run]))
@@ -271,6 +281,7 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
       ...run,
       agent_type: run.agent_type ?? before?.agent_type ?? null,
       effort: run.effort.length ? run.effort : (before?.effort ?? []),
+      handoff: run.handoff ?? before?.handoff ?? null,
     })
   }
   const agents = [...entries.values()]
