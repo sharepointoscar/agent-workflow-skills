@@ -336,15 +336,38 @@ work is still filed and the receipt says no checkout was found.
 
 **Which host a line means.** A line names an owner and a name, and the host is read from the remote
 of the checkout the agent worked in or committed to. So the first two forms are all an agent working
-in the repository needs. A line that names a host is matched only by a checkout on that host. When
-the agent worked in no checkout of the repository and its line names no host, nothing tells the
-host, and none is guessed: the work is filed by owner and name alone, at
-`receipts/<owner>/<repo>/<task>.json`, the receipt's `host` is null, and the summary shows
-`host not known` beside the repository. That is not the file a checkout of the repository reads. So
-write the host in the line whenever the agent is not in the repository: a session started elsewhere
-that only sends subagents there, for instance. Each agent is filed by what it can tell itself, so
-such a session's own agent is filed without a host even when its subagents, working in a checkout,
-are filed under one.
+in the repository needs. A line that names a host is matched only by a checkout on that host.
+
+When the agent worked in no checkout of the repository and its line names no host, the host is
+looked for, in this order:
+
+1. The host the other agents of its session found for the same repository and task, by a checkout
+   or by a line that names it, when they all found the same one. So a session started elsewhere that
+   sends a subagent into a checkout is filed with that subagent, in one receipt. This is known when
+   the session stops, where all its agents are read; a subagent's own stop sees only itself.
+2. The harness home: when exactly one host folder under `receipts/` already holds that owner and
+   name, the work is filed there. The receipt says no checkout was found and that it is under the
+   one host the harness home holds the repository under.
+3. Otherwise nothing tells the host, and none is guessed: the work is filed by owner and name alone,
+   at `receipts/<owner>/<repo>/<task>.json`, the receipt's `host` is null, and the summary shows
+   `host not known` beside the repository. That is so with no host folder for the repository, with
+   more than one, and when the session's agents found two hosts.
+
+**One task is one file.** The host of a line that names none can become known later, so a stop that
+is filed also brings the other files of the same owner, name and task into line:
+
+- When an agent is filed under a host, what its session earlier filed without a host is
+  carried into the host's file, and the host-less file is removed once it holds nothing else. An
+  entry the host's file already has is never written over.
+- An agent filed by a `HARNESS-TASK` line is in one receipt of that task. When the second step above
+  filed it under the only host the harness home held and its repository then turns out to be on
+  another, it is taken out of the first host's receipt.
+
+Only the stopping session's own entries are moved. Another session's stay where they are, a file
+written before receipts said their host is left as it is, and an agent filed by its directory or its
+commits is never taken out of another host's receipt. The second step is still a guess, and one
+that no later stop of the session puts right stays where it is: write the host in the line whenever
+the agent is not in the repository, and nothing has to be looked for.
 
 **A session that changes branch is split.** Each tool call is counted under the branch that was
 checked out when it ran, so each task's receipt holds only its own work. The branch Claude Code
@@ -640,9 +663,15 @@ there is no issue to post it to.
 command line runs it. One named in a quoted string, a heredoc or a comment is counted nowhere.
 
 **A repository shown as `acme/shop, host not known`.** The work was filed by a `HARNESS-TASK` line
-that names no host, by an agent that worked in no checkout of that repository. It is in
-`receipts/acme/shop/`, not with the receipts of the checkout. Write the host in the line:
+that names no host, by an agent that worked in no checkout of that repository, and the harness home
+holds that owner and name under no host, or under more than one. It is in `receipts/acme/shop/`, not
+with the receipts of a checkout. It is carried there when an agent of the same session is filed
+under a host for that task. To have it filed there from the start, write the host in the line:
 `HARNESS-TASK github.com/acme/shop#7`.
+
+**A receipt that lost a session, or a file in `receipts/<owner>/<repo>/` that is gone.** One task is
+one file: the session was first filed without a host, or under the only host the harness home held,
+and a later stop of it found the host. Its entries are in the receipt under that host.
 
 **No receipt on a detached HEAD.** A commit is not a task. Nothing is written, the turn ends as
 usual, and the error log says why. To file such work, open the prompt or brief with a `HARNESS-TASK`
