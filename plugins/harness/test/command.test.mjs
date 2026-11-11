@@ -175,7 +175,8 @@ test('a person who asks with --post gets the summary posted as one comment on th
   assert.deepEqual(comments[0].args, ['issue', 'comment', '7', '--body-file', '-'])
   assert.match(comments[0].stdin, /^Change receipt for #7 · \[Task\] Every finished task leaves a receipt of how it was produced\n/)
   assert.match(comments[0].stdin, /- Tools: 5 calls \(Agent 1, Bash 4\)/)
-  assert.ok(posted.stdout.startsWith(comments[0].stdin), 'what is posted is exactly what is printed')
+  const printed = posted.stdout.slice(0, posted.stdout.indexOf('\nPosted as a comment'))
+  assert.equal(comments[0].stdin, `${printed}\n<!-- harness:receipt -->\n`, 'what is posted is exactly what is printed, and the line that marks the comment as the harness\'s')
   assert.match(posted.stdout, /Posted as a comment on #7: https:\/\/github\.com\/example\/shop\/issues\/7#issuecomment-1\n$/)
   assert.equal(comments[0].cwd, repo, 'gh runs in the repository, so it posts to that repository\'s issue')
 })
@@ -286,16 +287,21 @@ test('a person who asks to post #7 from the branch of another task posts the rec
   ended(box.hook(stopPayload({ sessionId: other, transcriptPath: paths.main, cwd: repo })))
   assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
 
+  // The first posts the comment and the second replaces it: either way one write, to issue 7.
+  const writesIn = () => box.ghCalls().filter((call) => call.args[0] === 'api' || (call.args[0] === 'issue' && call.args[1] === 'comment'))
   for (const typed of ['--post #7', '#7 --post']) {
-    const before = commentsIn(box).length
+    const before = writesIn().length
     const posted = typeReceiptCommand(box, repo, typed)
 
     assert.equal(posted.status, 0, `${typed}: ${posted.stderr}`)
-    const comments = commentsIn(box).slice(before)
-    assert.equal(comments.length, 1, `${typed}: one comment is posted`)
-    assert.equal(comments[0].args[2], '7', `${typed}: it goes to issue 7`)
-    assert.match(comments[0].stdin, /^Change receipt for #7 · /, `${typed}: and it is the receipt of issue 7`)
+    const writes = writesIn().slice(before)
+    assert.equal(writes.length, 1, `${typed}: one comment is posted or replaced`)
+    const [where, body] = writes[0].args[0] === 'api' ? [writes[0].args[3], JSON.parse(writes[0].stdin).body] : [writes[0].args[2], writes[0].stdin]
+    assert.ok(['7', 'repos/{owner}/{repo}/issues/comments/1'].includes(where), `${typed}: it goes to issue 7, or to the comment already posted there`)
+    assert.match(body, /^Change receipt for #7 · /, `${typed}: and it is the receipt of issue 7`)
   }
+  assert.equal(box.ghComments().length, 1, 'issue 7 holds one receipt comment')
+  assert.match(box.ghComments()[0].url, /\/issues\/7#issuecomment-1$/)
 })
 
 test('what a person types after /harness:receipt is read as text and never run by the shell', (t) => {
