@@ -60,3 +60,16 @@ test('the plugin manifest names the harness plugin', () => {
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
   assert.ok(manifest.description.length > 0)
 })
+
+test('typing /harness:receipt runs the receipt command that ships in the plugin', () => {
+  const { commands } = readJson('.claude-plugin', 'plugin.json')
+  const receipt = commands?.receipt
+  assert.ok(receipt, 'the manifest declares a `receipt` command, which Claude Code offers as /harness:receipt')
+  assert.ok(receipt.description.length > 0)
+
+  const script = /\$\{CLAUDE_PLUGIN_ROOT\}(\/[\w./-]+\.mjs)/.exec(receipt.content)?.[1]
+  assert.equal(script, '/scripts/show-receipt.mjs')
+  assert.ok(existsSync(join(PLUGIN_ROOT, script)), 'the script the command runs exists')
+  assert.match(receipt.content, /\$ARGUMENTS/, 'what the person typed after the command reaches the script')
+  assert.equal(receipt.allowedTools, undefined, 'the command pre-approves nothing: running it is asked for like any other Bash call')
+})
