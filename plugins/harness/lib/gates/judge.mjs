@@ -11,6 +11,7 @@ import { commands } from './commands.mjs'
 import { Repos, gitGates } from './git.mjs'
 import { githubGates } from './github.mjs'
 import { kubectlGates, terraformGates } from './infra.mjs'
+import { ownSettingsGate } from './own-settings.mjs'
 import { productionGate } from './production.mjs'
 
 /**
@@ -25,8 +26,9 @@ import { productionGate } from './production.mjs'
  */
 export function findingsFor(line, cwd, settings) {
   const repos = new Repos()
-  const findings = []
-  for (const command of commands(line, cwd)) {
+  const started = commands(line, cwd)
+  const findings = [...ownSettingsGate(line, started, cwd)]
+  for (const command of started) {
     // Any program may be on a repository's list of production commands. It is judged by what the line leaves before it runs.
     findings.push(...productionGate(command, repos, settings))
     if (command.program === 'git') findings.push(...gitGates(command, repos))

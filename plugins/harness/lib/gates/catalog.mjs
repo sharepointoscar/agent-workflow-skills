@@ -3,7 +3,8 @@
  *
  * A gate is about an action whose cost falls on the person when it was a
  * mistake: merging, closing, destroying, opening a pull request, pushing to
- * the default branch, deploying to production. Each has a name, which is what
+ * the default branch, deploying to production, and changing the settings
+ * that could switch any of those off. Each has a name, which is what
  * a person sets its mode under and what a prompt or a refusal cites, and a
  * `text`, which is the gate in one sentence and is quoted word for word
  * whenever it holds a command.
@@ -65,6 +66,11 @@ export const GATES = {
     mode: 'block',
     text: 'Production is built and deployed only from the default branch, level with its upstream.',
     instead: 'merge the work into the default branch through a pull request, switch to the default branch, pull, and run the command there.',
+  },
+  'harness-settings': {
+    mode: 'block',
+    text: 'The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off.',
+    instead: 'tell the person which setting to change, and in which file. Reading the file is not refused.',
   },
 }
 
