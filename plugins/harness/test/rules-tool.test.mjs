@@ -714,7 +714,7 @@ test('a pull request merge that squashes or rebases is refused with the rule quo
   const squash = decide(box, repo, 'gh pr merge 12 --squash --delete-branch')
   assert.equal(squash.refused, true)
   assert.match(squash.reason, /`pr-squash-or-rebase`/, 'the reason names the rule')
-  assert.ok(squash.reason.includes('"A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused."'), `the reason quotes the rule: ${squash.reason}`)
+  assert.ok(squash.reason.includes('"A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase`, and `gh api` asking GitHub for a squash or rebase merge, are refused."'), `the reason quotes the rule: ${squash.reason}`)
   assert.ok(squash.reason.includes('gh pr merge 12 --squash --delete-branch'), 'the reason shows the command that was refused')
 
   const refused = [
@@ -1257,4 +1257,55 @@ test('when git does not answer, an alias cannot be read, and the command is refu
 
   set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-default-branch': 'off', 'pr-squash-or-rebase': 'off' } })
   assert.equal(decide(box, repo, 'git ci -m x', {}, impatient).silent, true, 'with every rule off, nothing is refused')
+})
+
+test('a pull request merged through `gh api` with a squash or rebase method is refused like `gh pr merge --squash`', (t) => {
+  // Ruling 12. Only the hook is asked; no command here is run, so nothing reaches GitHub.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'squash.json'), '{"merge_method": "squash", "commit_title": "all of it"}')
+  write(join(repo, 'merge.json'), '{"merge_method": "merge"}')
+  write(join(repo, 'squash.graphql'), 'mutation { mergePullRequest(input: {pullRequestId: "PR_1", mergeMethod: SQUASH}) { clientMutationId } }')
+
+  const rest = decide(box, repo, 'gh api -X PUT repos/example/shop/pulls/12/merge -f merge_method=squash')
+  assert.equal(rest.refused, true)
+  assert.match(rest.reason, /`pr-squash-or-rebase`/)
+  assert.ok(rest.reason.includes('"A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase`, and `gh api` asking GitHub for a squash or rebase merge, are refused."'), rest.reason)
+  assert.ok(rest.reason.includes('Found: gh api -X PUT repos/example/shop/pulls/12/merge -f merge_method=squash (which asks GitHub to merge pull request 12 with `squash`)'), rest.reason)
+
+  const refused = [
+    'gh api --method PUT /repos/{owner}/{repo}/pulls/12/merge --field merge_method=rebase',
+    'gh api repos/example/shop/pulls/12/merge -X PUT -F merge_method=squash -f commit_title=x',
+    'gh api repos/example/shop/pulls/12/merge --method=PUT --raw-field=merge_method=squash',
+    'gh api repos/example/shop/pulls/12/merge -X PUT -fmerge_method=squash',
+    'gh api repos/example/shop/pulls/12/merge -X PUT --input squash.json',
+    'gh api repos/example/shop/pulls/12/merge -X PUT --input - <<< \'{"merge_method":"rebase"}\'',
+    'gh api repos/example/shop/pulls/12/merge -X PUT -f merge_method="$HOW"', // the method is made at run time
+    'gh api repos/example/shop/pulls/12/merge -X PUT --input body.json', // a file the hook cannot read
+    'gh api "$URL" -X PUT -f merge_method=squash', // only a merge has a merge method
+    'gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "PR_1", mergeMethod: REBASE}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation($m: PullRequestMergeMethod!) { mergePullRequest(input: {pullRequestId: "PR_1", mergeMethod: $m}) { clientMutationId } }\' -f m=SQUASH',
+    'gh api graphql -f query=\'mutation { enablePullRequestAutoMerge(input: {pullRequestId: "PR_1", mergeMethod: SQUASH}) { clientMutationId } }\'',
+    'gh api graphql -F query=@squash.graphql',
+    'cd src && rtk gh api -X PUT repos/example/shop/pulls/12/merge -f merge_method=squash',
+  ]
+  for (const command of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`pr-squash-or-rebase`/, command)
+  }
+
+  const allowed = [
+    'gh api -X PUT repos/example/shop/pulls/12/merge -f merge_method=merge',
+    'gh api -X PUT repos/example/shop/pulls/12/merge', // no method: GitHub merges with a merge commit
+    'gh api -X PUT repos/example/shop/pulls/12/merge --input merge.json',
+    'gh api -X PUT repos/example/shop/pulls/12/merge -f commit_title="squash and rebase were refused"',
+    'gh api repos/example/shop/pulls/12 --jq .mergeable',
+    'gh api repos/example/shop/pulls/12/merge', // asks whether it was merged
+    'gh api repos/example/shop -f merge_method=squash', // not a merge: the field means nothing there
+    'gh api graphql -f query=\'query { repository(owner: "example", name: "shop") { squashMergeAllowed rebaseMergeAllowed } }\'',
+    'gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "PR_1", mergeMethod: MERGE}) { clientMutationId } }\'',
+    'gh api graphql -f query="$QUERY"', // a query made at run time is not read
+  ]
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
