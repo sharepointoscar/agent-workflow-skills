@@ -175,10 +175,11 @@ function byBranch(built, place, startRoot) {
     return filing ? [{ ...filing, run: built.run }] : []
   }
 
+  // An agent that did nothing on any branch, one that only answered, is filed where it ended.
+  const worked = cut.branches.filter((branch) => cut.hasWork(new Set([branch])))
   const groups = new Map() // receipt file -> the branches filed there
-  for (const branch of cut.branches) {
+  for (const branch of worked.length ? worked : [cut.final]) {
     const names = new Set([branch])
-    if (cut.branches.length > 1 && !cut.hasWork(names)) continue
     const ctx = branch === now ? place : branch === 'HEAD' ? { ...place, branch: null, head: null, left: true } : notCheckedOut(place, branch)
     const filing = byPlace(ctx)
     if (!filing) continue
