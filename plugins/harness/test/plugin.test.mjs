@@ -1,0 +1,62 @@
+/**
+ * The plugin's wiring: what Claude Code is told to run, and that it exists.
+ *
+ * Later tasks add their own hooks to `hooks/hooks.json`. The second test walks
+ * every registered handler, so a hook registered against a script that was
+ * never added, renamed or mistyped fails here rather than silently never
+ * running.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
+
+const readJson = (...parts) => JSON.parse(readFileSync(join(PLUGIN_ROOT, ...parts), 'utf8'))
+
+/** Every command handler in hooks.json, with the event it is registered for. */
+function handlers() {
+  const { hooks } = readJson('hooks', 'hooks.json')
+  const out = []
+  for (const [event, groups] of Object.entries(hooks)) {
+    for (const group of groups) {
+      for (const handler of group.hooks) out.push({ event, matcher: group.matcher ?? null, ...handler })
+    }
+  }
+  return out
+}
+
+/** The plugin files a handler names, with the plugin root variable resolved. */
+const scriptsOf = (handler) =>
+  [handler.command, ...(handler.args ?? [])]
+    .filter((part) => part.includes('${CLAUDE_PLUGIN_ROOT}'))
+    .map((part) => part.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replace(/^"|"$/g, ''))
+
+test('Claude Code runs the receipt hook when a session stops and when a subagent stops', () => {
+  for (const event of ['Stop', 'SubagentStop']) {
+    const receipt = handlers().filter((h) => h.event === event && scriptsOf(h).some((s) => s.endsWith('/hooks/receipt.mjs')))
+    assert.equal(receipt.length, 1, `exactly one receipt hook on ${event}`)
+    assert.equal(receipt[0].type, 'command')
+    assert.equal(receipt[0].command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+    assert.notEqual(receipt[0].async, true, 'the receipt must be written before a headless session exits, and async hooks are cancelled when it does')
+    assert.equal(receipt[0].matcher, null, 'no matcher: it runs for every stop and every agent type')
+  }
+})
+
+test('every hook the plugin registers points at a script that exists', () => {
+  const all = handlers()
+  assert.ok(all.length > 0)
+  for (const handler of all) {
+    const scripts = scriptsOf(handler)
+    assert.ok(scripts.length > 0, `the ${handler.event} hook names a script under the plugin root`)
+    for (const script of scripts) assert.ok(existsSync(script), `${handler.event} hook script is missing: ${script}`)
+  }
+})
+
+test('the plugin manifest names the harness plugin', () => {
+  const manifest = readJson('.claude-plugin', 'plugin.json')
+  assert.equal(manifest.name, 'harness')
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
+  assert.ok(manifest.description.length > 0)
+})
