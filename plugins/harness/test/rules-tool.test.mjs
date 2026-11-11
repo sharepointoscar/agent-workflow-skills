@@ -1196,3 +1196,65 @@ test('a commit after a move it is not joined to by `&&` is refused when that mov
     assert.equal(decide(box, blog, command).refused, false, command)
   }
 })
+
+test('a git alias is judged by what it runs: `git ci` for `commit` is refused on the default branch, and an alias that runs a shell command is read as a script', (t) => {
+  // Ruling 11: when the word after git is not one of git's own commands, git is asked what the alias stands for.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
+  box.git(repo, 'add', 'a.txt')
+  box.git(repo, 'config', 'alias.ci', 'commit -v')
+  box.git(repo, 'config', 'alias.aa', '!git add -A')
+  box.git(repo, 'config', 'alias.save', 'ci -a') // an alias of an alias
+  box.git(repo, 'config', 'alias.st', 'status --short')
+  box.git(repo, 'config', 'alias.land', '!f() { git checkout main && git merge "$1"; }; f')
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const ci = attempt(box, repo, 'git ci -m "feat: add a"')
+  assert.equal(ci.refused, true, 'git ci is git commit -v, and the repository is on main')
+  assert.match(ci.reason, /`commit-on-default-branch`/)
+  assert.ok(ci.reason.includes('Found: git ci -m "feat: add a" (the alias `ci` runs `git commit -v -m "feat: add a"`)'), ci.reason)
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+
+  const aa = attempt(box, repo, 'git aa')
+  assert.equal(aa.refused, true, 'git aa runs git add -A')
+  assert.match(aa.reason, /`git-add-all`/)
+  assert.ok(aa.reason.includes('the alias `aa` runs `git add -A`'), aa.reason)
+  assert.deepEqual(staged(box, repo), ['a.txt'], 'nothing more was staged')
+
+  const save = decide(box, repo, 'git save -m x')
+  assert.equal(save.refused, true, 'git save is git ci -a, which is git commit -v -a')
+  assert.match(save.reason, /`commit-on-default-branch`/)
+  assert.match(save.reason, /`git-add-all`/)
+  assert.equal(decide(box, repo, 'git -c alias.yolo=commit yolo -m x').refused, true, 'an alias given on the line itself counts too')
+
+  for (const command of ['git st', 'git ci --dry-run', 'git stauts']) assert.equal(decide(box, repo, command).refused, false, `${command}: what it runs breaks no rule, or it is not an alias at all`)
+
+  box.git(repo, 'switch', '-q', '-c', 'feat/1-a')
+  assert.equal(decide(box, repo, 'git ci -m x').refused, false, 'on a feature branch git ci is a commit like any other')
+  const land = decide(box, repo, 'git land feat/1-a')
+  assert.equal(land.refused, true, 'the script moves to main and merges there')
+  assert.match(land.reason, /`commit-on-default-branch`/)
+  assert.ok(land.reason.includes('the alias `land` runs'), land.reason)
+
+  // A program named at run time is not read: the hook cannot know what `$GIT` will be.
+  assert.equal(decide(box, repo, 'GIT=git; $GIT add .').refused, false)
+})
+
+test('when git does not answer, an alias cannot be read, and the command is refused with that reason by every rule that is on', (t) => {
+  // Rulings 11 and 13: what `git ci` runs is known only from git.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  box.git(repo, 'config', 'alias.ci', 'commit -v')
+  box.slowGit(400)
+  const impatient = { HARNESS_GIT_TIMEOUT_MS: '50' }
+
+  const asked = decide(box, repo, 'git ci -m x', {}, impatient)
+  assert.equal(asked.refused, true)
+  for (const rule of ['git-add-all', 'commit-on-default-branch', 'pr-squash-or-rebase']) assert.ok(asked.reason.includes(`\`${rule}\``), `${rule}: ${asked.reason}`)
+  assert.match(asked.reason, /git could not be asked what `ci` stands for/, asked.reason)
+  assert.equal(decide(box, repo, 'git status', {}, impatient).silent, true, "one of git's own commands needs no alias read")
+
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-default-branch': 'off', 'pr-squash-or-rebase': 'off' } })
+  assert.equal(decide(box, repo, 'git ci -m x', {}, impatient).silent, true, 'with every rule off, nothing is refused')
+})
