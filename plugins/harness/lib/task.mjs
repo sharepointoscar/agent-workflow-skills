@@ -11,11 +11,12 @@ import { createHash } from 'node:crypto'
  * The work prefixes: the first part of a branch name that says what kind of
  * work the branch is. A branch names an issue only right after one of these.
  *
- * They are the conventional-commit types. `feat`, `fix`, `chore`, `docs` and
- * `test` were ruled; the rest are the other types of that convention. This is
- * the one list: to let another prefix name an issue, add it here.
+ * They are the conventional-commit types, and `wt`, the prefix of a branch
+ * made for a worktree. `feat`, `fix`, `chore`, `docs`, `test` and `wt` were
+ * ruled; the rest are the other types of that convention. This is the one
+ * list: to let another prefix name an issue, add it here.
  */
-export const WORK_PREFIXES = ['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test']
+export const WORK_PREFIXES = ['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test', 'wt']
 
 const ISSUE_AFTER_PREFIX = new RegExp(`^(?:${WORK_PREFIXES.join('|')})/(\\d+)(?=[-_/]|$)`)
 
@@ -24,9 +25,9 @@ const ISSUE_AFTER_PREFIX = new RegExp(`^(?:${WORK_PREFIXES.join('|')})/(\\d+)(?=
  *
  * The number is the run of digits that opens the part right after a work
  * prefix and is followed by a separator or the end: `fix/121-backup` is issue
- * 121 and `feat/7` is issue 7. Digits anywhere else are not an issue number,
- * so a date or a team number is never taken for one: `release/2026-11`,
- * `team/12/tidy-up`, `42-broken-total`, `wt/7-receipt`, `feat/F013-openapi`
+ * 121, `feat/7` is issue 7 and `wt/7-fix` is issue 7. Digits anywhere else are
+ * not an issue number, so a date or a team number is never taken for one:
+ * `release/2026-11`, `team/12/tidy-up`, `42-broken-total`, `feat/F013-openapi`
  * and `chore/node22` name none.
  */
 export function issueFromBranch(branch) {
