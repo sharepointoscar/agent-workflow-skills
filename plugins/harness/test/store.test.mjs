@@ -10,7 +10,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -176,4 +176,164 @@ test('a session whose receipt lock is blocked still ends at once, and the reason
     assert.equal(entry.hook, 'receipt', what)
     assert.match(entry.error, /not a lock/, what)
   }
+})
+
+/**
+ * Bear's ruling of 2026-11-11 on how long a lock is left: one whose owning
+ * process is gone is taken over at once, one whose owner cannot be checked
+ * after about two seconds, and a writer that is alive is never robbed.
+ */
+
+/** Add one to the count kept in `file`, under its lock, from a process of its own. */
+function addOne(file, options = {}) {
+  const script = `
+    import { readJson, withLock, writeJsonAtomic } from ${JSON.stringify(STORE)}
+    const [file, options] = process.argv.slice(1)
+    try {
+      withLock(file, () => writeJsonAtomic(file, { count: (readJson(file)?.count ?? 0) + 1 }), JSON.parse(options))
+    } catch (error) {
+      process.stderr.write(error.message)
+      process.exit(1)
+    }
+  `
+  const started = Date.now()
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, file, JSON.stringify(options)], { encoding: 'utf8', timeout: LIMIT_MS })
+  return { ...run, hung: run.signal !== null || run.status === null, tookMs: Date.now() - started }
+}
+
+/**
+ * Start a process that takes the lock of `file`, reads the count, keeps the
+ * lock for `holdMs` (or for ever) and then adds one. `held` resolves once it
+ * has the lock, `ended` when the process is gone.
+ */
+function holder(file, holdMs = 'forever') {
+  const script = `
+    import { writeSync } from 'node:fs'
+    import { readJson, withLock, writeJsonAtomic } from ${JSON.stringify(STORE)}
+    const [file, holdMs] = process.argv.slice(1)
+    const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+    withLock(file, () => {
+      const count = readJson(file)?.count ?? 0
+      writeSync(1, 'held\\n')
+      if (holdMs === 'forever') for (;;) sleep(1000)
+      sleep(Number(holdMs))
+      writeJsonAtomic(file, { count: count + 1 })
+    })
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, file, String(holdMs)], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const ended = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
+  const held = new Promise((resolve, reject) => {
+    child.stdout.once('data', resolve)
+    ended.then(() => reject(new Error('the holder ended before it held the lock')))
+  })
+  return { child, held, ended }
+}
+
+const lockedFile = (box) => {
+  const file = join(box.harnessHome, 'receipts', 'shop', '7.json')
+  mkdirSync(dirname(file), { recursive: true })
+  return file
+}
+
+test('a lock left by a writer whose process is gone is taken over at once, so the next write does not wait', async (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  const dead = holder(file)
+  await dead.held
+  dead.child.kill('SIGKILL') // the writer dies holding the lock, as a hook does when its session is closed on it
+  await dead.ended
+  assert.equal(existsSync(`${file}.lock`), true, 'the lock was left behind')
+
+  const next = addOne(file, { waitMs: 1500 })
+
+  assert.equal(next.hung, false)
+  assert.equal(next.status, 0, `the next writer got the lock: ${next.stderr}`)
+  assert.ok(next.tookMs < 1000, `and did not wait for it (${next.tookMs} ms)`)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 1 })
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json'], 'nothing is left beside the file')
+})
+
+test('a lock whose owner cannot be told is taken over after about two seconds, not before and not after ten', (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  mkdirSync(`${file}.lock`) // a lock folder that says nothing about who holds it
+  const made = Date.now()
+
+  const early = addOne(file, { waitMs: 800 })
+  assert.equal(early.status, 1, 'it is not taken over while it may still be held')
+  assert.match(early.stderr, /could not lock .*7\.json within 800 ms/)
+  assert.equal(existsSync(`${file}.lock`), true)
+
+  const later = addOne(file) // the limits a hook runs with
+  assert.equal(later.hung, false, `the writer did not wait the ${LIMIT_MS} ms this test allows`)
+  assert.equal(later.status, 0, later.stderr)
+  assert.ok(Date.now() - made >= 1900, 'it was left for about two seconds first')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 1 })
+})
+
+test('a lock that names an owner on another machine cannot be checked, so it is left for its time and then taken over', (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  mkdirSync(`${file}.lock`)
+  // Process 1 is always running here, but this lock says it was taken on another machine.
+  writeFileSync(join(`${file}.lock`, 'owner-1-0123456789ab'), JSON.stringify({ pid: 1, host: 'another-machine.invalid' }))
+
+  const run = addOne(file, { waitMs: 4000, staleMs: 500 })
+
+  assert.equal(run.status, 0, run.stderr)
+  assert.ok(run.tookMs >= 400, `it was left for its time first (${run.tookMs} ms)`)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 1 })
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json'])
+})
+
+test('a writer that is alive and slow is never robbed of its lock, however long it holds it', async (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  // The first writer reads the count, keeps the lock for a second and a half,
+  // and then adds one. The second is told a lock may be taken over after 300 ms.
+  const slow = holder(file, 1500)
+  await slow.held
+
+  const second = addOne(file, { waitMs: 5000, staleMs: 300 })
+  assert.deepEqual(await slow.ended, { code: 0, signal: null })
+
+  assert.equal(second.status, 0, second.stderr)
+  assert.ok(second.tookMs >= 1000, `the second writer waited for the first (${second.tookMs} ms)`)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 2 }, 'both additions are there: the first writer was not written over')
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json'])
+})
+
+test('a writer that gives up on a lock another process holds says which process, so a person can look at it', async (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  const busy = holder(file)
+  t.after(() => busy.child.kill('SIGKILL'))
+  await busy.held
+
+  const run = addOne(file, { waitMs: 500 })
+
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /could not lock .*7\.json within 500 ms/)
+  assert.ok(run.stderr.includes(`process ${busy.child.pid}`), `the reason names the holder: ${run.stderr}`)
+  assert.match(run.stderr, /still running/)
+  assert.equal(existsSync(file), false)
+})
+
+test('twenty writers started together each add to the same file, and not one addition is lost', async (t) => {
+  const box = sandbox(t)
+  const file = lockedFile(box)
+  const writer = `
+    import { readJson, withLock, writeJsonAtomic } from ${JSON.stringify(STORE)}
+    const [file, startAt] = process.argv.slice(1)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Number(startAt) - Date.now()))
+    for (let i = 0; i < 10; i++) withLock(file, () => writeJsonAtomic(file, { count: (readJson(file)?.count ?? 0) + 1 }))
+  `
+  const startAt = String(Date.now() + 1000)
+  const codes = await Promise.all(
+    Array.from({ length: 20 }, () => new Promise((resolve) => spawn(process.execPath, ['--input-type=module', '-e', writer, file, startAt], { stdio: 'ignore' }).on('close', resolve))),
+  )
+
+  assert.deepEqual(codes, Array(20).fill(0), 'every writer got the lock each time it asked')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { count: 200 })
+  assert.deepEqual(readdirSync(dirname(file)), ['7.json'], 'no lock and no temporary file is left beside it')
 })
