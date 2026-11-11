@@ -485,18 +485,29 @@ file the Write, Edit, MultiEdit and NotebookEdit tools are about to write, for o
 | `card-done` | `ask` | a project card moved to a column whose name holds the word Done |
 | `force-push` | `ask` | `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror` or a `+refspec` |
 | `reset-hard-default-branch` | `ask` | `git reset --hard` when the repository is on its default branch |
-| `terraform-destroy` | `ask` | `terraform destroy`, and `terraform apply -destroy` |
+| `terraform-destroy` | `ask` | `terraform destroy`, and `terraform apply` made a destroy by `-destroy`, `-destroy=true`, or `-destroy` in `TF_CLI_ARGS` or `TF_CLI_ARGS_apply` set on the line |
 | `terraform-state-rm` | `ask` | `terraform state rm` |
-| `kubectl-delete-namespace` | `ask` | `kubectl delete` of a `namespace`, `namespaces` or `ns` |
-| `push-default-branch` | `block` | a `git push` that would land on the repository's default branch |
+| `kubectl-delete-namespace` | `ask` | `kubectl delete` of a `namespace`, `namespaces` or `ns`, and `kubectl delete --raw` of a namespace's address in the API |
+| `push-default-branch` | `block` | a `git push`, `git send-pack` or `git subtree push` that would land on the repository's default branch, and a git command that rewrites or removes the record of which branch that is |
 | `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with its upstream, with everything committed |
 | `harness-settings` | `block` | a write to the person-wide settings file below, by a file tool or a Bash line, and a Bash line that moves, removes or replaces the harness home |
 
 The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
 clone. A clone with no record of it has `main` and `master` both protected. A push is judged by
 where it would land: `git push origin main`, `git push origin HEAD:main`, `git push origin
-feat/x:main` and a bare `git push` while on the default branch are refused; `git push origin
-feat/x` runs.
+feat/x:main`, `git push origin :` and a bare `git push` while on the default branch are refused;
+`git push origin feat/x` runs. A refspec typed in full that names the default branch is refused
+whatever else on the line is a variable: `git push origin main $EXTRA`.
+
+Every gate about the default branch reads that record, so an agent cannot repoint it. `git remote
+set-head <remote> <branch>` or `-d`, `git symbolic-ref` and `git update-ref` on
+`refs/remotes/<remote>/HEAD`, and `git remote remove` of the remote that holds the only record of
+a branch not otherwise protected, are refused under `push-default-branch`. `git remote set-head
+origin --auto`, which asks the remote, runs. A record kept under another remote's name still
+counts, as after `git remote rename`. The same goes for what the clone remembers of each branch
+on its remote, which is what says whether a push would move the default branch and whether a
+branch is level: `git update-ref refs/remotes/origin/main HEAD` is refused, and `git fetch origin`
+runs.
 
 A card is moved by ids, which do not say which column they stand for. For `gh project item-edit
 --field-id … --single-select-option-id …`, and for `gh api graphql` with the mutation
@@ -505,8 +516,14 @@ has, with one read, and holds the command when the option is a Done column. A mo
 or In review runs.
 
 The same spellings are read as for the mechanical rules: behind `cd`, in a chain, under `rtk`,
-`env`, `command`, `bash -c`, `eval`, inside `$(…)`, with `git -C` and `gh -R`. Text that only
-mentions a command, in an `echo`, a commit message or a heredoc, is not a command.
+`env`, `command`, `bash -c`, `eval`, inside `$(…)`, with `git -C` and `gh -R`. The gates also read
+through `timeout`, `nice`, `caffeinate`, `stdbuf`, `arch`, `ionice` and `setsid`, and the command
+a program is handed after `--` (`aws-vault exec prod -- terraform destroy`). A script handed to a
+shell on its input is read like the command line it is: a here-document or a here-string given to
+`bash`, `echo "…" | sh`, and a file given with `bash -s < file` or `cat file | sh`. A word the
+shell would build from braces, as in `git push origin {main,}`, is not the word that is typed, so
+the command is held as not judged. Text that only mentions a command, in an `echo`, a commit
+message or a heredoc no shell is reading, is not a command.
 
 **Production commands** differ by project, so each repository lists its own, in
 `.claude/harness.json`. With no list, nothing is treated as a deploy.
@@ -517,7 +534,18 @@ mentions a command, in an `echo`, a commit message or a heredoc, is not a comman
 
 A command is an entry of the list when it runs the same program and carries the entry's other
 words, in order: `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`, and
-`bash scripts/deploy.sh prod` is the entry `./scripts/deploy.sh prod`.
+`bash scripts/deploy.sh prod` and `bash -s prod < scripts/deploy.sh` are the entry
+`./scripts/deploy.sh prod`.
+
+The list is read from the working copy and from the file as the default branch has it committed,
+and an entry on either counts. An agent on a branch can edit, empty or delete the working copy;
+what the default branch lists is still production until the default branch itself changes, which
+takes a pull request. The refusal then says the entry is listed on the default branch.
+
+A command is looked up in the list of every repository it reaches: the one the line stands in, the
+one its program file is in, and the one of any folder it is handed, as with `terraform
+-chdir=<dir>`, `make -C <dir>` and `npm --prefix <dir>`. So a deploy script started by its full
+path from another folder is refused like the same script started from its repository.
 
 A production command runs on three conditions: the repository is on its default branch, the branch
 is level with its upstream, and nothing in the tree is uncommitted. A tracked file that is changed,
@@ -534,7 +562,9 @@ or switch it off:
 
 A repository's `.claude/harness.json` can make a gate stricter for itself (`"pr-merge": "block"`)
 and never softer, because an agent working in the repository can write that file. A softer mode
-there is ignored, and the prompt says so. A setting that cannot be used never switches a gate off.
+there is ignored, and the prompt says so. A stricter mode the default branch has committed counts
+even when the working copy no longer says so, like the production list. A setting that cannot be
+used never switches a gate off.
 
 An agent cannot change the person-wide file. The file tools are refused for any path that leads to
 it, and a path is judged by where it leads, not by how it is written: through `..`, through a link
@@ -542,14 +572,21 @@ to the file or to the harness home, by a second name for the same file, and in o
 it ends at the same refusal. A Bash line is refused when it names the file and does more than read
 it, and when it hands the harness home itself to a program that can move, remove or replace it
 (`mv`, `rm -rf`, `ln -sfn`, `cp -R`), since a directory swapped for another is a settings file
-rewritten. Reading the file, looking inside the harness home, and changing anything in it but the
-settings are not refused. The person can switch this gate off in that same file.
+rewritten. The same goes for `mv`, `rm` and `rmdir` of a folder that holds the harness home. A
+variable the line itself sets is filled in before the path is judged, so `F=<the file>; echo {} >
+"$F"` is refused, and a line that names the file and redirects into a path made as it runs
+(`> "$(…)"`) is refused too. Reading the file, looking inside the harness home, and changing
+anything in it but the settings are not refused. The person can switch this gate off in that same
+file.
 
 A gate that has recognised a command and cannot judge it holds it for a person and never lets it
 through: a branch or an id made when the line runs, `git` not answering, GitHub out of reach, a
-`git pull` earlier on the same line as a deploy. The prompt then reads "Could not be judged" and
-says why. A fault before any gate has recognised a command lets the command run and writes one
-line to `~/.claude/harness/logs/errors.log`.
+`git pull` earlier on the same line as a deploy, a `cd` into a folder that is not there yet (as
+after `git worktree add ../wt main && cd ../wt`), a `git checkout` away from the default branch
+that may fail because the tree holds changes. The prompt then reads "Could not be judged" and
+says why. A `git checkout` of a branch another worktree has checked out cannot succeed, so what
+follows it is judged on the branch the line started on. A fault before any gate has recognised a
+command lets the command run and writes one line to `~/.claude/harness/logs/errors.log`.
 
 **When the gates hook cannot start.** A gate that is not run holds nothing, so the hook is
 registered to fail closed, with `"onFailure": "block"`: when its script is missing, or it does not
@@ -580,15 +617,29 @@ Claude Code takes the refusal: the person sees the rule's refusal and no prompt.
 What the gates do not see:
 
 - **What a script, a Makefile target, an alias, `xargs`, `sudo` or `ssh` goes on to run**, a script
-  fed to a shell on its standard input, and a program whose name is made when the line runs. Only
-  what is spelled out on the command line is read.
+  that reaches a shell as text made when the line runs (`sh -c "$(cat deploy.sh)"`, `curl … | sh`),
+  and a program whose name is made when the line runs. Only what is spelled out on the command
+  line is read.
+- **How the commands of a line are joined.** `a; b` and `a && b` are read alike. So `git checkout
+  feat/y && git reset --hard`, on the default branch with changes in the tree, is held like the
+  same line joined with `;`, though with `&&` the reset would not run after a failed checkout.
 - **GitHub reached any other way:** `gh api` used to merge, close or open a pull request, `curl`,
   a GitHub tool from an MCP server, the website. Branch protection on the server is the control
   that holds whatever the client does.
-- **A write to the person-wide settings that is not spelled out.** In a Bash line: a path made
-  when the line runs, a pattern such as `harness/*`, a directory above the harness home being
-  moved, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
+- **A write to the person-wide settings that is not spelled out.** In a Bash line: a path put
+  together inside a program's own text (`python3 -c`, `node -e`) or from a variable set before the
+  session, a pattern such as `harness/*`, a prepared folder copied over one that holds the harness
+  home, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
   files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path.
+- **What the clone remembers of its remote, changed some other way.** Whether a push would move
+  the default branch, and whether a branch is level with its upstream, are read from
+  `refs/remotes/…` as the last fetch left it. The git commands that write those refs by hand are
+  refused (`git update-ref`, `git symbolic-ref`, a `git fetch` or `git push` refspec that ends in
+  `refs/remotes/…` from anywhere but the remote of that name). Not seen: the files under `.git`
+  edited as files, and a remote's URL or a branch's upstream pointed at a repository the agent
+  made. A deploy pipeline that builds from the server's branch is the control that holds here.
+- **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
+  it.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, `kubectl delete
   -f` on a manifest that holds a namespace, a plan file saved by `terraform plan -destroy`.
 - **A gates hook that cannot start, on Claude Code older than 2.1.295.** The fail-closed setting
@@ -611,6 +662,16 @@ Things that look wrong and aren't:
   committed, and the refusal names it. Commit it, remove it, or have the repository ignore it.
 - **`ls ~/.claude/harness` runs and `tar czf backup.tgz ~/.claude/harness` is refused.** A program
   that is handed the harness home has to be one that is known to leave a directory as it found it.
+- **`git remote set-head origin main` was refused.** It rewrites the record every gate about the
+  default branch reads. `git remote set-head origin --auto` asks the remote and runs.
+- **A deploy was refused after the production list was emptied on a branch.** The list the default
+  branch has committed still counts. Change it there, through a pull request.
+- **`make -C ../other deploy` was refused while standing in a feature branch.** The command is
+  looked up in every repository it reaches, and the one the line stands in lists `make deploy`.
+- **`git checkout feat/y` followed by `git reset --hard` on the next line was held.** With changes
+  in the tree the checkout may fail, and the reset would then rewind the default branch. Commit or
+  stash first, or run the reset as a command of its own.
+- **`git push origin main $EXTRA` was refused, not held.** The branch is typed in full.
 
 ### Settings
 
