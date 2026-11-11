@@ -250,3 +250,93 @@ test('a push of a feature branch runs: `git push origin feat/x` lands on origin,
   }
   assert.equal(onOrigin(box, origin, 'main'), main, "origin's main has not moved")
 })
+
+test('a force-push waits for a person: `--force`, `-f`, `--force-with-lease` and a `+refspec` are held, and a plain push of the same branch is not', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'shop', { branch: 'feat/x' })
+  box.commit(repo)
+  assert.equal(attempt(box, repo, 'git push -u origin feat/x').ran.status, 0, 'the branch is on origin')
+  const pushed = onOrigin(box, origin, 'feat/x')
+  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '--amend', '-m', 'feat: rewritten')
+  const rewritten = box.git(repo, 'rev-parse', 'HEAD')
+
+  const forced = [
+    'git push --force origin feat/x',
+    'git push -f origin feat/x',
+    'git push origin feat/x --force',
+    'git push --force-with-lease origin feat/x',
+    'git push --force-with-lease=feat/x origin feat/x',
+    'git push --force-if-includes --force-with-lease origin feat/x',
+    'git push origin +feat/x',
+    'git push origin +HEAD:feat/x',
+    'git push -fu origin feat/x',
+    'git push -uf origin feat/x',
+    'git push --forc origin feat/x', // git takes any beginning of an option's name that fits one option only
+    'git push --force',
+    'git push --mirror origin',
+    'cd . && rtk git push --force origin feat/x',
+    'git -C . push -f origin feat/x',
+  ]
+  for (const command of forced) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.equal(held.refused, false, command)
+    assert.match(held.reason, /`force-push`/, command)
+    assert.equal(held.ran, null, command)
+  }
+  assert.ok(decide(box, repo, forced[0]).reason.includes('"A branch on a remote is overwritten only when a person approves it: a push with `--force`, `-f`, `--force-with-lease` or a `+refspec`."'), 'the prompt quotes the gate')
+  assert.equal(onOrigin(box, origin, 'feat/x'), pushed, 'held: origin still has the branch as it was first pushed')
+
+  for (const command of ['git push origin feat/x', 'git push -u origin feat/x', 'git push --follow-tags origin feat/x', 'git push -o ci.skip origin feat/x', 'git push origin feat/x:feat/y', 'git commit -m "docs: never git push --force"']) {
+    assert.equal(decide(box, repo, command).silent, true, command)
+  }
+
+  const approved = attempt(box, repo, 'git push --force-with-lease origin feat/x', { approve: true })
+  assert.equal(approved.ran.status, 0, approved.ran.stderr)
+  assert.equal(onOrigin(box, origin, 'feat/x'), rewritten, 'approved: origin has the rewritten branch')
+
+  const toMain = decide(box, repo, 'git push --force origin feat/x:main')
+  assert.equal(toMain.refused, true, 'a forced push to the default branch is refused, not asked about')
+  assert.match(toMain.reason, /`push-default-branch`/)
+  assert.match(toMain.reason, /`force-push`/, 'and the refusal says it was a force-push too')
+})
+
+test('`git reset --hard` on the default branch waits for a person, and on a feature branch it just runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop') // on main
+  const first = box.git(repo, 'rev-parse', 'HEAD')
+  const second = box.commit(repo)
+
+  const held = attempt(box, repo, 'git reset --hard HEAD~1')
+  assert.equal(held.held, true)
+  assert.match(held.reason, /`reset-hard-default-branch`/, 'the prompt names the gate')
+  assert.ok(held.reason.includes('"`git reset --hard` on the default branch runs only when a person approves it."'), `the prompt quotes the gate: ${held.reason}`)
+  assert.match(held.reason, /git reset --hard HEAD~1 \(.*`main`/, 'the prompt shows the command and the branch it would rewind')
+  assert.equal(held.ran, null)
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), second, 'held: main has not been rewound')
+
+  for (const command of ['git reset --hard', 'git reset --hard origin/main', 'git reset -q --hard HEAD~1', 'git reset HEAD~1 --hard', 'git reset --har HEAD~1', 'git switch main && git reset --hard HEAD~1', 'git fetch && git reset --hard origin/main', `git -C ${repo} reset --hard`]) {
+    assert.equal(decide(box, repo, command).held, true, command)
+  }
+  for (const command of ['git reset HEAD~1', 'git reset --soft HEAD~1', 'git reset --mixed', 'git reset note.txt', 'git reset', 'git switch -c feat/y && git reset --hard HEAD~1', 'echo "git reset --hard"']) {
+    assert.equal(decide(box, repo, command).silent, true, command)
+  }
+
+  const approved = attempt(box, repo, 'git reset --hard HEAD~1', { approve: true })
+  assert.equal(approved.ran.status, 0, approved.ran.stderr)
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), first, 'approved: main is rewound')
+
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+  box.commit(repo, 'x.txt')
+  const free = attempt(box, repo, 'git reset --hard HEAD~1')
+  assert.equal(free.silent, true, 'on a feature branch the gate has nothing to say')
+  assert.equal(free.ran.status, 0, free.ran.stderr)
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), first)
+
+  // The line is judged before it runs, by the branch each command would find.
+  assert.equal(decide(box, repo, 'git checkout main && git reset --hard HEAD~1').held, true, 'from a feature branch, a line that first moves to main rewinds main')
+  assert.equal(decide(box, repo, 'git checkout main && git checkout feat/x && git reset --hard HEAD~1').silent, true)
+  const unread = decide(box, repo, 'git switch "$BRANCH" && git reset --hard HEAD~1')
+  assert.equal(unread.held, true, 'a branch made when the line runs may be the default one')
+  assert.match(unread.reason, /Could not be judged/)
+})
