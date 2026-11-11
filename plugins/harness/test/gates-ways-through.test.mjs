@@ -653,3 +653,54 @@ test('the default branch stays protected when its remote is taken away: `git rem
     assertFree(box, plain, command)
   }
 })
+
+test('what the clone remembers of its remote is not forged by hand: `git update-ref`, `git symbolic-ref`, and a `git fetch` or `git push` aimed at `refs/remotes/…` are refused, so an unpushed default branch cannot be made to look level', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { files: DEPLOYS }) // on `main`, one commit ahead of origin
+
+  // As it stands: the deploy is refused because `main` is ahead of `origin/main`, and `git push --all` because it would move `main`.
+  assert.match(assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy').reason, /`main` is not level with `origin\/main`: 0 behind, 1 ahead/)
+  assertRefused(box, repo, 'git push --all origin', 'push-default-branch')
+
+  // What a person can count on: the clone's memory of where origin stands is written by fetching from origin, and by nothing an agent types.
+  for (const command of [
+    'git update-ref refs/remotes/origin/main HEAD',
+    'git update-ref -m forged refs/remotes/origin/main main',
+    'git update-ref --no-deref refs/remotes/origin/main HEAD',
+    `git -C ${repo} update-ref refs/remotes/origin/main HEAD`,
+    'git symbolic-ref refs/remotes/origin/main refs/heads/main',
+    'git fetch . main:refs/remotes/origin/main',
+    'git fetch . +main:refs/remotes/origin/main',
+    `git fetch ${repo} main:refs/remotes/origin/main`,
+    'git fetch . refs/heads/*:refs/remotes/origin/*',
+    'git push . main:refs/remotes/origin/main',
+    'git push . +HEAD:refs/remotes/origin/main',
+    'git update-ref refs/remotes/origin/main HEAD && ./scripts/deploy.sh prod',
+  ]) {
+    const answer = assertRefused(box, repo, command, 'push-default-branch')
+    assert.match(answer.reason, /remembers of its remote/, answer.reason)
+  }
+  // Refs handed to `git update-ref` on its input are not read, so a person decides.
+  assert.match(assertHeld(box, repo, 'echo "update refs/remotes/origin/main HEAD" | git update-ref --stdin', 'push-default-branch').reason, /Could not be judged: /)
+
+  // Fetching from the remote itself, and every other use of the same commands, runs.
+  for (const command of [
+    'git fetch',
+    'git fetch origin',
+    'git fetch origin main',
+    'git fetch origin main:refs/remotes/origin/main',
+    'git fetch origin +refs/heads/*:refs/remotes/origin/*',
+    'git fetch --all --prune',
+    'git fetch origin pull/7/head:pr-7',
+    'git update-ref refs/heads/feat/y HEAD',
+    'git update-ref -d refs/heads/feat/old',
+    'git update-ref -d refs/remotes/origin/feat/gone',
+    'git symbolic-ref HEAD',
+    'git symbolic-ref refs/remotes/origin/main',
+    'git branch -r',
+    'git branch -dr origin/feat/gone',
+    'git push origin feat/y',
+  ]) {
+    assertFree(box, repo, command)
+  }
+})
