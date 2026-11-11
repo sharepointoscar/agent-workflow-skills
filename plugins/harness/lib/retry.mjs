@@ -491,7 +491,7 @@ function whoSent(replies) {
 function senderOf(entry) {
   if (entry.promptSource === 'system') return 'system'
   const origin = entry.origin ?? null
-  if (origin === null) return typeof entry.promptSource === 'string' ? 'person' : entry.promptSource === undefined ? null : 'unrecognised'
+  if (origin === null) return typeof entry.promptSource === 'string' ? 'person' : (entry.promptSource ?? null) === null ? null : 'unrecognised'
   return isPlainObject(origin) && origin.kind === 'human' ? 'person' : 'unrecognised'
 }
 
