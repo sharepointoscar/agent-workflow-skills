@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
 import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
@@ -576,4 +576,39 @@ test('a subagent whose worktree is gone by the time the session stops stays wher
   assert.deepEqual(rolesIn(box, 'receipts/shop/worktree-agent-a1.json'), ['subagent'])
   assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'], 'the same run is not counted in two receipts')
   assert.deepEqual(box.files().filter((f) => f.startsWith('logs/')), [], 'and nothing is logged as an error')
+})
+
+test('a receipt file that was damaged is rebuilt at the next stop, and a person asking for it meanwhile is told so plainly', (t) => {
+  const damage = {
+    'cut off in the middle': '{"schema": "harness-rec',
+    'empty': '',
+    'not a receipt at all': '"hello"',
+    'its list of agents replaced by a word': JSON.stringify({ schema: 'harness-receipt/1', agents: 'oops' }),
+    'an agent replaced by nothing': JSON.stringify({ schema: 'harness-receipt/1', agents: [null] }),
+    'an agent with most of its fields gone': JSON.stringify({ schema: 'harness-receipt/1', agents: [{ session_id: 'an-earlier-session', agent_id: null, role: 'main' }] }),
+    'no list of agents': JSON.stringify({ schema: 'harness-receipt/1', task: '7', issue: 7 }),
+  }
+  for (const [label, content] of Object.entries(damage)) {
+    const box = sandbox(t)
+    const repo = box.repo('shop', 'feat/7-receipt-probe')
+    const session = shortSession(box, repo, 'feat/7-receipt-probe')
+    mkdirSync(join(box.harnessHome, 'receipts', 'shop'), { recursive: true })
+    writeFileSync(join(box.harnessHome, 'receipts', 'shop', '7.json'), content)
+
+    const asked = box.command(repo, ['--offline'])
+    assert.equal(asked.status, 1, label)
+    assert.equal(asked.stdout, '', label)
+    assert.match(asked.stderr, /^The receipt at .*7\.json (could not be read|is damaged)/, `${label}: said in a sentence`)
+    assert.doesNotMatch(asked.stderr, /\n\s+at /, `${label}: and not as a stack trace`)
+
+    session.finish()
+    ended(session.stop())
+
+    const receipt = box.readReceipt('receipts/shop/7.json')
+    assert.equal(receipt.counts?.tool_calls, 3, `${label}: the receipt is whole again`)
+    assert.deepEqual(receipt.agents.map((a) => a.role).sort(), ['main', 'subagent'], label)
+    const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    assert.equal(entry.note, 'the existing receipt could not be read and was rebuilt from this stop', `${label}: and the log says what happened to the old one`)
+    assert.equal(box.command(repo, ['--offline']).status, 0, label)
+  }
 })
