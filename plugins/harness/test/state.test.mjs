@@ -226,9 +226,10 @@ test('a branch or repository name made of slashes, dots or shell characters is f
   for (const repoName of hostile) {
     for (const taskKey of hostile) {
       const parts = relative(home, statePath(home, repoName, taskKey)).split(sep)
-      assert.equal(parts.length, 3, `${JSON.stringify([repoName, taskKey])} is filed as state/<repo>/<task>.json`)
+      // One folder for a repository with no remote, two (owner, then name) for one whose name holds a slash.
+      assert.ok(parts.length === 3 || parts.length === 4, `${JSON.stringify([repoName, taskKey])} is filed as state/<repo>/<task>.json or state/<owner>/<repo>/<task>.json`)
       assert.equal(parts[0], 'state')
-      assert.ok(parts[2].endsWith('.json'))
+      assert.ok(parts.at(-1).endsWith('.json'))
       for (const part of parts) assert.ok(part !== '..' && part !== '.' && !/[/\\\0\n]/.test(part), `${JSON.stringify(part)} is one plain file name`)
     }
   }
@@ -245,7 +246,7 @@ test('a branch or repository name made of slashes, dots or shell characters is f
   record(box, repo, 'decision', 'Recorded on a branch with a hostile name')
   record(box, repo, 'show', '--offline')
 
-  assert.deepEqual(box.files(), [`state/%2E%2E/${fileSafe(branch)}.json`], 'one file, inside the harness home')
+  assert.deepEqual(box.files(), [`state/owner/%2E%2E/${fileSafe(branch)}.json`], 'one file, inside the harness home, under the owner and the name its remote gives')
   assert.deepEqual(outside(), [...before, 'harness-home'].sort(), 'the harness home is all that appeared')
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'and nothing in the branch name was run')
   assert.equal(JSON.parse(readFileSync(join(box.harnessHome, box.files()[0]), 'utf8')).branch, branch, 'the record still holds the whole branch name')
