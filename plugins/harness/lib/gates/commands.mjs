@@ -89,7 +89,12 @@ export function commands(line, cwd) {
   // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
   if (fed.length) {
     const scripts = scriptsOn(line, found)
-    for (const place of fed) for (const script of scripts) walk(readLine(script), within(place), found, [])
+    const files = scriptFilesOn(line, found)
+    for (const place of fed) {
+      for (const script of scripts) walk(readLine(script), within(place), found, [])
+      // A file the shell reads on its input is the script that runs, and the words after `-s` are the script's.
+      for (const file of files) add([file, ...place.params], place.env, place, found)
+    }
   }
   return found
 }
@@ -130,6 +135,26 @@ function scriptsOn(line, found) {
     scripts.push(command.args.map((arg) => arg.text).join(' '), ...command.args.map((arg) => arg.text))
   }
   return scripts
+}
+
+/** A file a command takes as its input: `< path`, and not `<<`, `<<<`, `<(…)` or `<&3`. */
+const INPUT_FILE = /(?<![<>&\d])<(?![<(&])[ \t]*(?:'([^'\n]+)'|"([^"\n$`]+)"|([^\s;&|<>()'"$`]+))/g
+
+/**
+ * The files on `line` that a shell reading its standard input may be handed
+ * as its script, each as the word that would start it: every file a command
+ * takes as its input with `<`, and every file a `cat` among `found` prints.
+ * Which of them reaches which shell is not read off the line.
+ */
+function scriptFilesOn(line, found) {
+  const paths = []
+  for (const [, single, double, bare] of line.matchAll(INPUT_FILE)) paths.push(single ?? double ?? bare)
+  for (const command of found) {
+    if (command.program !== 'cat') continue
+    for (const arg of command.args) if (arg.exact && !arg.text.startsWith('-')) paths.push(command.dirRead ? resolve(command.dir, arg.text) : arg.text)
+  }
+  // A file is started from where it is, never looked up on PATH, so a bare name is written as a path.
+  return paths.map((path) => (path.includes('/') ? path : `./${path}`)).map((text) => ({ text, exact: true, raw: text }))
 }
 
 /**
@@ -230,7 +255,7 @@ function run({ words, env }, place, found, fed) {
         if (/^-[A-Za-z]*s[A-Za-z]*$/.test(args[i].text)) fromInput = true
         i += SHELL_OPTIONS_WITH_VALUE.has(args[i].text) ? 2 : 1
       }
-      if (fromInput || !args[i]) fed.push(within(place))
+      if (fromInput || !args[i]) fed.push({ ...within(place), params: args.slice(i), env })
       else add(args.slice(i), env, place, found)
     }
   } else if (program === 'source' || program === '.') {
