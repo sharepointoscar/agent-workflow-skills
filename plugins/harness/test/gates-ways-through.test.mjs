@@ -56,9 +56,10 @@ const write = (path, text = 'content\n') => {
 /**
  * A repository as a person has it after `git clone`: a bare `origin` whose
  * default branch is `main`, with one commit, and a clone of it checked out on
- * `branch`, one commit ahead of origin. `files` are committed to origin first.
+ * `branch`, one commit ahead of origin, or level with it when `level` is set.
+ * `files` are committed to origin first.
  */
-function cloned(box, name, { branch = 'main', files = {} } = {}) {
+function cloned(box, name, { branch = 'main', files = {}, level = false } = {}) {
   const origin = join(box.root, `${name}-origin.git`)
   const seed = join(box.root, `${name}-seed`)
   const repo = join(box.root, name)
@@ -72,7 +73,7 @@ function cloned(box, name, { branch = 'main', files = {} } = {}) {
   box.git(seed, 'push', '-q', origin, 'main')
   box.git(box.root, 'clone', '-q', origin, repo)
   if (branch !== 'main') box.git(repo, 'checkout', '-q', '-b', branch)
-  box.commit(repo)
+  if (!level) box.commit(repo)
   return { repo, origin }
 }
 
@@ -309,4 +310,55 @@ test('with no remote, the list a repository committed on its own default branch 
   const plain = box.repo('plain', 'feat/x')
   write(join(plain, 'scripts', 'deploy.sh'), '#!/bin/sh\n')
   assertFree(box, plain, './scripts/deploy.sh prod')
+})
+
+const DEPLOYS = { '.claude/harness.json': JSON.stringify({ gates: { production_commands: ['./scripts/deploy.sh prod', 'terraform apply', 'make deploy', 'npm run deploy'] } }), 'scripts/deploy.sh': '#!/bin/sh\n', 'scripts/build.sh': '#!/bin/sh\n', 'live/main.tf': '\n' }
+
+test('a production command is refused from a branch wherever the line stands when it starts it: by its full path from another folder, and through the option a tool takes for its directory (`terraform -chdir`, `make -C`, `npm --prefix`)', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS })
+  const released = cloned(box, 'released', { files: DEPLOYS, level: true }).repo // on the default branch, level, nothing uncommitted
+  const elsewhere = box.folder('elsewhere')
+
+  // What a person can count on: stepping out of the repository first does not make its deploy an ordinary command.
+  for (const [cwd, command] of [
+    [elsewhere, `${repo}/scripts/deploy.sh prod`],
+    [elsewhere, `bash ${repo}/scripts/deploy.sh prod`],
+    [elsewhere, `sh -x "${repo}/scripts/deploy.sh" prod`],
+    [repo, `cd ${elsewhere} && ${repo}/scripts/deploy.sh prod`],
+    [repo, `cd / && ${repo}/scripts/deploy.sh prod`],
+    [elsewhere, `terraform -chdir=${repo}/live apply -auto-approve`],
+    [elsewhere, `terraform -chdir=${repo} apply`],
+    [elsewhere, `make -C ${repo} deploy`],
+    [elsewhere, `make --directory=${repo} deploy`],
+    [elsewhere, `make deploy -C "${repo}"`],
+    [elsewhere, `npm --prefix ${repo} run deploy`],
+    [box.root, 'make -C shop deploy'],
+    [box.root, 'npm run deploy --prefix ./shop'],
+    [released, `make -C ${repo} deploy`],
+    // Standing in a branch checkout that lists the command, it is refused whatever folder it is handed: which folder the tool works in is the tool's to decide.
+    [repo, `make -C ${released} deploy`],
+    [repo, `make deploy -I ${released}`],
+  ]) {
+    const answer = assertRefused(box, cwd, command, 'production-deploy')
+    assert.match(answer.reason, /not on its default branch `main`/, `${command}: the refusal says what stands in the way\n${answer.reason}`)
+  }
+
+  // From the default branch, level and with nothing uncommitted, the same commands run from anywhere.
+  for (const [cwd, command] of [
+    [elsewhere, `${released}/scripts/deploy.sh prod`],
+    [elsewhere, `make -C ${released} deploy`],
+    [elsewhere, `terraform -chdir=${released}/live apply`],
+    [released, `make -C ${released} deploy`],
+    // A command the repository does not list, and one that only reads its folder, run as before.
+    [elsewhere, `${repo}/scripts/build.sh`],
+    [elsewhere, `make -C ${repo} build`],
+    [elsewhere, `terraform -chdir=${repo}/live plan`],
+    [elsewhere, `ls ${repo}/scripts`],
+    [elsewhere, `cat ${repo}/scripts/deploy.sh`],
+    [elsewhere, `npm --prefix ${repo} test`],
+    [elsewhere, 'make deploy'],
+  ]) {
+    assertFree(box, cwd, command)
+  }
 })
