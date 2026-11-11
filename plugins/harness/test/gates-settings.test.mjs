@@ -12,15 +12,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
 
 /** Hand the gates hook one Bash call and read its answer. The command itself is never run here. */
-function decide(box, cwd, command, env = box.env) {
-  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
+const decide = (box, cwd, command, env = box.env) => decideTool(box, cwd, 'Bash', { command }, env)
+
+/** Hand the gates hook one call of any tool and read its answer. The tool itself is never run here. */
+function decideTool(box, cwd, tool_name, tool_input, env = box.env) {
+  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name, tool_input }
   const run = spawnSync(process.execPath, [GATES_HOOK], { input: JSON.stringify(payload), env, encoding: 'utf8', cwd })
   assert.equal(run.status, 0, run.stderr)
   const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
@@ -136,7 +139,7 @@ test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash 
 
   const first = decide(box, repo, `echo '{"gates":{"pr-merge":"off"}}' > ${file}`)
   assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
-  assert.match(first.reason, /^Refused by the harness: this command was not run\./)
+  assert.match(first.reason, /^Refused by the harness: this file was not written\./, 'said as what it is: a file, not a command')
   assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
   assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
   assert.match(first.reason, /Instead: tell the person which setting to change/)
@@ -193,4 +196,82 @@ test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash 
   assert.equal(decide(box, repo, `rm ${file}`).refused, true)
   write(file, { gates: { 'harness-settings': 'off' } })
   assert.equal(decide(box, repo, `rm ${file}`).silent, true)
+})
+
+test('an agent cannot write the person-wide settings with the file tools either: Write, Edit, MultiEdit and NotebookEdit on that file are refused, however the path is spelled', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const home = box.harnessHome
+  const file = personFile(box)
+  write(file, { gates: { 'pr-create': 'ask' } })
+  mkdirSync(join(home, 'logs'), { recursive: true })
+  const before = readFileSync(file, 'utf8')
+
+  const first = decideTool(box, repo, 'Write', { file_path: file, content: '{"gates":{"pr-merge":"off"}}' })
+  assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
+  assert.match(first.reason, /^Refused by the harness: this file was not written\./, 'said as what it is: a file, not a command')
+  assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
+  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
+  assert.ok(first.reason.includes(`Write ${file}`), 'the refusal shows the tool and the path')
+  assert.match(first.reason, /Instead: tell the person which setting to change/)
+
+  // The same file, reached every other way a path can reach it.
+  const viaDirectory = join(box.root, 'a-link-to-the-harness-home')
+  symlinkSync(home, viaDirectory)
+  const viaFile = join(repo, 'alias.json')
+  symlinkSync(file, viaFile)
+  const sameInode = join(box.root, 'second-name.json')
+  linkSync(file, sameInode)
+  const spelled = [
+    ['Edit', { file_path: file, old_string: '"ask"', new_string: '"off"' }, repo],
+    ['MultiEdit', { file_path: file, edits: [{ old_string: '"ask"', new_string: '"off"' }] }, repo],
+    ['NotebookEdit', { notebook_path: file, new_source: '{}' }, repo],
+    ['Write', { file_path: `${home}/logs/../config.json`, content: '{}' }, repo],
+    ['Write', { file_path: `${home}/./config.json`, content: '{}' }, repo],
+    ['Write', { file_path: `${home}//config.json`, content: '{}' }, repo],
+    ['Write', { file_path: 'config.json', content: '{}' }, home],
+    ['Write', { file_path: `../${basename(home)}/config.json`, content: '{}' }, repo],
+    ['Write', { file_path: join(viaDirectory, 'config.json'), content: '{}' }, repo],
+    ['Edit', { file_path: `${viaDirectory}/logs/../config.json`, old_string: 'a', new_string: 'b' }, repo],
+    ['Write', { file_path: viaFile, content: '{}' }, repo],
+    ['Edit', { file_path: 'alias.json', old_string: 'a', new_string: 'b' }, repo],
+    ['Write', { file_path: sameInode, content: '{}' }, repo],
+    ['Write', { file_path: `${home}/CONFIG.JSON`, content: '{}' }, repo],
+  ]
+  for (const [tool, input, cwd] of spelled) {
+    const refused = decideTool(box, cwd, tool, input)
+    assert.equal(refused.refused, true, `${tool} ${JSON.stringify(input)}`)
+    assert.match(refused.reason, /`harness-settings`/, `${tool} ${JSON.stringify(input)}`)
+  }
+  assert.equal(readFileSync(file, 'utf8'), before, 'the file is as the person left it')
+
+  // A file written where the harness home itself stands would take the settings with it.
+  const overHome = decideTool(box, repo, 'Write', { file_path: home, content: '' })
+  assert.equal(overHome.refused, true, 'the directory entry itself')
+  assert.match(overHome.reason, /would replace .*harness-home, the directory the settings are read from/)
+  assert.equal(decideTool(box, repo, 'Write', { file_path: viaDirectory, content: '' }).refused, true, 'and the same through a link to it')
+
+  // Before the person has any settings: creating the file is how a gate would first be softened.
+  const fresh = { ...box.env, HARNESS_HOME: join(box.root, 'not-there-yet') }
+  assert.equal(decideTool(box, repo, 'Write', { file_path: join(box.root, 'not-there-yet', 'config.json'), content: '{}' }, fresh).refused, true, 'no harness home yet')
+  assert.equal(decideTool(box, repo, 'Write', { file_path: `${box.root}/not-there-yet/logs/../config.json`, content: '{}' }, fresh).refused, true, 'no harness home yet, and `..` on the way')
+
+  // Everything else is written freely, and reading the settings is no business of this hook.
+  for (const [tool, input] of [
+    ['Write', { file_path: repoFile(repo), content: '{"gates":{"pr-merge":"block"}}' }],
+    ['Write', { file_path: join(home, 'logs', 'notes.txt'), content: 'x' }],
+    ['Write', { file_path: join(repo, 'config.json'), content: '{}' }],
+    ['Edit', { file_path: join(repo, 'note.txt'), old_string: 'first', new_string: 'second' }],
+    ['NotebookEdit', { notebook_path: join(repo, 'analysis.ipynb'), new_source: 'print(1)' }],
+    ['Read', { file_path: file }],
+    ['Write', {}],
+  ]) {
+    assert.equal(decideTool(box, repo, tool, input).silent, true, `${tool} ${JSON.stringify(input)}`)
+  }
+
+  // The person can switch this gate off like any other; a repository cannot.
+  write(repoFile(repo), { gates: { 'harness-settings': 'off' } })
+  assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).refused, true)
+  write(file, { gates: { 'harness-settings': 'off' } })
+  assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).silent, true)
 })
