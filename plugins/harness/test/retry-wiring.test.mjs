@@ -100,7 +100,7 @@ test('the README tells a person what the retry limit does, what the same error i
     assert.ok(part.includes(needle), `the part mentions ${needle}`)
   }
   // What the same error is, exactly, and what tells a person's reply from every other turn.
-  for (const needle of ['**The same error**', '64,000', '/var/folders', '`0x…`', '`pid`', '**A person replying**', 'promptSource', 'claude -p --resume']) {
+  for (const needle of ['**The same error**', '64,000', '/var/folders', '`0x…`', '`pid`', '**A person replying**', 'promptSource', '`origin`', '`"human"`', 'claude -p --resume']) {
     assert.ok(part.includes(needle), `the part mentions ${needle}`)
   }
 })
