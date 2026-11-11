@@ -537,6 +537,12 @@ something else, is not taken for a reply: the command stays stopped and
 `~/.claude/harness/logs/errors.log` says why, once. A prompt that arrives inside a subagent never
 counts, and a message a stop hook sends back to the agent starts no turn at all.
 
+A reply is timed by the line Claude Code wrote for it in the transcript, not by the moment the hook
+ran. The difference matters when a background command reports back while the run is still going:
+Claude Code runs the prompt hook for the report under the id of the prompt that started the run,
+which is a person's. That prompt was written before anything in the run failed, so the report
+releases nothing, however many arrive.
+
 **The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
 `"off"`:
 
