@@ -9,7 +9,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { sandbox, stopPayload } from './helpers/sandbox.mjs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { PLUGIN_ROOT, sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { ended, SESSION, shortSession } from './helpers/sessions.mjs'
 import { MODEL, Transcript, transcriptPaths } from './helpers/transcript.mjs'
 import { join } from 'node:path'
@@ -242,4 +244,72 @@ test('a use case whose first sentence is long is still quoted whole', (t) => {
   const shown = box.command(repo)
 
   assert.equal(shown.stdout.split('\n')[1], first)
+})
+
+/**
+ * What typing `/harness:receipt <typed>` runs. Claude Code puts the plugin's
+ * folder and what the person typed into the command's text, and the agent runs
+ * the command line it is given (seen live on 2.1.311: the line was run as
+ * written). So this is that line, run by a real shell.
+ */
+function typeReceiptCommand(box, cwd, typed) {
+  const { content } = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).commands.receipt
+  const lines = content.split('\n')
+  const start = lines.findIndex((line) => line.startsWith('node '))
+  const blank = lines.findIndex((line, i) => i > start && line.trim() === '')
+  const commandLine = lines.slice(start, blank === -1 ? undefined : blank).join('\n').replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replaceAll('$ARGUMENTS', typed)
+  return spawnSync('/bin/sh', ['-c', commandLine], { cwd, env: box.env, encoding: 'utf8' })
+}
+
+test('a person on another branch who types /harness:receipt #7 gets the receipt of issue 7, although # starts a comment in a shell', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.git(repo, 'checkout', '-q', '-b', 'chore/unrelated')
+
+  const shown = typeReceiptCommand(box, repo, '#7 --offline')
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^Change receipt for #7\n/)
+
+  const bare = typeReceiptCommand(box, repo, '--offline')
+  assert.equal(bare.status, 1, 'with no task named, the branch the person is on is still what is shown')
+  assert.match(bare.stderr, /No receipt yet for chore\/unrelated/)
+})
+
+test('a person who asks to post #7 from the branch of another task posts the receipt of issue 7 to issue 7, never the one they are on', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+  // A second task, with a receipt of its own, is what the person is on.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/9-another-task')
+  const other = '22222222-3333-4444-8555-666666666666'
+  const paths = transcriptPaths(join(box.projects, 'project'), other)
+  new Transcript({ sessionId: other, cwd: repo, branch: 'feat/9-another-task' }).prompt('the other task').bash('echo other', { result: 'other' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: other, transcriptPath: paths.main, cwd: repo })))
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
+
+  for (const typed of ['--post #7', '#7 --post']) {
+    const before = commentsIn(box).length
+    const posted = typeReceiptCommand(box, repo, typed)
+
+    assert.equal(posted.status, 0, `${typed}: ${posted.stderr}`)
+    const comments = commentsIn(box).slice(before)
+    assert.equal(comments.length, 1, `${typed}: one comment is posted`)
+    assert.equal(comments[0].args[2], '7', `${typed}: it goes to issue 7`)
+    assert.match(comments[0].stdin, /^Change receipt for #7 · /, `${typed}: and it is the receipt of issue 7`)
+  }
+})
+
+test('what a person types after /harness:receipt is read as text and never run by the shell', (t) => {
+  const { box, repo } = withReceipt(t)
+
+  const substituted = typeReceiptCommand(box, repo, 'chore/$(touch${IFS}RAN-ONE) --offline')
+  assert.equal(substituted.status, 1)
+  assert.ok(substituted.stderr.includes('No receipt yet for chore/$(touch${IFS}RAN-ONE)'), `the name is looked up as typed: ${substituted.stderr}`)
+
+  const chained = typeReceiptCommand(box, repo, '7 --offline; touch RAN-TWO')
+  assert.equal(chained.status, 2, 'more words than the command takes is a usage error, not a second command')
+
+  const quoted = typeReceiptCommand(box, repo, "it's `touch RAN-THREE` --offline")
+  assert.equal(quoted.status, 2)
+
+  for (const file of ['RAN-ONE', 'RAN-TWO', 'RAN-THREE']) assert.equal(existsSync(join(repo, file)), false, `${file} was not created`)
 })
