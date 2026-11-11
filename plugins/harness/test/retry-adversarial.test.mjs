@@ -169,3 +169,53 @@ test('what is kept and quoted of a command and its error is never cut in the mid
   const reason = agent.refused(command, 'the command is recognised and stopped all the same')
   assert.doesNotMatch(reason, half, 'the refusal an agent reads, and Claude Code passes on, holds no half character either')
 })
+
+test('an agent in a real loop is stopped although every failure carries a fresh id: errors that differ only in a UUID, or in a long run of hexadecimal digits such as a request id, a digest or a container id, are the same failure, and anything else that differs is still another error', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  /** One failure three times over, each time with the next of three ids that a tool made up for that run. */
+  const loops = {
+    'a request id written as a UUID': {
+      command: 'terraform apply -auto-approve',
+      error: (id) => `Exit code 1\nError: creating EKS Cluster (shop): operation error EKS: CreateCluster, https response error StatusCode: 403, RequestID: ${id}, AccessDeniedException: not authorized`,
+      ids: ['7c7ac9a3-1b0e-4b6c-9d43-0a4e2f1c9f77', '0b5e2d11-93aa-4f0e-8c62-5a1f3e9d2b40', 'F3A9C1D2-0E4B-4A6C-8D7E-1B2C3D4E5F60'],
+    },
+    'a request id of sixteen hexadecimal digits': {
+      command: 'aws s3 cp build.zip s3://shop-releases/',
+      error: (id) => `Exit code 1\nupload failed: An error occurred (AccessDenied) when calling the PutObject operation (RequestID: ${id}): Access Denied`,
+      ids: ['4442587FB7D0A2F9', '9A1B03CC57E2D4F0', '0c3e9f1a2b4d6e80'],
+    },
+    'a digest': {
+      command: 'docker build -t shop .',
+      error: (id) => `Exit code 1\nfailed to solve: failed to compute cache key: sha256:${id}: "/dist": not found`,
+      ids: ['9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae', 'fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9'],
+    },
+    'a container id of twelve hexadecimal digits': {
+      command: 'docker run --name shop shop:latest',
+      error: (id) => `Exit code 125\ndocker: Error response from daemon: Conflict. The container name "/shop" is already in use by container "${id}".`,
+      ids: ['a1b2c3d4e5f6', '0f9e8d7c6b5a', '5d3c1b9a7f20'],
+    },
+  }
+
+  Object.entries(loops).forEach(([what, { command, error, ids }], n) => {
+    const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    for (const id of ids) agent.fail(command, { error: error(id) })
+    assert.equal(Object.values(agent.record().commands)[0].failures, 3, `${what}: three failures that differ only in it are one failure three times`)
+    assert.match(agent.refused(command, `${what}: so the fourth attempt is refused`), /3 identical attempts at this command have failed/, what)
+  })
+
+  // What is not such an id is still the error: none of these is set aside with them.
+  const other = {
+    'a status code': ['StatusCode: 403', 'StatusCode: 404'],
+    'a number of twelve digits, which is a count and no id': ['wrote 123456789012 bytes', 'wrote 123456789013 bytes'],
+    'a word of hexadecimal letters': ['unknown colour deadbeefcafe', 'unknown colour facefeedbeef'],
+    'a short commit id, which is the same from run to run': ['could not apply 3f2a1bc', 'could not apply 9d8e7f6'],
+  }
+  Object.entries(other).forEach(([what, [first, second]], n) => {
+    const agent = session(box, repo, `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, '0')}`)
+    agent.failed('make release', 2, { error: `Exit code 2\n${first}` })
+    agent.fail('make release', { error: `Exit code 2\n${second}` })
+    assert.equal(Object.values(agent.record().commands)[0].failures, 1, `${what}: a failure that differs in it is another failure, the first of its kind`)
+    assert.equal(agent.ask('make release'), null, `${what}: so the next attempt is let through`)
+  })
+})
