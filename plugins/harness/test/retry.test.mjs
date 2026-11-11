@@ -121,3 +121,20 @@ test('a different failing command still runs after the first is stopped, and is 
 
   assert.equal(session.bash('ls /nonexistent').refused, true, 'the first command is still stopped')
 })
+
+test('a new session starts at zero: a command another session was stopped on runs again, three times', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const earlier = claude(box, repo, { sessionId: 'aaaaaaaa-0000-4000-8000-000000000001' })
+  const later = claude(box, repo, { sessionId: 'bbbbbbbb-0000-4000-8000-000000000002' })
+
+  failing(earlier, 'ls /nonexistent', 3)
+  assert.equal(earlier.bash('ls /nonexistent').refused, true, 'the earlier session is stopped')
+
+  failing(later, 'ls /nonexistent', 3)
+  const fourth = later.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'the new session is stopped after three failures of its own')
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/, 'its count is its own three, not six')
+
+  assert.equal(earlier.bash('ls /nonexistent').refused, true, 'and the earlier session is still stopped')
+})
