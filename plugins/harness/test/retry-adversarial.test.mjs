@@ -1,0 +1,115 @@
+/**
+ * #9 · [Task] The same failing command is stopped after three attempts.
+ *
+ * An agent that keeps failing the same way is stopped and sent to a person,
+ * instead of trying the same thing again until the session is used up.
+ *
+ * What independent QA tried in order to get past the limit, or to be stopped
+ * by it for no reason. The hook script is run as Claude Code runs it, one
+ * process per event, with the fields seen live on 2.1.311.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
+const SESSION = '11111111-2222-4333-8444-555555555555'
+const NO_SUCH_FILE = 'Exit code 1\nls: /nonexistent: No such file or directory'
+
+/** Every line of the harness error log, parsed; empty when nothing was logged. */
+const logged = (box) => {
+  const log = join(box.harnessHome, 'logs', 'errors.log')
+  return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+}
+
+/**
+ * One session as Claude Code runs it. Every call is asked for first
+ * (`PreToolUse`) and the hook is then told how it ended, unless it refused.
+ *
+ * - `ask(command)` asks for a call and returns the reason it was refused
+ *   with, or `null` when it was let through.
+ * - `fail(command)` is a call that is let through and fails.
+ * - `end(command, response)` is a call that is let through and that Claude
+ *   Code reports as done (`PostToolUse`), with `response` as its
+ *   `tool_response`.
+ * - `refused(command)` asks for a call and requires a refusal.
+ * - `prompt(id, lines)` is a turn starting: the prompt hook first, and then
+ *   the lines Claude Code writes in the transcript for it.
+ * - `write(line)` appends one line to the session's transcript, which is a
+ *   file an agent with a shell can append to as well.
+ *
+ * `tool` and `input` are for a call that is not a plain Bash one.
+ */
+function session(box, cwd, sessionId = SESSION) {
+  const transcript = join(box.projects, 'project', `${sessionId}.jsonl`)
+  let calls = 0
+  let promptId = null
+
+  const hook = (name, more) => {
+    const payload = { session_id: sessionId, transcript_path: transcript, cwd, ...(promptId ? { prompt_id: promptId } : {}), permission_mode: 'bypassPermissions', hook_event_name: name, ...more }
+    const done = spawnSync(process.execPath, [RETRY_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+    assert.equal(done.status, 0, `the hook exits 0 whatever it decides; stderr: ${done.stderr}`)
+    return done.stdout
+  }
+  const call = (command, { tool = 'Bash', input = {} } = {}, id = `toolu_qa_${++calls}`) => ({ tool_name: tool, tool_input: { command, description: 'under test', ...input }, tool_use_id: id })
+  const asked = (command, options) => {
+    const made = call(command, options)
+    const out = hook('PreToolUse', made)
+    return { made, reason: out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null }
+  }
+  const write = (line) => {
+    mkdirSync(dirname(transcript), { recursive: true })
+    appendFileSync(transcript, `${JSON.stringify({ isSidechain: false, sessionId, cwd, version: '2.1.311', ...line })}\n`)
+  }
+
+  return {
+    transcript,
+    write,
+    ask: (command, options) => asked(command, options).reason,
+    fail(command, { error = NO_SUCH_FILE, ...options } = {}) {
+      const { made, reason } = asked(command, options)
+      assert.equal(reason, null, `\`${command}\` is let through`)
+      assert.equal(hook('PostToolUseFailure', { ...made, error, is_interrupt: false, duration_ms: 12 }), '', 'the hook only records how a call ended')
+    },
+    failed(command, times, options) {
+      for (let n = 0; n < times; n += 1) this.fail(command, options)
+    },
+    end(command, response, options) {
+      const { made, reason } = asked(command, options)
+      assert.equal(reason, null, `\`${command}\` is let through`)
+      assert.equal(hook('PostToolUse', { ...made, tool_response: response, duration_ms: 12 }), '', 'the hook only records how a call ended')
+    },
+    refused(command, why, options) {
+      const reason = asked(command, options).reason
+      assert.match(reason ?? 'the command was let through', /^Refused by the harness: this command was not run\./, why)
+      return reason
+    },
+    prompt(id, lines = []) {
+      promptId = id
+      assert.equal(hook('UserPromptSubmit', { prompt: 'under test' }), '', 'the prompt hook prints nothing')
+      for (const line of lines) write(line)
+    },
+    record: () => JSON.parse(readFileSync(join(box.harnessHome, 'retry', `${sessionId}.json`), 'utf8')),
+  }
+}
+
+test('a tool that is not Bash is never counted, even one that takes a command line: a shell tool from another plugin fails the same way four times and is not stopped, and the same line in Bash still has its three attempts', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const agent = session(box, repo)
+
+  // The fields of a Bash call, under another tool's name: only the name tells them apart.
+  for (const tool of ['mcp__shell__run', 'PowerShell', 'BashOutput', 'bash']) {
+    agent.failed('ls /nonexistent', 4, { tool }) // each of the four is let through, or `fail` says which was not
+    assert.equal(agent.ask('ls /nonexistent', { tool }), null, `${tool}: a fifth attempt is not refused either`)
+  }
+  assert.deepEqual(box.files(), [], 'nothing was counted: the harness home holds no file at all')
+
+  agent.failed('ls /nonexistent', 3)
+  assert.match(agent.refused('ls /nonexistent', 'the same line in Bash is stopped after three failures of its own'), /3 identical attempts at this command have failed/, 'three, and not the sixteen and more that other tools failed')
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
