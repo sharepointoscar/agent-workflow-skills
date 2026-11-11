@@ -26,14 +26,26 @@
 
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { harnessHome } from './home.mjs'
+import { readConfig } from './config.mjs'
+import { harnessHome, logError, tildify } from './home.mjs'
 import { readJson, withLock, writeJsonAtomic } from './store.mjs'
 
-/** How many times the same command may fail before the next identical attempt is refused. */
+/**
+ * How many times the same command may fail before the next identical attempt
+ * is refused, unless a person set another number under `retry` in the harness
+ * settings:
+ *
+ *   { "retry": { "limit": 3 } }
+ *
+ * A whole number of 1 or more, or `"off"` for no limit at all.
+ */
 export const DEFAULT_LIMIT = 3
+const OFF = 'off'
 
 const VERSION = 1
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /** Text on one line: every run of whitespace is one space. */
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -167,11 +179,79 @@ export function recordSuccess({ sessionId, toolUseId, cwd, command }) {
 }
 
 /**
+ * What one settings file says about the limit: `{ limit, problems }`, where
+ * `limit` is a number, `Infinity` for `"off"`, or `undefined` when the file
+ * sets none that can be used. A file that is missing or cannot be read says
+ * nothing here: `readConfig` has already said what is wrong with it.
+ */
+function limitIn(file) {
+  let settings = null
+  try {
+    settings = readJson(file)
+  } catch {
+    // Not JSON, or not readable: ignored whole, as the settings loader ignores it.
+  }
+  if (!isPlainObject(settings) || !Object.hasOwn(settings, 'retry')) return { problems: [] }
+
+  const named = tildify(file)
+  const retry = settings.retry
+  if (!isPlainObject(retry)) return { problems: [`"retry" in ${named} must be an object such as { "limit": ${DEFAULT_LIMIT} }, so it was ignored.`] }
+
+  const problems = Object.keys(retry)
+    .filter((key) => key !== 'limit')
+    .map((key) => `${named} has "retry.${key}", which is not a setting, so it does nothing. The only one is "retry.limit".`)
+  if (!Object.hasOwn(retry, 'limit')) return { problems }
+  if (retry.limit === OFF) return { limit: Infinity, set: retry.limit, problems }
+  if (Number.isSafeInteger(retry.limit) && retry.limit >= 1) return { limit: retry.limit, set: retry.limit, problems }
+  problems.push(`${named} sets "retry.limit" to ${JSON.stringify(retry.limit)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
+  return { problems }
+}
+
+/**
+ * The limit for the place a session is working in.
+ *
+ * Returns `{ limit, problems, files }`. The person-wide settings in the
+ * harness home set the limit, to any number or to `"off"` (`Infinity` here). A
+ * repository's own settings can only make it stricter: a repository file is
+ * something an agent working there can write, so it may lower the limit and
+ * never raise it or switch it off. `problems` is what was not used, as
+ * sentences, each already in the error log: a settings file that was ignored,
+ * a value that is not a limit, a repository asking for more. None of them
+ * loosens anything, so they go into the refusal, where the person who expected
+ * another limit will meet them. `files` is where the settings were read from.
+ *
+ * The settings loader merges the two files and does not say which file a
+ * value came from, so each file's `retry` is read here a second time.
+ */
+export function retryLimit(cwd) {
+  const { problems: ignored, files } = readConfig(cwd)
+  const person = limitIn(files.person)
+  const repo = files.repo ? limitIn(files.repo) : { problems: [] }
+  const problems = [...person.problems, ...repo.problems]
+
+  let limit = person.limit ?? DEFAULT_LIMIT
+  if (repo.limit !== undefined) {
+    if (repo.limit <= limit) limit = repo.limit
+    else problems.push(`${tildify(files.repo)} sets "retry.limit" to ${JSON.stringify(repo.set)}. A repository's settings can lower the limit, and never raise it or switch it off, so the limit stays at ${limit}.`)
+  }
+  for (const problem of problems) logError('retry', new Error(problem), { files })
+  return { limit, problems: [...ignored, ...problems], files }
+}
+
+/** What was not used in the settings, for the agent to pass on; empty when everything was. */
+function settingsNote({ problems, files }) {
+  if (!problems.length) return ''
+  const read = [files.person, files.repo].filter(Boolean).map(tildify).join(' and ')
+  return `\n\nThe harness settings hold something that was not used, and a setting that cannot be used never raises the limit or switches it off. Tell the person. Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
+}
+
+/**
  * What an agent reads in place of the result of an attempt that was refused.
  * `typed` is the line it asked for; the line that ran is shown beside it when
- * another hook had made it a different one.
+ * another hook had made it a different one. `limit`, `problems` and `files`
+ * are what `retryLimit` returned.
  */
-export function attemptRefused({ entry, typed, limit }) {
+export function attemptRefused({ entry, typed, limit, problems = [], files = {} }) {
   const one = entry.failures === 1
   const asked = oneLine(typed)
   return [
@@ -182,5 +262,5 @@ export function attemptRefused({ entry, typed, limit }) {
     ...(asked === entry.command ? [] : [`Ran as: ${entry.command}`]),
     `Last error: ${entry.last_error}`,
     'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach.',
-  ].join('\n')
+  ].join('\n') + settingsNote({ problems, files })
 }
