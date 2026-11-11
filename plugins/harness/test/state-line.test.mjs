@@ -134,3 +134,66 @@ test('on a detached HEAD with no HARNESS-TASK line nothing is filed, the agent i
 
   assert.deepEqual(box.files(), [], 'nothing filed, and nothing logged: there was no fault')
 })
+
+test('an agent whose HARNESS-TASK line names a repository it has no checkout of records into the one host folder that already holds that repository, so one task is one state file', (t) => {
+  // Ruling of 2026-11-11: state is keyed like the receipt, by host, owner and
+  // repository, and an agent with no known host follows the receipt's lookup
+  // (foldersHolding()).
+  const box = sandbox(t)
+  box.fakeGh({ issue: ISSUE_41 })
+  const shop = checkout(box, { branch: 'feat/7-tidy', detach: false })
+  recordState(box, shop, 'step', 'Tidying the receipt folder') // github.com/acme/shop now holds a record
+  const elsewhere = box.folder('elsewhere')
+  const paths = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
+  const asSession = { transcriptPath: paths.main, sessionId: SESSION }
+
+  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', asSession).text, 'Decision recorded for issue #41 in github.com/acme/shop.')
+  assert.deepEqual(box.files(), ['state/github.com/acme/shop/41.json', 'state/github.com/acme/shop/7.json'])
+  assert.deepEqual(box.ghCalls().at(-1).args, ['issue', 'view', '41', '--repo', 'github.com/acme/shop', '--json', 'title,body'], 'the title is asked of the host it is filed under, by name, with no checkout to ask from')
+  assert.equal(readState(box, 'github.com', 'acme', 'shop', '41.json').issue_info.title, '[Task] Rename the receipt command')
+
+  // The session is handed that record, and an agent in a checkout on the issue's branch adds to the same file.
+  assert.match(startContext(box, elsewhere, paths.main, 'resume'), /^Task: issue #41 · "\[Task\] Rename the receipt command", repository github\.com\/acme\/shop$/m)
+  box.git(shop, 'checkout', '-q', '-b', 'feat/41-rename-receipt')
+  recordState(box, shop, 'step', 'Renaming the command')
+  assert.deepEqual(box.files(), ['state/github.com/acme/shop/41.json', 'state/github.com/acme/shop/7.json'], 'still one file for the task')
+  assert.match(callTool(box, elsewhere, 'show', {}, asSession).text, /^- Current step: Renaming the command /m)
+})
+
+test('a line naming a repository that no host folder holds is filed under owner and name alone, and GitHub is not asked on a host nobody named', (t) => {
+  // Ruling of 2026-11-11, as above: with no host found, none is guessed.
+  const box = sandbox(t)
+  box.fakeGh({ issue: ISSUE_41 })
+  const elsewhere = box.folder('elsewhere')
+  const paths = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
+
+  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', { transcriptPath: paths.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in acme/shop.')
+  assert.deepEqual(box.files(), ['state/acme/shop/41.json'])
+  assert.deepEqual(box.ghCalls(), [], 'gh would have asked github.com, which nothing named')
+  const { issue_info: info } = readState(box, 'acme', 'shop', '41.json')
+  assert.equal(info.title, null)
+  assert.equal(info.error, 'the HARNESS-TASK line names no host and no checkout of the repository was found, so GitHub was not asked')
+  assert.match(startContext(box, elsewhere, paths.main, 'resume'), /^Task: issue #41 \(its title and use case are not known: the HARNESS-TASK line names no host and no checkout of the repository was found, so GitHub was not asked when this record was started\), repository acme\/shop$/m)
+})
+
+test('a line naming a repository that two host folders hold is filed under owner and name alone, and a line that names its host is filed under that host', (t) => {
+  // Ruling of 2026-11-11, as above: of two hosts none is guessed; a host the line names is the host.
+  const box = sandbox(t)
+  box.fakeGh({ issue: ISSUE_41 })
+  const elsewhere = box.folder('elsewhere')
+  const onGitHub = box.repo('shop-a', 'feat/7-tidy')
+  box.git(onGitHub, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  const onIBM = box.repo('shop-b', 'feat/8-tidy')
+  box.git(onIBM, 'remote', 'add', 'origin', 'git@github.ibm.com:acme/shop.git')
+  recordState(box, onGitHub, 'step', 'Tidying on github.com')
+  recordState(box, onIBM, 'step', 'Tidying on github.ibm.com')
+
+  const bare = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded with no host named', { transcriptPath: bare.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in acme/shop.')
+
+  const hosted = session(box, elsewhere, 'HARNESS-TASK github.ibm.com/acme/shop#41\nRename the receipt command.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded on the host the line names', { transcriptPath: hosted.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in github.ibm.com/acme/shop.')
+  assert.deepEqual(box.ghCalls().at(-1).args, ['issue', 'view', '41', '--repo', 'github.ibm.com/acme/shop', '--json', 'title,body'])
+
+  assert.deepEqual(box.files(), ['state/acme/shop/41.json', 'state/github.com/acme/shop/7.json', 'state/github.ibm.com/acme/shop/41.json', 'state/github.ibm.com/acme/shop/8.json'])
+})
