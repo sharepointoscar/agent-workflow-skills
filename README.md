@@ -467,6 +467,100 @@ which lets the action proceed and logs if the handler breaks, and the answers a 
 `pass()`. `lib/config.mjs` has `loadConfig(cwd)`, the two settings files merged into one object,
 with a top-level key for each concern.
 
+### Approval gates
+
+Some commands cost the person, not the agent, when they were a mistake. A hook reads every Bash
+command before it runs, in the session and in every subagent, and holds those. A gate set to `ask`
+makes Claude Code prompt the person in any permission mode, bypass included; in a run with nobody
+there to answer, the command does not run and the agent is told to wait for a person. A gate set to
+`block` refuses the command, and there is nothing to approve.
+
+| Gate | Ships as | What is held |
+|---|---|---|
+| `pr-merge` | `ask` | `gh pr merge` |
+| `issue-close` | `ask` | `gh issue close` |
+| `pr-create` | `ask` | `gh pr create`, and `gh pr new`, which gh takes for it |
+| `card-done` | `ask` | a project card moved to a column whose name holds the word Done |
+| `force-push` | `ask` | `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror` or a `+refspec` |
+| `reset-hard-default-branch` | `ask` | `git reset --hard` when the repository is on its default branch |
+| `terraform-destroy` | `ask` | `terraform destroy`, and `terraform apply -destroy` |
+| `terraform-state-rm` | `ask` | `terraform state rm` |
+| `kubectl-delete-namespace` | `ask` | `kubectl delete` of a `namespace`, `namespaces` or `ns` |
+| `push-default-branch` | `block` | a `git push` that would land on the repository's default branch |
+| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch and level with its upstream |
+| `harness-settings` | `block` | a Bash line that would change the person-wide settings file below |
+
+The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
+clone. A clone with no record of it has `main` and `master` both protected. A push is judged by
+where it would land: `git push origin main`, `git push origin HEAD:main`, `git push origin
+feat/x:main` and a bare `git push` while on the default branch are refused; `git push origin
+feat/x` runs.
+
+A card is moved by ids, which do not say which column they stand for. For `gh project item-edit
+--field-id … --single-select-option-id …`, and for `gh api graphql` with the mutation
+`updateProjectV2ItemFieldValue` typed on the line, the hook asks GitHub which options the field
+has, with one read, and holds the command when the option is a Done column. A move to In progress
+or In review runs.
+
+The same spellings are read as for the mechanical rules: behind `cd`, in a chain, under `rtk`,
+`env`, `command`, `bash -c`, `eval`, inside `$(…)`, with `git -C` and `gh -R`. Text that only
+mentions a command, in an `echo`, a commit message or a heredoc, is not a command.
+
+**Production commands** differ by project, so each repository lists its own, in
+`.claude/harness.json`. With no list, nothing is treated as a deploy.
+
+```json
+{ "gates": { "production_commands": ["./scripts/deploy.sh prod", "terraform apply"] } }
+```
+
+A command is an entry of the list when it runs the same program and carries the entry's other
+words, in order: `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`, and
+`bash scripts/deploy.sh prod` is the entry `./scripts/deploy.sh prod`.
+
+**Changing a gate.** Only the person-wide file, `~/.claude/harness/config.json`, can soften a gate
+or switch it off:
+
+```json
+{ "gates": { "pr-create": "off", "push-default-branch": "ask" } }
+```
+
+A repository's `.claude/harness.json` can make a gate stricter for itself (`"pr-merge": "block"`)
+and never softer, because an agent working in the repository can write that file. A softer mode
+there is ignored, and the prompt says so. A setting that cannot be used never switches a gate off.
+
+A gate that has recognised a command and cannot judge it holds it for a person and never lets it
+through: a branch or an id made when the line runs, `git` not answering, GitHub out of reach, a
+`git pull` earlier on the same line as a deploy. The prompt then reads "Could not be judged" and
+says why. A fault before any gate has recognised a command lets the command run and writes one
+line to `~/.claude/harness/logs/errors.log`.
+
+When a mechanical rule and a gate both answer the same command, as for `gh pr merge 1 --squash`,
+Claude Code takes the refusal: the person sees the rule's refusal and no prompt.
+
+What the gates do not see:
+
+- **What a script, a Makefile target, an alias, `xargs`, `sudo` or `ssh` goes on to run**, a script
+  fed to a shell on its standard input, and a program whose name is made when the line runs. Only
+  what is spelled out on the command line is read.
+- **GitHub reached any other way:** `gh api` used to merge, close or open a pull request, `curl`,
+  a GitHub tool from an MCP server, the website. Branch protection on the server is the control
+  that holds whatever the client does.
+- **Tools other than Bash.** The Write and Edit tools can change the person-wide settings file.
+- **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, `kubectl delete
+  -f` on a manifest that holds a namespace, a plan file saved by `terraform plan -destroy`.
+- **A hook that cannot start or runs out of time.** Claude Code then lets the command run.
+
+Things that look wrong and aren't:
+
+- **`git push origin feat/x` runs.** Only a push that lands on the default branch is refused.
+- **`gh pr view`, `gh issue list` and `terraform plan -destroy` run with no prompt.** They change
+  nothing.
+- **A move to In progress was held.** GitHub could not be asked which column the id stands for, or
+  the id was a shell variable. Type the id itself on the line.
+- **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
+  the line runs, nothing can know that the pull will leave the branch level.
+- **"Level with its upstream" is as of the last fetch.** The hook does not fetch.
+
 ### Settings
 
 | Environment variable | Does | Default |
