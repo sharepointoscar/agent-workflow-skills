@@ -24,7 +24,7 @@ import { harnessHome } from '../lib/home.mjs'
 import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
 import { renderSummary } from '../lib/summary.mjs'
-import { issueFromBranch, taskFor } from '../lib/task.mjs'
+import { NoTask, issueFromBranch, taskFor } from '../lib/task.mjs'
 
 const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
        show-receipt.mjs --args-stdin
@@ -81,7 +81,13 @@ function chosenTask() {
   return { key: issue === null ? named : String(issue), issue, branch: number ? null : named }
 }
 
-const task = chosenTask()
+let task
+try {
+  task = chosenTask()
+} catch (error) {
+  if (!(error instanceof NoTask)) throw error
+  fail(`${error.message}\nTo see a receipt from here, name the task: an issue number (7 or #7) or a branch name.`)
+}
 const file = receiptPath(harnessHome(), ctx.name, task.key)
 let receipt
 try {

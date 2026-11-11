@@ -2,7 +2,7 @@
  * Which task a piece of work belongs to.
  *
  * The task is the GitHub issue the branch is named for. A branch named for no
- * issue is its own task, under its own name.
+ * issue is its own task, under its own name. A detached HEAD names no task.
  */
 
 import { createHash } from 'node:crypto'
@@ -35,13 +35,25 @@ export function issueFromBranch(branch) {
 }
 
 /**
+ * Thrown when work cannot be filed because nothing names its task. It is a
+ * reason, not a fault: a hook logs it and writes nothing.
+ */
+export class NoTask extends Error {
+  name = 'NoTask'
+}
+
+/** What is said, and logged, when HEAD is on no branch and no `HARNESS-TASK` line names the task. */
+export const DETACHED = 'HEAD is on no branch (a detached HEAD), so nothing here names a task, and the work is not filed under a commit. Work done here is filed only when its prompt or brief starts with a HARNESS-TASK line.'
+
+/**
  * The task for a repository context from `repoContext()`.
  *
- * `key` is what the task is filed under: the issue number, or the branch name,
- * or `detached-<commit>` when HEAD is on no branch.
+ * `key` is what the task is filed under: the issue number, or the branch
+ * name. On a detached HEAD there is no branch and so no task: `NoTask` is
+ * thrown, and nothing is filed.
  */
-export function taskFor({ branch, head }) {
-  if (!branch) return { key: `detached-${(head ?? 'no-commit').slice(0, 12)}`, issue: null, branch: null }
+export function taskFor({ branch }) {
+  if (!branch) throw new NoTask(DETACHED)
   const issue = issueFromBranch(branch)
   return { key: issue === null ? branch : String(issue), issue, branch }
 }

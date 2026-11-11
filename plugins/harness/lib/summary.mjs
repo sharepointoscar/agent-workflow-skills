@@ -27,7 +27,7 @@ function headline(receipt, issue) {
   if (receipt.branch) {
     return [`Change receipt for branch ${receipt.branch}`, 'No issue number was found in the branch name, so this receipt is filed under the branch name.']
   }
-  return [`Change receipt for ${receipt.task}`, 'HEAD was on no branch, so no issue number was found and this receipt is filed under the commit.']
+  return [`Change receipt for ${receipt.task}`]
 }
 
 /** What the independent agents reported on their handoff lines. */

@@ -21,19 +21,33 @@ import { harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { buildRun, didWork, isReceipt, localize, mergeReceipt, receiptPath, rulesVersion } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
-import { taskFor } from '../lib/task.mjs'
+import { NoTask, taskFor } from '../lib/task.mjs'
 import { listSubagents } from '../lib/transcript.mjs'
 
-observe('receipt', (input) => {
-  if (input.hook_event_name === 'Stop') onStop(input)
-  else if (input.hook_event_name === 'SubagentStop') onSubagentStop(input)
-})
+let event = null
+
+/**
+ * The task of the place `ctx`, or `null` when nothing there names one, as on
+ * a detached HEAD. That is not a failure of the hook: the reason is logged,
+ * once for each place however many agents worked there, and nothing is filed.
+ */
+const notFiled = new Set()
+function taskOf(ctx) {
+  try {
+    return taskFor(ctx)
+  } catch (error) {
+    if (!(error instanceof NoTask)) throw error
+    if (!notFiled.has(ctx.root)) logError('receipt', error, { event, repository: ctx.name, root: ctx.root, note: 'no receipt was written for the work done here' })
+    notFiled.add(ctx.root)
+    return null
+  }
+}
 
 /** The session's own agent stopped: record its run and refresh its subagents'. */
 function onStop(input) {
   const ctx = repoContext(input.cwd)
   if (!ctx) return // not in a git repository: there is no task to file the work under
-  const task = taskFor(ctx)
+  const task = taskOf(ctx)
 
   const main = buildRun({
     transcriptPath: input.transcript_path,
@@ -47,14 +61,14 @@ function onStop(input) {
 
   // One receipt per task: the session's own first, then one for each other
   // place a subagent of this session worked in.
-  const own = { ctx, task, runs: [main.run] }
-  const receipts = new Map([[receiptPath(harnessHome(), ctx.name, task.key), own]])
+  const own = task ? { ctx, task, runs: [main.run] } : null
+  const receipts = new Map(own ? [[receiptPath(harnessHome(), ctx.name, task.key), own]] : [])
   const placeOf = placer(input.cwd, ctx)
   for (const subagent of listSubagents(input.transcript_path)) {
     const built = buildRun({ transcriptPath: subagent.path, role: 'subagent', sessionId: input.session_id, agentId: subagent.agentId, agentType: subagent.agentType })
     const place = built.found ? placeOf(built.cwd) : null
-    if (!place) continue
-    const there = taskFor(place)
+    const there = place ? taskOf(place) : null
+    if (!there) continue
     const file = receiptPath(harnessHome(), place.name, there.key)
     if (!receipts.has(file)) receipts.set(file, { ctx: place, task: there, runs: [] })
     receipts.get(file).runs.push(built.run)
@@ -82,8 +96,8 @@ function onSubagentStop(input) {
   if (!built.found) throw new Error(`subagent transcript not found: ${input.agent_transcript_path}`)
 
   const ctx = (built.cwd && built.cwd !== input.cwd ? repoContext(built.cwd) : null) ?? repoContext(input.cwd)
-  if (!ctx) return
-  save(ctx, taskFor(ctx), [built.run])
+  const task = ctx ? taskOf(ctx) : null
+  if (task) save(ctx, task, [built.run])
 }
 
 /**
@@ -146,3 +160,10 @@ function save(ctx, task, runs) {
     writeJsonAtomic(file, receipt)
   })
 }
+
+// Last, once everything above is defined: this runs the hook and ends the process.
+observe('receipt', (input) => {
+  event = input.hook_event_name ?? null
+  if (event === 'Stop') onStop(input)
+  else if (event === 'SubagentStop') onSubagentStop(input)
+})
