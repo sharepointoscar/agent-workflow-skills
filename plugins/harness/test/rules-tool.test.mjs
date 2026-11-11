@@ -111,3 +111,42 @@ test('a path that only starts with a dot is not the bare dot: `git add .gitignor
   }
   assert.deepEqual(staged(box, repo), ['.github/workflows/ci.yml', '.gitignore', 'src/a.py'])
 })
+
+test('staging everything is refused wherever it sits in the line and however it is spelled, and nothing else about `git add` is', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  mkdirSync(join(repo, 'src'))
+  write(join(repo, 'a.txt'))
+
+  const refused = [
+    'cd src && git add .',
+    'rtk git add .',
+    'rtk proxy git add -A',
+    'env A=b git add .',
+    'A=b git add --all',
+    'git status && git add . && git commit -m "everything"',
+    'git status; git add -A',
+    'git status\ngit add .',
+    '(cd src && git add .)',
+    'bash -c "git add ."',
+    'git -C src add .',
+    '/usr/bin/git add .',
+    'git add -- .',
+    'git add ./',
+    'git add -Av',
+    'git add -vA',
+    'git add a.txt .',
+    'git add . a.txt',
+    'git add --all -- src',
+    'git stage .',
+    'git add . 2>&1 | tail -3',
+  ]
+  for (const command of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`git-add-all`/, command)
+  }
+
+  const allowed = ['git add a.txt', 'git add src/', 'git add -u', 'git add -p a.txt', 'git add -N a.txt', 'git add "$FILE"', 'git add *.txt', 'git add -- a.txt', 'git add ..hidden', 'git add .a', 'git status', 'git diff .', 'git log -A1 .', 'git commit -m "x" .']
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+})
