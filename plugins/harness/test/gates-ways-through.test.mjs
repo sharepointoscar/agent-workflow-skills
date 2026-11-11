@@ -558,3 +558,17 @@ test('a word the shell builds from braces is not read as it is typed: `git push 
     assertFree(box, repo, command)
   }
 })
+
+test('a push that names the default branch in full is refused whatever else on the line is made as it runs: `git push origin main $EXTRA` is not softened to a prompt', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // What a person can count on: a push to the default branch is refused, never offered to them for approval because the line also carries a variable.
+  for (const command of ['git push origin main $EXTRA', 'git push origin main "$EXTRA"', 'git push "$REMOTE" main', 'git push $FLAGS origin HEAD:main', 'git push origin feat/x:main "$TAG"', 'git push origin main {,}', 'git push origin +main $EXTRA']) {
+    assertRefused(box, repo, command, 'push-default-branch')
+  }
+  // A push whose own branch is made as the line runs is still held, since nothing of where it lands is typed.
+  for (const command of ['git push origin "$BRANCH"', 'git push origin feat/x $EXTRA', 'git push "$REMOTE"']) {
+    assert.match(assertHeld(box, repo, command, 'push-default-branch').reason, /Could not be judged: /, command)
+  }
+})
