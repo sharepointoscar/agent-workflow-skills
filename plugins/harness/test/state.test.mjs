@@ -135,6 +135,37 @@ test('the state is filed under the same task as the receipt, so every branch nam
   assert.match(record(box, repo, 'show').stdout, /^State of branch chore\/tidy-docs\nNo issue number was found in the branch name/)
 })
 
+test('the state is kept under the owner and the name of the repository, so two repositories of the same name never share a record', (t) => {
+  const box = sandbox(t)
+  // No remote: kept under the name of its folder. That is also where every
+  // repository called `shop` was kept before states were filed by owner.
+  const local = box.repo('shop', 'feat/10-state-probe')
+  record(box, local, 'decision', 'Decided in the repository that has no remote')
+  assert.deepEqual(box.files(), ['state/shop/10.json'])
+  const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
+
+  // Two repositories called `shop` on their remotes, under two owners. The remote is read, never fetched.
+  const acme = box.repo('checkout-one', 'feat/10-state-probe')
+  const globex = box.repo('checkout-two', 'feat/10-state-probe')
+  box.git(acme, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  box.git(globex, 'remote', 'add', 'origin', 'git@github.com:globex/shop.git')
+
+  const none = state(box, acme, 'show', '--offline')
+  assert.equal(none.status, 1, 'the record kept by name alone is not taken for this repository\'s')
+  assert.match(none.stderr, /^No state recorded yet for issue #10 in acme\/shop\. /)
+  assert.ok(none.stderr.includes(stateFile(box, 'acme/shop', '10')), 'and the person is told where it was looked for')
+
+  assert.match(record(box, acme, 'decision', 'Decided in the first repository').stdout, /^Decision recorded for issue #10 in acme\/shop\.\n$/)
+  record(box, globex, 'decision', 'Decided in the second repository')
+
+  assert.deepEqual(box.files(), ['state/acme/shop/10.json', 'state/globex/shop/10.json', 'state/shop/10.json'])
+  assert.deepEqual(texts(readState(box, 'acme/shop', '10').decisions), ['Decided in the first repository'])
+  assert.deepEqual(texts(readState(box, 'globex/shop', '10').decisions), ['Decided in the second repository'])
+  assert.equal(readState(box, 'acme/shop', '10').repo, 'acme/shop', 'the record names the repository the way it is filed')
+  assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before, 'the record kept by name alone is byte for byte what it was')
+  for (const folder of ['state/acme', 'state/acme/shop']) assert.equal(statSync(join(box.harnessHome, folder)).mode & 0o777, 0o700, `${folder} is for its owner alone`)
+})
+
 test('the state file and the folders made for it can be read by their owner alone', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')

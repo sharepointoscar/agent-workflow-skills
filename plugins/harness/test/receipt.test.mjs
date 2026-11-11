@@ -673,3 +673,63 @@ test('a receipt damaged deep inside one entry is rebuilt at the next stop too, a
   assert.equal(logged.at(-1).note, 'the existing receipt could not be read and was rebuilt from this stop', 'and the log says what happened to the old one')
   assert.equal(box.command(repo, ['--offline']).status, 0)
 })
+
+const OTHER_SESSION = '22222222-3333-4444-8555-666666666666'
+const THIRD_SESSION = '33333333-4444-4555-8666-777777777777'
+
+test('two repositories with the same name under different owners keep separate receipts, and a worktree of one files beside it', (t) => {
+  // The owner comes from the `origin` remote, which is only read, never fetched.
+  const box = sandbox(t)
+  const acme = box.repo('checkout-one', 'feat/7-receipt-probe')
+  const globex = box.repo('checkout-two', 'feat/7-receipt-probe')
+  box.git(acme, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  box.git(globex, 'remote', 'add', 'origin', 'git@github.com:globex/shop.git')
+
+  ended(shortSession(box, acme, 'feat/7-receipt-probe').stop())
+  ended(shortSession(box, globex, 'feat/7-receipt-probe', { sessionId: OTHER_SESSION }).stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/globex/shop/7.json'], 'one receipt each, under owner and name')
+  const one = box.readReceipt('receipts/acme/shop/7.json')
+  const two = box.readReceipt('receipts/globex/shop/7.json')
+  assert.deepEqual(one.session_ids, [SESSION], 'the first holds only the work done in the first repository')
+  assert.deepEqual(two.session_ids, [OTHER_SESSION])
+  assert.deepEqual([one.repo, one.remote], ['acme/shop', 'acme/shop'])
+  assert.deepEqual([two.repo, two.remote], ['globex/shop', 'globex/shop'])
+
+  const worktree = join(box.root, 'checkout-one.worktrees', '8-other')
+  box.git(acme, 'worktree', 'add', '-q', '-b', 'fix/8-other', worktree)
+  ended(shortSession(box, worktree, 'fix/8-other', { sessionId: THIRD_SESSION }).stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/acme/shop/8.json', 'receipts/globex/shop/7.json'])
+
+  const shown = box.command(globex, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Repository: globex\/shop, branch feat\/7-receipt-probe$/m)
+  assert.match(shown.stdout, /^- Sessions: 1,/m, 'the command reads the receipt of the repository it is run in')
+
+  const others = (relative) => statSync(join(box.harnessHome, relative)).mode & 0o077
+  for (const folder of ['receipts/acme', 'receipts/acme/shop']) assert.equal(others(folder), 0, `the folder ${folder} is closed to others`)
+})
+
+test('a repository with no remote keeps the folder it was filed in, and a receipt filed by name alone is neither read nor changed for a repository that has an owner', (t) => {
+  const box = sandbox(t)
+  // No remote: filed under the name of its folder. That is also where every
+  // repository called `shop` was filed before receipts were kept by owner.
+  const local = box.repo('shop', 'feat/7-receipt-probe')
+  ended(shortSession(box, local, 'feat/7-receipt-probe').stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+  const before = readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8')
+
+  // Another repository, called `shop` on its remote.
+  const owned = box.repo('elsewhere', 'feat/7-receipt-probe')
+  box.git(owned, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  const asked = box.command(owned, ['--offline'])
+  assert.equal(asked.status, 1)
+  assert.match(asked.stderr, /^No receipt yet for #7 in acme\/shop\. /, 'the receipt filed by name alone is not taken for this repository\'s')
+  assert.ok(asked.stderr.includes(join(box.harnessHome, 'receipts', 'acme', 'shop', '7.json')), 'and the person is told where it was looked for')
+
+  ended(shortSession(box, owned, 'feat/7-receipt-probe', { sessionId: OTHER_SESSION }).stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/shop/7.json'])
+  assert.deepEqual(box.readReceipt('receipts/acme/shop/7.json').session_ids, [OTHER_SESSION], 'nothing was carried over from the other file')
+  assert.equal(readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8'), before, 'which is byte for byte what it was')
+})

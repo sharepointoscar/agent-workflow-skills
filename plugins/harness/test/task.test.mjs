@@ -83,3 +83,37 @@ test('a name too long for one file name is shortened without two names ever shar
   assert.equal(decodeURIComponent(fileSafe(fits)), fits)
   assert.throws(() => decodeURIComponent(fileSafe(long)), URIError, 'a shortened name is not the encoding of any other name')
 })
+
+test('a repository is filed in a folder for its owner and one inside it for its name, and a repository with no remote in the one folder named for it', async () => {
+  const { repoFolders } = await import('../lib/task.mjs')
+  const { receiptPath } = await import('../lib/receipt.mjs')
+  const { statePath } = await import('../lib/state.mjs')
+  assert.equal(typeof repoFolders, 'function', 'receipts and state ask one place where a repository is filed')
+
+  assert.deepEqual(repoFolders('acme/shop'), ['acme', 'shop'])
+  assert.deepEqual(repoFolders('shop'), ['shop'])
+  assert.equal(receiptPath('/home', 'acme/shop', '7'), '/home/receipts/acme/shop/7.json')
+  assert.equal(receiptPath('/home', 'shop', '7'), '/home/receipts/shop/7.json')
+  assert.equal(statePath('/home', 'acme/shop', '10'), '/home/state/acme/shop/10.json', 'the state is filed the same way as the receipt')
+  assert.equal(statePath('/home', 'shop', '10'), '/home/state/shop/10.json')
+
+  // A name never gives more than two folders, and none of them can climb out.
+  for (const name of ['a/b/c', '../../../etc/passwd', '..', '.', '/absolute', 'trailing/', 'a//b', '~/home', 'a\\b', 'x; rm -rf ~', 'nul\0byte']) {
+    const folders = repoFolders(name)
+    assert.ok(folders.length === 1 || folders.length === 2, `${JSON.stringify(name)} is one or two folders`)
+    for (const folder of folders) assert.ok(folder && folder !== '.' && folder !== '..' && !/[/\\\0]/.test(folder), `${JSON.stringify(folder)} is one plain folder name`)
+  }
+  assert.deepEqual(repoFolders('a/b/c'), ['a%2Fb', 'c'], 'what is before the last slash is the owner')
+
+  // A folder is never the file of a task. Without this, the repository
+  // `acme/7.json` and task 7 of a repository with no remote in a folder
+  // called `acme` would both want `receipts/acme/7.json`.
+  assert.deepEqual(repoFolders('acme/7.json'), ['acme', '7%2Ejson'])
+  assert.deepEqual(repoFolders('notes.json'), ['notes%2Ejson'])
+  assert.notEqual(receiptPath('/home', 'acme/7.json', 'x').split('/').slice(0, 5).join('/'), receiptPath('/home', 'acme', '7'))
+  for (const name of ['acme/7.json', 'acme/7.json.lock', 'notes.JSON']) {
+    const folder = repoFolders(name).at(-1)
+    assert.doesNotMatch(folder, /\.json/i, `${folder} cannot be a task's file, its lock or its temporary file`)
+    assert.equal(decodeURIComponent(folder), name.split('/').pop(), 'and the name can still be read back')
+  }
+})
