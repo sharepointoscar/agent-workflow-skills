@@ -473,7 +473,9 @@ Some commands leave the person, not the agent, to live with a mistake. A hook re
 command before it runs, in the session and in every subagent, and holds those. A gate set to `ask`
 makes Claude Code prompt the person in any permission mode, bypass included; in a run with nobody
 there to answer, the command does not run and the agent is told to wait for a person. A gate set to
-`block` refuses the command, and there is nothing to approve.
+`block` refuses the command, and there is nothing to approve. The same hook reads the path of every
+file the Write, Edit, MultiEdit and NotebookEdit tools are about to write, for one gate:
+`harness-settings`.
 
 | Gate | Ships as | What is held |
 |---|---|---|
@@ -487,8 +489,8 @@ there to answer, the command does not run and the agent is told to wait for a pe
 | `terraform-state-rm` | `ask` | `terraform state rm` |
 | `kubectl-delete-namespace` | `ask` | `kubectl delete` of a `namespace`, `namespaces` or `ns` |
 | `push-default-branch` | `block` | a `git push` that would land on the repository's default branch |
-| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch and level with its upstream |
-| `harness-settings` | `block` | a Bash line that would change the person-wide settings file below |
+| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with its upstream, with everything committed |
+| `harness-settings` | `block` | a write to the person-wide settings file below, by a file tool or a Bash line, and a Bash line that moves, removes or replaces the harness home |
 
 The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
 clone. A clone with no record of it has `main` and `master` both protected. A push is judged by
@@ -517,6 +519,12 @@ A command is an entry of the list when it runs the same program and carries the 
 words, in order: `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`, and
 `bash scripts/deploy.sh prod` is the entry `./scripts/deploy.sh prod`.
 
+A production command runs on three conditions: the repository is on its default branch, the branch
+is level with its upstream, and nothing in the tree is uncommitted. A tracked file that is changed,
+staged or removed counts, and so does a new file the repository does not ignore, because a build
+takes its files from the disk and not from the branch. The refusal names the first eight files and
+counts the rest. An ignored file does not count.
+
 **Changing a gate.** Only the person-wide file, `~/.claude/harness/config.json`, can soften a gate
 or switch it off:
 
@@ -527,6 +535,15 @@ or switch it off:
 A repository's `.claude/harness.json` can make a gate stricter for itself (`"pr-merge": "block"`)
 and never softer, because an agent working in the repository can write that file. A softer mode
 there is ignored, and the prompt says so. A setting that cannot be used never switches a gate off.
+
+An agent cannot change the person-wide file. The file tools are refused for any path that leads to
+it, and a path is judged by where it leads, not by how it is written: through `..`, through a link
+to the file or to the harness home, by a second name for the same file, and in other letter case,
+it ends at the same refusal. A Bash line is refused when it names the file and does more than read
+it, and when it hands the harness home itself to a program that can move, remove or replace it
+(`mv`, `rm -rf`, `ln -sfn`, `cp -R`), since a directory swapped for another is a settings file
+rewritten. Reading the file, looking inside the harness home, and changing anything in it but the
+settings are not refused. The person can switch this gate off in that same file.
 
 A gate that has recognised a command and cannot judge it holds it for a person and never lets it
 through: a branch or an id made when the line runs, `git` not answering, GitHub out of reach, a
@@ -545,7 +562,10 @@ What the gates do not see:
 - **GitHub reached any other way:** `gh api` used to merge, close or open a pull request, `curl`,
   a GitHub tool from an MCP server, the website. Branch protection on the server is the control
   that holds whatever the client does.
-- **Tools other than Bash.** The Write and Edit tools can change the person-wide settings file.
+- **A write to the person-wide settings that is not spelled out.** In a Bash line: a path made
+  when the line runs, a pattern such as `harness/*`, a directory above the harness home being
+  moved, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
+  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, `kubectl delete
   -f` on a manifest that holds a namespace, a plan file saved by `terraform plan -destroy`.
 - **A hook that cannot start or runs out of time.** Claude Code then lets the command run.
@@ -560,6 +580,10 @@ Things that look wrong and aren't:
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
 - **"Level with its upstream" is as of the last fetch.** The hook does not fetch.
+- **A deploy from the default branch was refused with nothing to push.** A file in the tree is not
+  committed, and the refusal names it. Commit it, remove it, or have the repository ignore it.
+- **`ls ~/.claude/harness` runs and `tar czf backup.tgz ~/.claude/harness` is refused.** A program
+  that is handed the harness home has to be one that is known to leave a directory as it found it.
 
 ### Settings
 
