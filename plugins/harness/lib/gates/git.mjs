@@ -19,6 +19,12 @@
  * that rewrite or remove it are refused under the push gate: see
  * `rewritesDefault` and `forgetsDefault`. The file behind the record is not
  * watched.
+ *
+ * Whether a push would move the default branch, and whether a branch is level
+ * with its upstream, are read from `refs/remotes/<remote>/<branch>`: what the
+ * clone remembers of its remote. A fetch from the remote writes that, and so
+ * does a push to it. The commands that write it by hand are refused under the
+ * push gate too: see `forgesRemote`.
  */
 
 import { existsSync } from 'node:fs'
@@ -528,6 +534,42 @@ function rewritesDefault(call) {
   return call.subcommand === 'update-ref' && record !== -1
 }
 
+/** The options of `update-ref`, `symbolic-ref`, `fetch` and `pull` whose next word is their value, and so neither a ref nor a repository. */
+const WRITES_REFS_OPTIONS_WITH_VALUE = new Set(['-m', '--depth', '--deepen', '--shallow-since', '--shallow-exclude', '-j', '--jobs', '--upload-pack', '-o', '--server-option', '--negotiation-tip', '--refmap', '--filter', '--recurse-submodules-default', '-s', '--strategy', '-X', '--strategy-option', '--receive-pack', '--exec', '--repo', '--push-option'])
+/** A ref that is the clone's memory of a branch on a remote, and the remote it is the memory of. */
+const REMEMBERED = /^refs\/remotes\/([^/]+)\/./
+
+/**
+ * Whether `call` would write by hand what the clone remembers of a remote:
+ * `true`, `false`, or `'unread'` when the refs are handed to it on its input.
+ * That is `git update-ref` and `git symbolic-ref` given a ref under
+ * `refs/remotes/` to set, and a `git fetch`, `git pull` or `git push` whose
+ * refspec ends there without the repository being the remote of that name.
+ * Removing such a ref forges nothing: a branch with no memory of its remote
+ * is level with nothing.
+ */
+function forgesRemote(call) {
+  const named = []
+  for (let i = 0; i < call.args.length; i += 1) {
+    if (call.args[i].exact && WRITES_REFS_OPTIONS_WITH_VALUE.has(call.args[i].text)) i += 1
+    else if (!typedStart(call.args[i]).startsWith('-')) named.push(call.args[i])
+  }
+  const flagged = (...flags) => call.args.some((arg) => arg.exact && flags.includes(arg.text))
+  if (call.subcommand === 'update-ref' && flagged('--stdin')) return 'unread'
+  if (!named.length) return false
+  // The record of the default branch is under `refs/remotes/` too, and has a refusal of its own: see `rewritesDefault`.
+  const remembered = named[0].exact && REMEMBERED.test(named[0].text) && !DEFAULT_RECORD.test(named[0].text)
+  if (call.subcommand === 'update-ref') return remembered && !flagged('-d', '--delete')
+  if (call.subcommand === 'symbolic-ref') return remembered && !flagged('-d', '--delete') && named.length > 1
+  if (!['fetch', 'pull', 'push'].includes(call.subcommand)) return false
+  const [repository, ...refspecs] = named
+  return refspecs.some((refspec) => {
+    if (!refspec.exact || !refspec.text.includes(':')) return false
+    const remote = REMEMBERED.exec(refspec.text.slice(refspec.text.lastIndexOf(':') + 1))?.[1]
+    return remote !== undefined && !(call.subcommand !== 'push' && repository.exact && repository.text === remote)
+  })
+}
+
 /**
  * The branch that would lose its protection if `call` ran, or `null`: `git
  * remote remove <remote>` takes the remote's record of its default branch
@@ -585,6 +627,12 @@ function resetHard(call, repos) {
 export function gitGates(command, repos) {
   const call = gitCall(command)
   const findings = []
+  const forges = call.made ? false : forgesRemote(call)
+  if (forges === true) {
+    findings.push(...found('push-default-branch', call, 'would write by hand what this clone remembers of its remote, which is what tells this gate whether a push would move the default branch and whether a branch is level with its upstream; `git fetch <remote>` writes it from the remote itself'))
+  } else if (forges === 'unread') {
+    findings.push(...unjudged('push-default-branch', call, 'the refs it writes are handed to it on its input, so it cannot be told apart from one that rewrites what this clone remembers of its remote.'))
+  }
   if (call.made) {
     // `git "$COMMAND" …`: it may be a push.
     findings.push(...unjudged('push-default-branch', call, "git's command is made when the line runs, so it cannot be told apart from a push to the default branch."))
