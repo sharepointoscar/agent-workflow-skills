@@ -85,3 +85,68 @@ export function renderSummary(receipt, issue = null) {
   ]
   return `${lines.join('\n')}\n`
 }
+
+const nameOf = (receipt) => `${receipt.issue !== null ? `#${receipt.issue}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task} in ${receipt.remote ?? receipt.repo}`
+
+/** The headline of a comparison: the task, by number, title and use case when GitHub was asked. */
+function comparedTask(receipt, issue) {
+  if (receipt.issue === null) return [`Comparing two runs of ${receipt.branch ? `the branch ${receipt.branch}` : receipt.task}`]
+  if (issue?.title) return [`Comparing two runs of #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
+  if (!issue) return [`Comparing two runs of #${receipt.issue}`]
+  return [`Comparing two runs of #${receipt.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
+}
+
+/** One row of a comparison: the two values and what separates them. A count no agent reported is `null`. */
+function comparedRow(name, a, b) {
+  const [inA, inB] = [Number.isFinite(a), Number.isFinite(b)]
+  const difference = inA && inB ? (b === a ? 'same' : b > a ? `+${b - a}` : `-${a - b}`) : inA ? 'not reported in B' : inB ? 'not reported in A' : 'not reported in either'
+  return { cells: [name, inA ? String(a) : '-', inB ? String(b) : '-', difference], differs: inA !== inB || (inA && a !== b) }
+}
+
+/** Rows as a table: the first column to the left, the two values to the right. */
+function table(rows) {
+  const width = (column) => Math.max(...rows.map((row) => row[column].length))
+  const [name, a, b] = [width(0), width(1), width(2)]
+  return rows.map((row) => `${row[0].padEnd(name)}  ${row[1].padStart(a)}  ${row[2].padStart(b)}  ${row[3]}`)
+}
+
+/**
+ * Two receipts side by side, count for count. `labels` says where each came
+ * from, A then B. `issue` is what `issueInfo()` returned for the task's
+ * issue, or `null` when GitHub was not asked.
+ *
+ * Every count of a receipt has a row, in the receipt's own order, with the
+ * value in A, the value in B and the difference: `same`, how many more or
+ * fewer B has than A, or which of the two did not report it. The tools follow
+ * by name. Like the summary, it holds counts and names only.
+ */
+export function renderComparison(a, b, { labels, issue = null }) {
+  const about = (receipt) => {
+    const rules = receipt.rules.sha256 ? `rules sha256 ${receipt.rules.sha256.slice(0, 12)}` : 'no rules file found'
+    return `   ${receipt.remote ?? receipt.repo}${receipt.branch ? `, branch ${receipt.branch}` : ''}, ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit'}, ${rules}, last updated ${receipt.updated_at}`
+  }
+  const sameOrNot = (x, y) => (x === y ? 'the same in A and B' : 'different in A and B')
+
+  const names = unique([...Object.keys(a.counts), ...Object.keys(b.counts)])
+  const counts = names.map((name) => comparedRow(name, a.counts[name], b.counts[name]))
+  const tools = unique([...Object.keys(a.tools), ...Object.keys(b.tools)]).sort().map((name) => comparedRow(name, a.tools[name] ?? 0, b.tools[name] ?? 0))
+  const differing = counts.filter((row) => row.differs).length
+
+  const lines = [
+    ...comparedTask(a, issue),
+    ...(nameOf(a) === nameOf(b) ? [] : [`A is the receipt of ${nameOf(a)} and B is the receipt of ${nameOf(b)}: these are not two runs of one task.`]),
+    '',
+    `A: ${labels[0]}`,
+    about(a),
+    `B: ${labels[1]}`,
+    about(b),
+    `Rules: ${sameOrNot(a.rules.sha256, b.rules.sha256)}`,
+    `Accepted commit: ${sameOrNot(a.accepted_commit, b.accepted_commit)}`,
+    '',
+    ...table([['Count', 'A', 'B', 'Difference (B against A)'], ...counts.map((row) => row.cells)]),
+    ...(tools.length ? ['', ...table([['Tool', 'A', 'B', 'Difference (B against A)'], ...tools.map((row) => row.cells)])] : []),
+    '',
+    differing ? `${differing} of ${counts.length} counts differ.` : `0 of ${counts.length} counts differ: the two runs came out the same count for count.`,
+  ]
+  return `${lines.join('\n')}\n`
+}

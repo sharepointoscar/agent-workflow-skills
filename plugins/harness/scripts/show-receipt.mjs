@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Print a task's change receipt as a short summary.
+ * Print a task's change receipt as a short summary, or compare two.
  *
  *   node show-receipt.mjs [task] [--json] [--offline] [--post]
+ *   node show-receipt.mjs [task] --compare <A> <B> [--offline]
  *
  * With no task it shows the receipt of the branch the current directory is on.
  * A task is an issue number (`7` or `#7`) or a branch name. This is what the
@@ -13,22 +14,32 @@
  * instead of adding one: the harness knows its own comment by its last line,
  * `<!-- harness:receipt -->`, and touches no other.
  *
+ * `--compare <A> <B>` prints two receipts of the task side by side, count for
+ * count, with the difference. `<A>` and `<B>` are two harness homes: the
+ * folders two runs of the same task were recorded under, each run started
+ * with `HARNESS_HOME` set to its own. The task's receipt is read from each.
+ * Either may instead be a receipt file itself. It reads only, and never
+ * posts.
+ *
  * `--args-stdin`, given alone, reads the arguments above from standard input
  * instead, separated by spaces. The slash command passes what the person typed
  * that way, as text no shell reads: on a command line `#7 --post` is a
  * comment, and `$(…)` is a command.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { repoContext } from '../lib/git.mjs'
 import { issueInfo, postIssueComment } from '../lib/github.mjs'
 import { harnessHome } from '../lib/home.mjs'
 import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
-import { renderSummary } from '../lib/summary.mjs'
+import { renderComparison, renderSummary } from '../lib/summary.mjs'
 import { NoTask, issueFromBranch, taskFor } from '../lib/task.mjs'
 
 const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
+       show-receipt.mjs [task] --compare <A> <B> [--offline]
        show-receipt.mjs --args-stdin
 
   task          an issue number (7 or #7) or a branch name; default: the current branch
@@ -36,11 +47,15 @@ const USAGE = `usage: show-receipt.mjs [task] [--json] [--offline] [--post]
   --offline     do not ask GitHub for the issue's title
   --post        also post the summary as a comment on the task's GitHub issue;
                 posting again replaces that comment instead of adding one
+  --compare     print the task's receipt from two runs, count for count. <A> and <B>
+                are the two harness homes the runs were recorded under (each run
+                started with HARNESS_HOME set to its own), or two receipt files
   --args-stdin  read the arguments above from standard input instead of the command line
 `
 
-const FLAGS = new Set(['--json', '--offline', '--post', '--help', '-h'])
+const FLAGS = new Set(['--json', '--offline', '--post', '--compare', '--help', '-h'])
 const ARGS_STDIN = '--args-stdin'
+const COMPARE = '--compare'
 
 function fail(message, code = 1) {
   process.stderr.write(`${message}\n`)
@@ -56,6 +71,15 @@ function readArgs(given) {
 
 const args = readArgs(process.argv.slice(2))
 if (args.includes(ARGS_STDIN)) fail(`${ARGS_STDIN} cannot be given on standard input.\n\n${USAGE}`, 2)
+
+// --compare takes the two words after it: where the two receipts are.
+let compared = null
+if (args.includes(COMPARE)) {
+  const at = args.indexOf(COMPARE)
+  compared = args.splice(at + 1, 2)
+  if (compared.length < 2 || compared.some((word) => word.startsWith('-'))) fail(`${COMPARE} takes two arguments: the two harness homes the runs were recorded under, or two receipt files.\n\n${USAGE}`, 2)
+}
+
 const flags = new Set(args.filter((a) => a.startsWith('-')))
 const positional = args.filter((a) => !a.startsWith('-'))
 const unknown = [...flags].filter((f) => !FLAGS.has(f))
@@ -66,14 +90,40 @@ if (flags.has('--help') || flags.has('-h')) {
 }
 const post = flags.has('--post')
 if (post && (flags.has('--offline') || flags.has('--json'))) fail(`--post cannot be combined with --offline or --json: what is posted is the summary, with the issue's title.\n\n${USAGE}`, 2)
+if (compared && (post || flags.has('--json'))) fail(`${COMPARE} cannot be combined with --post or --json: it prints the two receipts side by side and posts nothing.\n\n${USAGE}`, 2)
 
-let ctx
-try {
-  ctx = repoContext(process.cwd())
-} catch (error) {
-  fail(error.message)
+/** A path as the person typed it, with a leading `~` read the way a shell would have. */
+const typedPath = (word) => resolve(word === '~' || word.startsWith('~/') ? join(homedir(), word.slice(1)) : word)
+const isFile = (path) => {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
 }
-if (!ctx) fail('Not inside a git repository, so there is no task to show a receipt for.')
+const sides = compared?.map((word) => ({ path: typedPath(word), isFile: isFile(typedPath(word)) })) ?? null
+if (sides) {
+  const real = sides.map(({ path }) => {
+    try {
+      return realpathSync(path)
+    } catch {
+      return path
+    }
+  })
+  if (real[0] === real[1]) fail(`${COMPARE} was given the same place twice (${real[0]}), so there is nothing to compare.\n\n${USAGE}`, 2)
+}
+// Two receipt files say which receipts are meant by themselves; anything else needs the repository and the task.
+const needsTask = !sides || sides.some((side) => !side.isFile)
+
+let ctx = null
+if (needsTask) {
+  try {
+    ctx = repoContext(process.cwd())
+  } catch (error) {
+    fail(error.message)
+  }
+  if (!ctx) fail('Not inside a git repository, so there is no task to show a receipt for.')
+}
 
 /** The task named on the command line, or the one the current branch names. */
 function chosenTask() {
@@ -84,22 +134,49 @@ function chosenTask() {
   return { key: issue === null ? named : String(issue), issue, branch: number ? null : named }
 }
 
-let task
-try {
-  task = chosenTask()
-} catch (error) {
-  if (!(error instanceof NoTask)) throw error
-  fail(`${error.message}\nTo see a receipt from here, name the task: an issue number (7 or #7) or a branch name.`)
+let task = null
+if (needsTask) {
+  try {
+    task = chosenTask()
+  } catch (error) {
+    if (!(error instanceof NoTask)) throw error
+    fail(`${error.message}\nTo see a receipt from here, name the task: an issue number (7 or #7) or a branch name.`)
+  }
 }
+const taskName = () => (task.issue !== null ? `#${task.issue}` : task.branch ? `the branch ${task.branch}` : task.key)
+
+/** The receipt in `file`, or the reason it cannot be shown, said by `missing()` when there is no such file. */
+function readReceipt(file, missing) {
+  let receipt
+  try {
+    receipt = readJson(file)
+  } catch (error) {
+    fail(`The receipt at ${file} could not be read: ${error.message}`)
+  }
+  if (!receipt) fail(missing())
+  if (!isReceipt(receipt)) fail(`The receipt at ${file} is damaged: it is not a receipt this version of the harness wrote. It is rebuilt the next time a session on that branch stops.`)
+  return receipt
+}
+
+/** What GitHub says of the receipt's issue, or `null` when it has none or GitHub is not to be asked. */
+const issueOf = (receipt) => (receipt.issue !== null && !flags.has('--offline') ? issueInfo(ctx?.root ?? process.cwd(), receipt.issue) : null)
+
+if (sides) {
+  const [a, b] = sides.map((side) => {
+    const file = side.isFile ? side.path : receiptPath(side.path, ctx.name, task.key)
+    return readReceipt(file, () => `No receipt for ${taskName()} in ${ctx.name} under ${side.path}. One is written when a session on that task stops with HARNESS_HOME set to that folder.\nLooked for ${file}`)
+  })
+  try {
+    process.stdout.write(renderComparison(a, b, { labels: sides.map((side) => side.path), issue: issueOf(a) }))
+  } catch (error) {
+    // Damage the check above cannot see, deep inside a receipt.
+    fail(`One of the two receipts is damaged and cannot be compared (${error.message}).`)
+  }
+  process.exit(0)
+}
+
 const file = receiptPath(harnessHome(), ctx.name, task.key)
-let receipt
-try {
-  receipt = readJson(file)
-} catch (error) {
-  fail(`The receipt at ${file} could not be read: ${error.message}`)
-}
-if (!receipt) fail(`No receipt yet for ${task.issue === null ? task.key : `#${task.issue}`} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
-if (!isReceipt(receipt)) fail(`The receipt at ${file} is damaged: it is not a receipt this version of the harness wrote. It is rebuilt the next time a session on that branch stops.`)
+const receipt = readReceipt(file, () => `No receipt yet for ${task.issue === null ? task.key : `#${task.issue}`} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
 
 if (post && receipt.issue === null) fail(`This receipt is filed under ${receipt.branch ? `the branch ${receipt.branch}` : receipt.task}, which has no issue number, so there is no issue to post it to.`)
 
@@ -108,10 +185,9 @@ if (flags.has('--json')) {
   process.exit(0)
 }
 
-const issue = receipt.issue !== null && !flags.has('--offline') ? issueInfo(ctx.root, receipt.issue) : null
 let summary
 try {
-  summary = renderSummary(receipt, issue)
+  summary = renderSummary(receipt, issueOf(receipt))
 } catch (error) {
   // Damage the check above cannot see, deep inside the receipt.
   fail(`The receipt at ${file} is damaged and cannot be summarised (${error.message}). It is rebuilt the next time a session on that branch stops. --json prints it as it is.`)
