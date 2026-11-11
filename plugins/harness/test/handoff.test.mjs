@@ -159,3 +159,16 @@ test('a session that is itself the independent agent reports through its own las
   assert.deepEqual(receipt.agents[0].handoff, { qa_fixes: null, review_findings: 1, rule_violations: 0 })
   assert.deepEqual(handoffTotals(receipt), { qa_fixes: null, review_findings: 1, rule_violations: 0 })
 })
+
+test('a subagent that delivers its report through the SubagentHandback tool is read the same way', (t) => {
+  // The shape is the documented one (the report is the tool's `message`
+  // input). It has not been seen in a live transcript.
+  const box = sandbox(t)
+  const repo = box.repo('shop', BRANCH)
+  const session = shortSession(box, repo, BRANCH)
+  session.sub.tool('SubagentHandback', { message: REPORT }, { result: 'delivered' }).flush(session.paths.subagent(AGENT))
+
+  ended(session.stop())
+
+  assert.deepEqual(subagentOf(box.readReceipt(RECEIPT)).handoff, { qa_fixes: 2, review_findings: 3, rule_violations: 0 })
+})
