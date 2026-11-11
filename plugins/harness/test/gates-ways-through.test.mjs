@@ -138,3 +138,35 @@ test('a gated command is still gated behind a program that only runs another: `t
     assertFree(box, repo, command)
   }
 })
+
+test('a push that reaches the default branch by another spelling is still refused: the matching refspec `:`, `git send-pack`, and `git subtree push`', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'released') // on main, one commit ahead of origin
+  const feature = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // What a person can count on: nothing lands on the default branch without a pull request, whichever git command carries it.
+  for (const command of [
+    'git push origin :',
+    "git push origin ':'",
+    'git push origin +:',
+    `git send-pack ${origin} main`,
+    `git send-pack ${origin} HEAD:refs/heads/main`,
+    `git send-pack ${origin}`,
+    `git send-pack --all ${origin}`,
+    `git send-pack --thin --receive-pack=git-receive-pack ${origin} main`,
+    'git subtree push --prefix=docs origin main',
+    'git subtree push -P docs origin main',
+    'git subtree push --prefix docs origin feat/x:main',
+  ]) {
+    assertRefused(box, repo, command, 'push-default-branch')
+  }
+  assert.match(decide(box, repo, 'git push origin +:').reason, /`force-push`/, 'a forced matching push is said to be a force-push too')
+  assertHeld(box, repo, `git send-pack --force ${origin} feat/y`, 'force-push')
+  const fromInput = assertHeld(box, repo, `git send-pack --stdin ${origin}`, 'push-default-branch')
+  assert.match(fromInput.reason, /Could not be judged: /, 'branches read from its input cannot be read off the line')
+
+  // The same commands that land elsewhere run: a branch of another name, a split that pushes nothing, a pull.
+  for (const command of ['git push origin :', `git send-pack ${feature.origin} feat/x`, 'git subtree push --prefix=docs origin feat/docs', 'git subtree split --prefix=docs -b docs-only', 'git subtree pull --prefix=docs origin main']) {
+    assertFree(box, feature.repo, command)
+  }
+})
