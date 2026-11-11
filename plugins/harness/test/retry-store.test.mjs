@@ -15,7 +15,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -328,4 +328,18 @@ test('a call whose id is not an ordinary word is counted all the same, and its i
     assert.deepEqual(record.attempts, {}, 'and nothing is left waiting')
   })
   assert.deepEqual(logged(box), [], 'none of it was an error')
+})
+
+test("a person who deletes a session's record lets its stopped commands run again, from zero", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const call = { cwd: repo, command: 'ls /nonexistent', id: 'toolu_deleted' }
+
+  fail(box, call, 3)
+  assert.match(tell(box, asked({ ...call, id: 'toolu_deleted_stopped' })), /3 identical attempts/)
+
+  rmSync(countsPath(box))
+  fail(box, { ...call, id: 'toolu_deleted_again' }, 3)
+  assert.match(tell(box, asked({ ...call, id: 'toolu_deleted_last' })), /3 identical attempts/, 'three more failures were allowed, and then it is stopped again')
+  assert.deepEqual(logged(box), [], 'a record that is gone is not an error')
 })
