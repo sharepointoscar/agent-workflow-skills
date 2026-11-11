@@ -1,0 +1,128 @@
+/**
+ * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ *
+ * Who may change a gate, and in which direction. The person-wide settings
+ * file under the harness home may soften a gate or switch it off. A
+ * repository's own file may make a gate stricter and never softer, because an
+ * agent working in the repository can write that file.
+ *
+ * The real hook, real settings files, real git repositories; nothing mocked.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+
+/** Hand the gates hook one Bash call and read its answer. The command itself is never run here. */
+function decide(box, cwd, command) {
+  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
+  const run = spawnSync(process.execPath, [GATES_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, run.stderr)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
+  return { silent: run.stdout === '', refused: specific.permissionDecision === 'deny', held: specific.permissionDecision === 'ask', reason: specific.permissionDecisionReason ?? null }
+}
+
+const write = (path, value) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value, null, 2))
+}
+const personFile = (box) => join(box.harnessHome, 'config.json')
+const repoFile = (repo) => join(repo, '.claude', 'harness.json')
+
+test('the person-wide settings can switch a gate off, soften a refusal to a prompt, and turn a prompt into a refusal', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+
+  // As shipped.
+  assert.equal(decide(box, repo, 'gh pr create --fill').held, true)
+  assert.equal(decide(box, repo, 'git push origin main').refused, true)
+  assert.equal(decide(box, repo, 'gh pr merge 1').held, true)
+
+  write(personFile(box), { gates: { 'pr-create': 'off', 'push-default-branch': 'ask', 'pr-merge': 'block' } })
+
+  assert.equal(decide(box, repo, 'gh pr create --fill').silent, true, 'off: the gate is not there, and the hook says nothing')
+  assert.equal(decide(box, repo, 'gh pr "$ACTION" --fill').held, true, 'the gates still on for what that line may be go on holding it')
+  assert.doesNotMatch(decide(box, repo, 'gh pr "$ACTION" --fill').reason, /`pr-create`/, 'and the one switched off is not among them')
+
+  const push = decide(box, repo, 'git push origin main')
+  assert.equal(push.held, true, 'ask: the push to the default branch now waits for a person instead of being refused')
+  assert.match(push.reason, /`push-default-branch`/)
+  assert.match(push.reason, /^Held by the harness/)
+
+  const merge = decide(box, repo, 'gh pr merge 1')
+  assert.equal(merge.refused, true, 'block: the merge is refused, and there is nothing to approve')
+  assert.match(merge.reason, /^Refused by the harness/)
+  assert.match(merge.reason, /`pr-merge`/)
+
+  assert.equal(decide(box, repo, 'gh issue close 1').held, true, 'a gate the file does not name stays as shipped')
+})
+
+test('a repository cannot soften a gate or switch it off: its file is ignored for that gate, and the prompt says so', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  write(repoFile(repo), { gates: { 'pr-merge': 'off', 'push-default-branch': 'ask', 'terraform-destroy': 'off' } })
+
+  const merge = decide(box, repo, 'gh pr merge 1')
+  assert.equal(merge.held, true, 'still held')
+  assert.match(merge.reason, /`gates\.pr-merge` is `off` in .*\.claude\/harness\.json, which is softer than `ask`/, 'the prompt says what the file tried')
+  assert.match(merge.reason, /A repository's file can make a gate stricter, never softer, so it was ignored/)
+  assert.ok(merge.reason.includes(join(box.harnessHome, 'config.json')), 'and names the one file that can soften a gate')
+
+  const push = decide(box, repo, 'git push origin main')
+  assert.equal(push.refused, true, 'still refused, not softened to a prompt')
+  assert.match(push.reason, /`gates\.push-default-branch` is `ask` in .*, which is softer than `block`/)
+
+  assert.equal(decide(box, repo, 'terraform destroy').held, true, 'still held')
+  assert.equal(decide(box, repo, 'gh pr view 1').silent, true, 'and a command no gate is about is not told about any of it')
+})
+
+test('a repository can make a gate stricter than the person-wide settings, and only for itself', (t) => {
+  const box = sandbox(t)
+  const strict = box.repo('strict', 'feat/x')
+  const plain = box.repo('plain', 'feat/x')
+  write(personFile(box), { gates: { 'pr-create': 'off', 'issue-close': 'ask' } })
+  write(repoFile(strict), { gates: { 'pr-create': 'ask', 'issue-close': 'block', 'pr-merge': 'block', 'force-push': 'ask' } })
+
+  assert.equal(decide(box, strict, 'gh pr create --fill').held, true, 'off for the person, asked for in this repository')
+  assert.equal(decide(box, plain, 'gh pr create --fill').silent, true, 'and still off in a repository that says nothing')
+
+  const close = decide(box, strict, 'gh issue close 1')
+  assert.equal(close.refused, true, 'a prompt for the person, a refusal in this repository')
+  assert.doesNotMatch(close.reason, /softer|ignored/, 'nothing was ignored, so nothing is said about the settings')
+  assert.equal(decide(box, plain, 'gh issue close 1').held, true)
+
+  assert.equal(decide(box, strict, 'gh pr merge 1').refused, true)
+  assert.equal(decide(box, plain, 'gh pr merge 1').held, true)
+  assert.equal(decide(box, strict, 'git push --force origin feat/x').held, true, 'the same mode as shipped changes nothing and is no mistake')
+
+  // The settings that count are those of the repository the command runs in, not of the one the session started in.
+  assert.equal(decide(box, plain, `cd ${strict} && gh pr merge 1`).refused, true)
+  assert.equal(decide(box, strict, `cd ${plain} && gh pr merge 1`).held, true)
+})
+
+test('a setting that cannot be used never switches a gate off: a wrong mode, an unknown gate and a file that is not JSON are each said and ignored', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  write(personFile(box), { gates: { 'pr-merge': 'sometimes', 'pr-mrege': 'off', 'issue-close': false } })
+
+  const merge = decide(box, repo, 'gh pr merge 1')
+  assert.equal(merge.held, true, 'the gate is as shipped')
+  assert.match(merge.reason, /`gates\.pr-merge` is "sometimes" in .*config\.json, which is not one of `off`, `ask`, `block`, so it was ignored/)
+  assert.match(merge.reason, /sets `gates\.pr-mrege`, and there is no gate of that name, so it was ignored/)
+  assert.match(merge.reason, /`gates\.issue-close` is false in /)
+  assert.match(merge.reason, /Tell the person/)
+
+  write(personFile(box), '{ "gates": { "pr-merge": "off" ')
+  const broken = decide(box, repo, 'gh pr merge 1')
+  assert.equal(broken.held, true, 'a file that cannot be read softens nothing')
+  assert.match(broken.reason, /is not valid JSON/)
+
+  write(personFile(box), { gates: 'off' })
+  assert.equal(decide(box, repo, 'gh pr merge 1').held, true)
+  assert.match(decide(box, repo, 'gh pr merge 1').reason, /`gates` in .*config\.json is not an object, so it was ignored/)
+})
