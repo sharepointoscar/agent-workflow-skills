@@ -551,6 +551,29 @@ through: a branch or an id made when the line runs, `git` not answering, GitHub 
 says why. A fault before any gate has recognised a command lets the command run and writes one
 line to `~/.claude/harness/logs/errors.log`.
 
+**When the gates hook cannot start.** A gate that is not run holds nothing, so the hook is
+registered to fail closed, with `"onFailure": "block"`: when its script is missing, or it does not
+answer within its 30 seconds, Claude Code stops the call instead of running it. Every Bash command
+and every file write is then refused with
+
+```text
+PreToolUse:Bash hook error: [node ${CLAUDE_PLUGIN_ROOT}/hooks/gates.mjs]: failed; blocking because onFailure is "block"
+```
+
+followed by the reason, such as `Error: Cannot find module '…/hooks/gates.mjs'`. For a file write
+it opens `PreToolUse:Write`, and after a timeout it reads `timed out` in place of `failed`. The
+agent cannot repair this from inside the session, because its own commands are what is stopped. To
+get going again, from a terminal: repair the plugin (install it again as above, or in a checkout
+put `plugins/harness/hooks/gates.mjs` back) and start Claude Code again, or disable the harness,
+which switches off every gate, rule and receipt with it:
+
+```bash
+claude plugin disable harness@claude-skills
+```
+
+A hook that runs and has nothing to say is not a failure: it exits 0 and prints nothing, and a test
+holds it to a tenth of its timeout. The setting needs Claude Code 2.1.295 or later.
+
 When a mechanical rule and a gate both answer the same command, as for `gh pr merge 1 --squash`,
 Claude Code takes the refusal: the person sees the rule's refusal and no prompt.
 
@@ -568,7 +591,8 @@ What the gates do not see:
   files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, `kubectl delete
   -f` on a manifest that holds a namespace, a plan file saved by `terraform plan -destroy`.
-- **A hook that cannot start or runs out of time.** Claude Code then lets the command run.
+- **A gates hook that cannot start, on Claude Code older than 2.1.295.** The fail-closed setting
+  is not available there, and what such a version does with it has not been tried.
 
 Things that look wrong and aren't:
 
@@ -580,6 +604,9 @@ Things that look wrong and aren't:
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
 - **"Level with its upstream" is as of the last fetch.** The hook does not fetch.
+- **Every command is refused with `hook error … blocking because onFailure is "block"`.** The gates
+  hook could not start or did not answer in time, and a gate that cannot run stops the call. See
+  "When the gates hook cannot start" above.
 - **A deploy from the default branch was refused with nothing to push.** A file in the tree is not
   committed, and the refusal names it. Commit it, remove it, or have the repository ignore it.
 - **`ls ~/.claude/harness` runs and `tar czf backup.tgz ~/.claude/harness` is refused.** A program
