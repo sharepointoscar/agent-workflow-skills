@@ -41,6 +41,7 @@ const REMOTE_NAME = /^[A-Za-z0-9_][\w.-]*$/
  * @property {import('../rules/shell.mjs').Word[]} args  every word after the command word
  * @property {string} dir       the directory it works in, after any `-C`
  * @property {boolean} dirRead  false when that directory, or the repository git is pointed at, is not spelled out on the line
+ * @property {string[]} stood  the directories the line stood in before: where git runs instead when a `cd` on the way to `dir` fails
  * @property {string[]} config  the `-c name=value` settings typed on the line, as arguments to hand back to git
  * @property {string} shown
  */
@@ -67,7 +68,8 @@ export function gitCall(command) {
     i += GIT_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
   }
   const word = words[i]
-  return { command, subcommand: word?.exact ? word.text : null, made: Boolean(word && !word.exact), args: words.slice(i + 1), dir: at.dir, dirRead: at.dirRead && !hidden, config, shown: command.shown }
+  const stood = at.dir === command.dir ? command.stood : [...command.stood, command.dir]
+  return { command, subcommand: word?.exact ? word.text : null, made: Boolean(word && !word.exact), args: words.slice(i + 1), dir: at.dir, dirRead: at.dirRead && !hidden, stood, config, shown: command.shown }
 }
 
 /**
@@ -299,6 +301,13 @@ function landsOnDefault(call, push, repos) {
     const names = defaultBranches(root, remote)
     // Somewhere the line does not spell out may be another repository: its default branch is not known, so the usual names count too.
     if (!settled) for (const name of FALLBACK_DEFAULTS) names.add(name)
+    // A directory that is not there yet: unless an earlier command makes it, the push runs where the line stood before.
+    if (!existsSync(call.dir)) {
+      for (const dir of call.stood) {
+        const before = existsSync(dir) ? repos.rootOf(dir) : null
+        if (before) for (const name of defaultBranches(before, remote)) names.add(name)
+      }
+    }
     return names
   }
   /** Whether pushing every branch would change the default one: it exists here and is not where the remote's is. */
@@ -433,7 +442,8 @@ function resetHard(call, repos) {
 
   return judged('reset-hard-default-branch', call, () => {
     if (!call.dirRead) throw new Unsure('the repository it runs in is not spelled out on the line, so the branch it would rewind cannot be read.')
-    const root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
+    if (!existsSync(call.dir)) throw new Unsure(`the directory it runs in, ${call.dir}, is not there yet, so the branch it would rewind cannot be read: an earlier command on the line may make it, and if none does it runs where the line stood before.`)
+    const root = repos.rootOf(call.dir)
     if (root === null) return [] // not in a repository: there is no branch to rewind
     const branch = repos.branchAt(root)
     if (branch === UNKNOWN) throw new Unsure('an earlier command on the line moves the repository to a branch the line does not spell out, which may be the default branch.')

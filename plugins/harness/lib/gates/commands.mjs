@@ -69,6 +69,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  * @property {Map<string, { text: string, exact: boolean }>} set  the variables the line sets or exports before it runs (`export A=b; …`, `A=b; …`), by name, each with its last value
  * @property {string} dir      the directory it runs in: the last one that could be read off the line
  * @property {boolean} dirRead false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
+ * @property {string[]} stood  the directories the line stood in before it moved to `dir`, first to last: where the command runs instead when a `cd` on the way fails
  * @property {string} shown    the command as it was typed, for quoting back to a person
  */
 
@@ -80,7 +81,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
 export function commands(line, cwd) {
   const found = []
   const fed = [] // where a shell is started with no script of its own, so that it reads one from its input
-  walk(readLine(line), { dir: cwd, dirRead: true, set: new Map() }, found, fed)
+  walk(readLine(line), { dir: cwd, dirRead: true, stood: [], set: new Map() }, found, fed)
   // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
   if (fed.length) {
     const scripts = scriptsOn(line, found)
@@ -153,7 +154,9 @@ function run({ words, env }, place, found, fed) {
   if (SETTERS.has(program)) for (const arg of args) if (ASSIGNMENT.test(arg.text)) place.set.set(ASSIGNMENT.exec(arg.text)[1], { text: arg.text.slice(arg.text.indexOf('=') + 1), exact: arg.exact })
 
   if (program === 'cd' || program === 'pushd') {
+    const before = place.dir
     Object.assign(place, moved(place, args, program))
+    if (place.dir !== before) place.stood = [...place.stood, before]
   } else if (program === 'popd') {
     place.dirRead = false
   } else if (program === 'eval') {
@@ -188,7 +191,7 @@ function run({ words, env }, place, found, fed) {
 /** Record a command, unless there is none or its program is named only when the line runs. */
 function add(words, env, place, found) {
   if (!words[0]?.exact) return
-  found.push({ program: programName(words[0]), words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, shown: shown(words) })
+  found.push({ program: programName(words[0]), words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words) })
 }
 
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)

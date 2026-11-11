@@ -24,7 +24,9 @@
  * one of any folder it is handed (`terraform -chdir=<dir>`, `make -C <dir>`,
  * `npm --prefix <dir>`). It is refused when any of them lists it and is not
  * fit to deploy from, since which folder a tool works in is the tool's to
- * decide.
+ * decide. When the folder the line stands in is not there yet, the command
+ * is looked up where the line stood before, and held if it is listed: the
+ * branch it would deploy from is not known until the line has run.
  *
  * "Level" is judged against the upstream as it was last fetched: the gate
  * does not fetch. "Everything committed" is judged on the tree as it is
@@ -173,6 +175,8 @@ function reaches(command) {
   const known = new Map()
   const own = topOnDisk(command.dir, known)
   const folders = [command.dir]
+  // A folder that is not there yet: unless an earlier command makes it, the command runs where the line stood before.
+  if (!existsSync(command.dir)) for (const dir of command.stood) if (existsSync(dir) && !folders.includes(dir)) folders.push(dir)
   const consider = (text, isProgram) => {
     if (!text || text.length > PATH_MAX) return
     const typed = text === '~' || text.startsWith('~/') ? homedir() + text.slice(1) : text
@@ -208,6 +212,8 @@ function listedIn(folder, command, repos, settings) {
   const production = settings.productionFor(folder)
   if (!production.length) return []
   const runsHere = folder === command.dir
+  // Where the line stood before it moved to a folder that is not there yet. Which of the two the command runs in is not known.
+  const stoodHere = !runsHere && command.stood.includes(folder) && !existsSync(command.dir)
 
   let root
   try {
@@ -218,7 +224,8 @@ function listedIn(folder, command, repos, settings) {
   let match = 'no'
   let entry
   for (entry of production) {
-    match = isEntry(entry, command, root ?? folder)
+    // In a folder that is not there yet, a program written with a `/` cannot be followed to its file, and is matched by name.
+    match = isEntry(entry, stoodHere ? { ...command, dirRead: false } : command, root ?? folder)
     if (match !== 'no') break
   }
   if (match === 'no') return []
@@ -226,6 +233,7 @@ function listedIn(folder, command, repos, settings) {
   // An entry the working copy no longer has is one the default branch still lists.
   const listed = `listed as a production command${entry.on ? ` on \`${entry.on()}\`` : ''}${runsHere ? '' : ` of ${root ?? folder}`}: \`${entry.text}\``
   return judged(GATE, command, () => {
+    if (stoodHere) throw new Unsure(`the directory it runs in, ${command.dir}, is not there yet, so the branch it would deploy from cannot be read: an earlier command on the line may make it, and if none does it runs in ${folder}. It is ${listed}.`)
     if (runsHere && !command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
     const top = repos.rootOf(folder)
     if (top === null) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
