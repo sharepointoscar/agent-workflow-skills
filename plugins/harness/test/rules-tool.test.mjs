@@ -222,3 +222,92 @@ test('an agent on `main` that asks for a commit is refused and nothing is commit
   assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a', 'the commit was made on the branch')
   assert.equal(box.git(repo, 'rev-parse', 'main'), before, 'and main still has not moved')
 })
+
+test('a commit is judged by the branch it would land on: after cd, with git -C, in a worktree, and after a branch made or switched to earlier in the line', (t) => {
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main') // on main, with a branch `feat/exists` and a worktree on `feat/5-worktree`
+  const blog = box.repo('blog', 'feat/3-posts') // on a feature branch
+  const notes = box.folder('notes') // not a repository
+  const worktree = join(box.root, 'shop-worktree')
+  mkdirSync(join(shop, 'src'))
+  box.git(shop, 'branch', 'feat/exists')
+  box.git(shop, 'worktree', 'add', '-q', '-b', 'feat/5-worktree', worktree)
+  const refusedFor = (cwd, command) => {
+    const decision = decide(box, cwd, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    return decision.refused
+  }
+
+  const refusedOnMain = [
+    'git commit -m x',
+    'git commit --amend --no-edit',
+    'git commit -am "x"',
+    'rtk git commit -m x',
+    'cd src && git commit -m x',
+    'git add note.txt && git commit -m x',
+    `git -C ${shop} commit -m x`,
+    'git checkout -b feat/exists; git commit -m x', // the branch exists, so the checkout fails and the commit would land on main
+    'git checkout note.txt && git commit -m x', // a file is restored: still on main
+    'git checkout -B main && git commit -m x',
+    'git switch feat/exists && git switch main && git commit -m x',
+  ]
+  for (const command of refusedOnMain) assert.equal(refusedFor(shop, command), true, command)
+
+  const allowedOnMain = [
+    'git checkout -b feat/9-new && git add note.txt && git commit -m x',
+    'git switch -c feat/9-other && git commit -m x',
+    'git checkout feat/exists && git commit -m x',
+    'git switch feat/exists && git commit -m x',
+    'git switch --detach && git commit -m x',
+    `git -C ${blog} commit -m x`,
+    `cd ${blog} && git commit -m x`,
+    `cd ${worktree} && git commit -m x`,
+    `cd ${notes} && git commit -m x`, // not a repository: there is no branch to be on
+    'mkdir -p fresh && cd fresh && git init -q && git commit -m x', // does not exist yet: nothing can be known about it
+    'git log main',
+    'git show main:note.txt',
+    'git commit-graph write',
+    'echo "git commit -m x"',
+  ]
+  for (const command of allowedOnMain) assert.equal(refusedFor(shop, command), false, command)
+
+  for (const command of ['git checkout main && git commit -m x', 'git switch main && git commit -m x', `cd ${shop} && git commit -m x`, `git -C ${shop} commit -m x`]) {
+    assert.equal(refusedFor(blog, command), true, `from a feature branch: ${command}`)
+  }
+  for (const command of [`cd ${shop} && git commit -m x`, `git -C ${shop} commit -m x`]) {
+    assert.equal(refusedFor(worktree, command), true, `from a worktree on a feature branch: ${command}`)
+  }
+  assert.equal(refusedFor(blog, 'git commit -m "merge main into the branch"'), false, 'a message that says main is not a commit on main')
+  assert.equal(refusedFor(worktree, 'git commit -m x'), false, 'a worktree on a feature branch is not on main, though its repository has a main checkout')
+
+  box.git(blog, 'checkout', '-q', '--detach')
+  assert.equal(refusedFor(blog, 'git commit -m x'), false, 'a detached HEAD is on no branch')
+})
+
+test('a commit in a directory the line does not spell out is judged where the line could last be followed, and the refusal says so', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+
+  const decision = decide(box, repo, 'cd "$WORKTREE" && git commit -m x')
+  assert.equal(decision.refused, true)
+  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /does not spell out/, 'the agent is told the directory was not read, so it can name it and ask again')
+  assert.ok(decision.reason.includes(repo))
+
+  box.git(repo, 'checkout', '-q', '-b', 'feat/8-rules')
+  assert.equal(decide(box, repo, 'cd "$WORKTREE" && git commit -m x').refused, false, 'on a feature branch there is nothing to refuse')
+})
+
+test('the way out of the refusal works in one line: make the branch, add by path, commit', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  write(join(repo, 'a.txt'))
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const asked = attempt(box, repo, 'git switch -c feat/9-add-a && git add a.txt && git commit -m "feat: add a"')
+  assert.equal(asked.refused, false)
+  assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'feat/9-add-a')
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+})
