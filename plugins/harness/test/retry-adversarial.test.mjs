@@ -32,7 +32,8 @@ const logged = (box) => {
  *
  * - `ask(command)` asks for a call and returns the reason it was refused
  *   with, or `null` when it was let through.
- * - `fail(command)` is a call that is let through and fails.
+ * - `fail(command)` is a call that is let through and fails, or with
+ *   `interrupt` set, one the person interrupted.
  * - `end(command, response)` is a call that is let through and that Claude
  *   Code reports as done (`PostToolUse`), with `response` as its
  *   `tool_response`.
@@ -77,10 +78,10 @@ function session(box, cwd, sessionId = SESSION, env = box.env) {
     transcript,
     write,
     ask: (command, options) => asked(command, options).reason,
-    fail(command, { error = NO_SUCH_FILE, ...options } = {}) {
+    fail(command, { error = NO_SUCH_FILE, interrupt = false, ...options } = {}) {
       const { made, reason } = asked(command, options)
       assert.equal(reason, null, `\`${command}\` is let through`)
-      assert.equal(hook('PostToolUseFailure', { ...made, error, is_interrupt: false, duration_ms: 12 }), '', 'the hook only records how a call ended')
+      assert.equal(hook('PostToolUseFailure', { ...made, error, is_interrupt: interrupt, duration_ms: 12 }), '', 'the hook only records how a call ended')
     },
     failed(command, times, options) {
       for (let n = 0; n < times; n += 1) this.fail(command, options)
@@ -144,14 +145,13 @@ test('a tool that is not Bash is never counted, even one that takes a command li
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
 
-test('a command that Claude Code moved to the background has not succeeded: started there by the agent, or put there because it ran out of time, it leaves the count where it was, and only a command that ended without failing starts it again', (t) => {
+test('a command the agent started in the background, or one that was cut short, has not succeeded: it leaves the count where it was, and only a command that ended without failing starts it again', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
   const done = { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false }
-  /** What Claude Code reports in place of a result, by what became of the call. The first two are as seen live on 2.1.311. */
+  /** What Claude Code reports in place of a result, by what became of the call. The first is as seen live on 2.1.311. A command that ran out of time is a failure: see the test after this one. */
   const unfinished = {
     'started in the background by the agent': { input: { run_in_background: true }, response: { ...done, backgroundTaskId: 'byy08thln' } },
-    'moved to the background when its time ran out': { input: { timeout: 2000 }, response: { ...done, stdout: 'connecting to the database...', backgroundTaskId: 'bsxvhmnk2', timedOutAfterMs: 2000 } },
     // `interrupted` is a field of every Bash result; it was not seen set live.
     'cut short': { input: {}, response: { ...done, interrupted: true } },
   }
@@ -173,6 +173,41 @@ test('a command that Claude Code moved to the background has not succeeded: star
   agent.end('npm test', done)
   agent.failed('npm test', 2)
   assert.equal(agent.ask('npm test'), null, 'two failures, a success, two failures: the fifth attempt is let through')
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
+
+test('an agent whose command keeps running out of time is stopped after three: running out of time is a failure with "timed out" as its error, while a command started in the background and an interrupt by the person still count for nothing (Bear, 2026-11-11)', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const done = { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false }
+  /** A command that ran out of time, as seen live on 2.1.311: Claude Code moves it to the background and reports it done. */
+  const outOfTime = { ...done, stdout: 'connecting to the database...', backgroundTaskId: 'bsxvhmnk2', timedOutAfterMs: 2000 }
+  const tooLong = { input: { timeout: 2000 } }
+  const agent = session(box, repo)
+  const count = () => Object.values(agent.record().commands).find((entry) => entry.command === 'npm run migrate')
+
+  agent.end('npm run migrate', outOfTime, tooLong)
+  assert.equal(count()?.failures, 1, 'running out of time is a failure')
+  assert.equal(count().last_error, 'timed out', 'and its error is "timed out"')
+  assert.deepEqual(agent.record().attempts, {}, 'and the call is not left waiting for an outcome')
+
+  // Started in the background, or interrupted by the person: neither counts, so neither starts the count again.
+  agent.end('npm run migrate', { ...done, backgroundTaskId: 'byy08thln' }, { input: { run_in_background: true } })
+  agent.fail('npm run migrate', { error: 'The command was interrupted.', interrupt: true })
+  agent.end('npm run migrate', { ...outOfTime, interrupted: true }, tooLong)
+  assert.equal(count().failures, 1, 'a command started in the background, and one the person interrupted, leave the count at one')
+
+  agent.end('npm run migrate', outOfTime, { input: { timeout: 600000 } })
+  agent.end('npm run migrate', outOfTime, tooLong)
+  const reason = agent.refused('npm run migrate', 'the third time it runs out of time stops it: a longer timeout is the same command')
+  assert.match(reason, /\n\nRetry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again\. All of them failed with the same error\.\nCommand: npm run migrate\nLast error: timed out\n/)
+
+  // Running out of time after other failures is a new error, and a failure in a row like any other.
+  const other = session(box, repo, 'aaaaaaaa-0000-4000-8000-000000000009')
+  other.failed('npm run migrate', 2)
+  other.end('npm run migrate', outOfTime, tooLong)
+  assert.equal(other.ask('npm run migrate'), null, 'two failures and then a timeout are two errors, so the limit of three does not stop it')
+  assert.equal(Object.values(other.record().commands)[0].in_a_row, 3, 'and that is three failures in a row for the backstop')
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
 
