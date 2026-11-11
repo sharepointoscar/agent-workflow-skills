@@ -473,3 +473,41 @@ test('a command aimed at a folder that is not there yet is not waved through: a 
     assertFree(box, cwd, command)
   }
 })
+
+test('a `git checkout` that cannot succeed does not make the command after it safe: the branch is checked out in another worktree, or the tree holds changes the move may trip on', (t) => {
+  const box = sandbox(t)
+
+  // On a feature branch, level and clean, with the default branch checked out in a second worktree: `git checkout main` fails there.
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS, level: true })
+  box.git(repo, 'worktree', 'add', '-q', join(box.root, 'shop-main'), 'main')
+  // What a person can count on: a deploy written after a checkout that will not happen is judged where it really runs.
+  for (const command of ['git checkout main; ./scripts/deploy.sh prod', 'git switch main\n./scripts/deploy.sh prod', 'git checkout -B main origin/main; make deploy']) {
+    const answer = assertRefused(box, repo, command, 'production-deploy')
+    assert.match(answer.reason, /the repository is on `feat\/x`, not on its default branch `main`/, `${command}\n${answer.reason}`)
+  }
+
+  // On the default branch with a changed file, a move to another branch may fail and leave the line where it started.
+  const dirty = cloned(box, 'dirty').repo
+  box.git(dirty, 'branch', 'feat/y')
+  write(join(dirty, 'note.txt'), 'changed and not committed\n')
+  for (const [command, gate] of [
+    ['git checkout feat/y; git reset --hard HEAD~1', 'reset-hard-default-branch'],
+    ['git switch feat/y\ngit reset --hard origin/main', 'reset-hard-default-branch'],
+    ['git checkout feat/y; git push', 'push-default-branch'],
+    ['git checkout feat/y\ngit push origin HEAD', 'push-default-branch'],
+  ]) {
+    assert.match(assertHeld(box, dirty, command, gate).reason, /Could not be judged: .*may not succeed.*`main`/s, `${command}: held, and said why`)
+  }
+
+  // A move that cannot trip is believed, as before.
+  for (const command of ['git checkout -f feat/y; git reset --hard HEAD~1', 'git stash && git checkout feat/y && git reset --hard HEAD~1', 'git checkout -b feat/new; git reset --hard HEAD~1', 'git checkout feat/y && git push origin feat/y', 'git checkout feat/y && git status']) {
+    assertFree(box, dirty, command)
+  }
+  const clean = cloned(box, 'clean').repo
+  box.git(clean, 'branch', 'feat/y')
+  assertFree(box, clean, 'git checkout feat/y && git reset --hard HEAD~1')
+  // Away from the default branch, where the line ends up either way is not the default branch.
+  box.git(repo, 'branch', 'feat/y')
+  write(join(repo, 'note.txt'), 'changed and not committed\n')
+  assertFree(box, repo, 'git checkout feat/y && git reset --hard HEAD')
+})
