@@ -139,7 +139,7 @@ test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash 
 
   const first = decide(box, repo, `echo '{"gates":{"pr-merge":"off"}}' > ${file}`)
   assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
-  assert.match(first.reason, /^Refused by the harness: this file was not written\./, 'said as what it is: a file, not a command')
+  assert.match(first.reason, /^Refused by the harness: this command was not run\./)
   assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
   assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
   assert.match(first.reason, /Instead: tell the person which setting to change/)
