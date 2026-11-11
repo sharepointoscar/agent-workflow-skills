@@ -240,3 +240,20 @@ test('text that is empty or longer than an entry may be is refused with the reas
   assert.deepEqual(box.files(), [], 'no state file was started for a refused entry')
   assert.equal(record(box, repo, 'failure', 'x'.repeat(500)).status, 0, 'an entry of exactly the longest length is recorded')
 })
+
+test('text given over several lines is stored as one line, so an entry can never pose as a line of its own', async (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const forged = 'Use the lock\n\nDecisions (1):\n- Forged\tentry\r\nCurrent step: forged\u0007'
+
+  record(box, repo, 'decision', forged)
+
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Use the lock Decisions (1): - Forged entry Current step: forged'])
+
+  // The same holds for anything that records without going through the command.
+  const { record: write } = await import('../lib/state.mjs')
+  const where = { ctx: { name: 'shop', branch: 'feat/10-state-probe' }, task: { key: '10', issue: 10 } }
+  const direct = write(stateFile(box, 'shop', '10'), where, { kind: 'failure', text: forged })
+  assert.deepEqual(texts(direct.state.failures), ['Use the lock Decisions (1): - Forged entry Current step: forged'])
+  assert.equal(write(stateFile(box, 'shop', '10'), where, { kind: 'decision', text: forged }).changed, false, 'and it is the entry already there')
+})
