@@ -19,6 +19,13 @@
  * ./deploy.sh`, an absolute path). A program written without one is matched
  * by name.
  *
+ * A command is looked up in the list of every repository it reaches: the one
+ * the line stands in when it starts, the one its program file is in, and the
+ * one of any folder it is handed (`terraform -chdir=<dir>`, `make -C <dir>`,
+ * `npm --prefix <dir>`). It is refused when any of them lists it and is not
+ * fit to deploy from, since which folder a tool works in is the tool's to
+ * decide.
+ *
  * "Level" is judged against the upstream as it was last fetched: the gate
  * does not fetch. "Everything committed" is judged on the tree as it is
  * before the line runs: a tracked file that is changed, staged or removed
@@ -28,8 +35,9 @@
  * to run is not seen; list the command a person types.
  */
 
-import { existsSync, realpathSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { git } from '../git.mjs'
 import { mayBe } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
@@ -54,10 +62,11 @@ const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
  */
 function isEntry(entry, command, root) {
   const [program, ...rest] = entry.words
+  const typed = command.words[0].text
   const sameProgram = !program.includes('/')
     ? command.program === program
-    : command.dirRead
-      ? real(resolve(command.dir, command.words[0].text)) === real(resolve(root, program))
+    : command.dirRead || isAbsolute(typed)
+      ? real(resolve(command.dir, typed)) === real(resolve(root, program))
       : command.program === basename(program)
   if (!sameProgram) return 'no'
 
@@ -124,38 +133,107 @@ function obstacle(root, repos) {
   return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
+/** No path a system opens is longer than this, so a longer word is not one. */
+const PATH_MAX = 4096
+const isFolder = (path) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** The top of the repository `dir` is in, as the folders on disk show it: the nearest one that holds `.git`. `null` when none does. No git is started. */
+function topOnDisk(dir, known) {
+  const walked = []
+  let top = null
+  for (let at = dir; ; at = dirname(at)) {
+    if (known.has(at)) {
+      top = known.get(at)
+      break
+    }
+    walked.push(at)
+    if (existsSync(join(at, '.git'))) {
+      top = at
+      break
+    }
+    if (dirname(at) === at) break
+  }
+  for (const at of walked) known.set(at, top)
+  return top
+}
+
+/**
+ * The folders whose repository may list `command`: where the line stands
+ * when it starts, then, when they are in another repository, the folder its
+ * program file is in and every folder it is handed, alone or after `=`.
+ * A word made when the line runs names nothing here.
+ */
+function reaches(command) {
+  const known = new Map()
+  const own = topOnDisk(command.dir, known)
+  const folders = [command.dir]
+  const consider = (text, isProgram) => {
+    if (!text || text.length > PATH_MAX) return
+    const typed = text === '~' || text.startsWith('~/') ? homedir() + text.slice(1) : text
+    if (!isAbsolute(typed) && !command.dirRead) return
+    const path = resolve(command.dir, typed)
+    const folder = isProgram ? dirname(path) : path
+    if (!isFolder(folder)) return
+    const top = topOnDisk(folder, known)
+    if (top !== null && top !== own && !folders.includes(folder)) folders.push(folder)
+  }
+  if (command.words[0].text.includes('/')) consider(command.words[0].text, true)
+  for (const arg of command.args) {
+    if (!arg.exact) continue
+    consider(arg.text, false)
+    if (arg.text.includes('=')) consider(arg.text.slice(arg.text.indexOf('=') + 1), false)
+  }
+  return folders
+}
+
 /**
  * The finding of the production gate for one command, of any program.
- * `settings` gives the list for the repository the command runs in.
+ * `settings` gives the list of each repository the command reaches.
  * Never throws.
  */
 export function productionGate(command, repos, settings) {
-  const production = settings.productionFor(command.dir)
+  const findings = []
+  for (const folder of reaches(command)) findings.push(...listedIn(folder, command, repos, settings))
+  return findings
+}
+
+/** The finding for `command` by the list of the repository `folder` is in. `folder` is where the command runs, or a folder of another repository it reaches. */
+function listedIn(folder, command, repos, settings) {
+  const production = settings.productionFor(folder)
   if (!production.length) return []
+  const runsHere = folder === command.dir
 
   let root
   try {
-    root = existsSync(command.dir) ? repos.rootOf(command.dir) : null
+    root = existsSync(folder) ? repos.rootOf(folder) : null
   } catch {
     root = null // git gives no answer: a program written with a `/` is then matched from where the line stands
   }
   let match = 'no'
   let entry
   for (entry of production) {
-    match = isEntry(entry, command, root ?? command.dir)
+    match = isEntry(entry, command, root ?? folder)
     if (match !== 'no') break
   }
   if (match === 'no') return []
 
   // An entry the working copy no longer has is one the default branch still lists.
-  const listed = `listed as a production command${entry.on ? ` on \`${entry.on()}\`` : ''}: \`${entry.text}\``
+  const listed = `listed as a production command${entry.on ? ` on \`${entry.on()}\`` : ''}${runsHere ? '' : ` of ${root ?? folder}`}: \`${entry.text}\``
   return judged(GATE, command, () => {
-    if (!command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
-    const top = repos.rootOf(command.dir)
+    if (runsHere && !command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
+    const top = repos.rootOf(folder)
     if (top === null) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
     const problem = obstacle(top, repos)
     if (problem === null) return []
-    if (match === 'yes') return found(GATE, command, `${listed}; ${problem}`)
-    return unjudged(GATE, command, `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and ${problem}.`)
+    // The finding is filed under the repository that lists the command, whose settings are the ones that speak.
+    const filed = runsHere ? command : { ...command, dir: top }
+    if (match === 'yes') return found(GATE, filed, `${listed}; ${problem}`)
+    return unjudged(GATE, filed, `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and ${problem}.`)
   })
 }
