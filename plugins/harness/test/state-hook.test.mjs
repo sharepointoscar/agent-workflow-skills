@@ -83,3 +83,22 @@ test('a new session on a branch named for an issue is handed the current step an
   assert.ok(context.length <= CLAUDE_CODE_INLINE_MAX, 'short enough that Claude Code hands it over whole instead of pointing at a file')
   assert.ok(!context.includes(stateFile(box, 'shop', '10')), 'the agent is given the state itself, not the path of a file to go and read')
 })
+
+test('a session on a branch that has no state yet starts with nothing added and no error', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/11-nothing-recorded')
+
+  const fresh = startSession(box, repo)
+
+  assert.equal(contextOf(fresh), null, 'nothing is added to the context')
+  assert.equal(fresh.stdout, '')
+  assert.deepEqual(box.files(), [], 'and nothing is written: no state file, no error log')
+
+  // Another task of the same repository has state. It is not this branch's.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'A decision that belongs to issue 10')
+  box.git(repo, 'checkout', '-q', 'feat/11-nothing-recorded')
+
+  assert.equal(contextOf(startSession(box, repo)), null, "another task's state is not handed to this branch")
+  assert.deepEqual(box.files(), ['state/shop/10.json'], 'still no error log')
+})
