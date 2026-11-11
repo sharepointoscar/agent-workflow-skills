@@ -1489,6 +1489,19 @@ test('a subagent whose own brief names a repository and no host is filed under t
   assert.deepEqual(logged(box), [])
 })
 
+test('an agent whose own checkout told its host is never taken out of the receipt of the same owner and name on another host', (t) => {
+  // What brings a looked-for host into line must not reach work whose host a
+  // checkout told. One session, seen first in a checkout on one host and then
+  // in a checkout on the other: each receipt keeps what its stop filed.
+  const box = sandbox(t)
+  ended(shortSession(box, checkoutOf(box, 'tools-enterprise', 'git@github.ibm.com:acme/tools.git', 'fix/7-other'), 'fix/7-other').stop())
+  ended(shortSession(box, checkoutOf(box, 'tools-checkout', 'https://github.com/acme/tools.git'), 'wt/7-fix').stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json', 'receipts/github.ibm.com/acme/tools/7.json'])
+  for (const file of box.receiptFiles()) assert.deepEqual([box.readReceipt(file).session_ids, rolesIn(box, file).sort()], [[SESSION], ['main', 'subagent']], file)
+  assert.deepEqual(logged(box), [])
+})
+
 test('the folders that hold a repository, one for each host and one for work filed without a host, are found the same way for receipts and for state', async (t) => {
   // The state of a task is never filed without a host today: the state
   // command takes the host from the checkout it runs in. The lookup is one
