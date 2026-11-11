@@ -220,3 +220,33 @@ test('reading from GitHub is not gated: `gh pr view 1` and `gh issue list` run w
     'every read reached gh',
   )
 })
+
+test('a push of a feature branch runs: `git push origin feat/x` lands on origin, and only a push to the default branch is refused', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'shop', { branch: 'feat/x' })
+  const first = box.commit(repo)
+  const main = onOrigin(box, origin, 'main')
+
+  const pushed = attempt(box, repo, 'git push origin feat/x')
+  assert.equal(pushed.refused, false)
+  assert.equal(pushed.held, false)
+  assert.equal(pushed.silent, true, 'a push no gate is about gets no answer at all')
+  assert.equal(pushed.ran.status, 0, pushed.ran.stderr)
+  assert.equal(onOrigin(box, origin, 'feat/x'), first, 'the branch is on origin')
+
+  const second = box.commit(repo, 'more.txt')
+  for (const command of ['git push -u origin feat/x', 'git push', 'git push origin HEAD', 'git push origin feat/x:feat/x', 'git push origin refs/heads/feat/x', 'git push --tags origin', 'git push origin main:backup/main']) {
+    const again = attempt(box, repo, command)
+    assert.equal(again.silent, true, command)
+    assert.equal(again.ran.status, 0, `${command}\n${again.ran.stderr}`)
+  }
+  assert.equal(onOrigin(box, origin, 'feat/x'), second)
+  assert.equal(onOrigin(box, origin, 'backup/main'), main, 'pushing the commits of main to a branch of another name is not a push to main')
+
+  for (const command of ['git push origin feat/x:main', 'git push origin HEAD:main', 'git push origin main']) {
+    const refused = attempt(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`push-default-branch`/, command)
+  }
+  assert.equal(onOrigin(box, origin, 'main'), main, "origin's main has not moved")
+})
