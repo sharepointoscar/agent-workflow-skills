@@ -25,7 +25,7 @@ import { repoContext } from '../lib/git.mjs'
 import { issueInfo } from '../lib/github.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { KINDS, RefusedInput, STEP, TEXT_MAX, UnreadableState, oneLine, readState, record, renderState, statePath, taskLabel } from '../lib/state.mjs'
-import { taskFor } from '../lib/task.mjs'
+import { NoTask, taskFor } from '../lib/task.mjs'
 
 const USAGE = `usage: state.mjs [show] [--json] [--offline]
        state.mjs step <text>
@@ -78,7 +78,13 @@ function whereAmI() {
     fail(error.message)
   }
   if (!ctx) fail('Not inside a git repository, so there is no task to keep state for.')
-  const task = taskFor(ctx)
+  let task
+  try {
+    task = taskFor(ctx)
+  } catch (error) {
+    if (!(error instanceof NoTask)) throw error
+    fail('HEAD is on no branch (a detached HEAD), so there is no task to keep state for.')
+  }
   return { ctx, task, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), file: statePath(harnessHome(), ctx.name, task.key) }
 }
 
