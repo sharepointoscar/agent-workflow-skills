@@ -26,6 +26,26 @@ const NOT_A_COMMAND = new Set(['fi', 'done', 'esac', 'for', 'select', 'case'])
 const PREFIXES = new Set(['command', 'exec', 'builtin', 'noglob', 'nocorrect', 'nohup', 'time'])
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P'])
+/**
+ * The programs that run the command that follows their own options. For each:
+ * the one-letter options that take a value (`letters`) and the long ones
+ * (`names`), so that the value is not taken for the command; the options that
+ * make it run nothing (`nothing`); and how many words of its own it takes
+ * before the command (`operands`: the time `timeout` waits).
+ */
+const WRAPPERS = {
+  sudo: { letters: 'ughpCDRTUrt', names: ['user', 'group', 'host', 'prompt', 'close-from', 'chdir', 'chroot', 'command-timeout', 'other-user', 'role', 'type'], nothing: ['e', 'edit', 'l', 'list'] },
+  nice: { letters: 'n', names: ['adjustment'] },
+  timeout: { letters: 'sk', names: ['signal', 'kill-after'], operands: 1 },
+  stdbuf: { letters: 'ioe', names: ['input', 'output', 'error'] },
+  caffeinate: { letters: 'tw', names: [] },
+}
+/** The options of macOS `arch` that take a value. Its others are one word each, such as `-arm64`. */
+const ARCH_OPTIONS_WITH_VALUE = new Set(['-arch', '-e', '-d'])
+/** The options of `xargs` that take a value: BSD and GNU. `-I` and `-J` name the placeholder. */
+const XARGS = { letters: 'IJELnPsRSad', names: ['arg-file', 'delimiter', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] }
+/** What `find` runs a command with. The two that end in `dir` run it in the directory of each file found. */
+const FIND_RUNS = new Set(['-exec', '-execdir', '-ok', '-okdir'])
 /** The options git takes ahead of its command whose value may be the next word (git 2.50 manual; `--super-prefix` for older gits). */
 const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source', '--super-prefix'])
 
@@ -51,12 +71,15 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', 
  * (`&&`, `||`, `;`, a new line), pipes, subshells, command substitutions,
  * shell functions and the script handed to `bash -c` or `eval`. What stands in
  * front of a program is set aside: assignments, shell keywords, and the
- * programs that only run another (`env`, `rtk`, `command`, `exec`, `time` and
- * the like). Text that is only written down is never a command: a quoted
- * string, a comment, the body of a here-document.
+ * programs that only run another (`env`, `rtk`, `command`, `exec`, `time`,
+ * `sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`). Text that is
+ * only written down is never a command: a quoted string, a comment, the body
+ * of a here-document.
  *
  * A shell that is handed a script is reported, and the commands of the script
- * after it. A command that only looks a program up (`command -v git`) runs
+ * after it. So are `xargs` and `find`, and after them the command they are
+ * told to run: what `xargs` adds from its input is not on the line, and a
+ * placeholder (`{}`, or the one `-I` names) is marked as not known. A command that only looks a program up (`command -v git`) runs
  * nothing and is not reported. It never throws on a line it cannot make sense
  * of: what it can read is reported and the rest is left out.
  *
@@ -106,6 +129,10 @@ function run(words, place, commands) {
   } else if (SHELLS.has(program)) {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1 && args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, commands)
+  } else if (program === 'xargs') {
+    run(unwrap(xargsRuns(args)), { ...place }, commands)
+  } else if (program === 'find') {
+    for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, commands)
   }
 }
 
@@ -115,9 +142,10 @@ const programName = (word) => (word.text.includes('/') ? basename(word.text) : w
  * The words of a simple command from its program on, with what stands in front
  * of the program removed: shell keywords, the `function name` that opens a
  * function, assignments, and the programs that only run another (`env`,
- * `rtk`, `command`, `exec`, `time` and the like).
- * Empty when nothing is run: `command -v git` looks a program up, `done`
- * closes a loop, and `for f in a b` names what a loop goes through.
+ * `rtk`, `command`, `exec`, `time`, `sudo`, `timeout` and the like).
+ * Empty when nothing is run: `command -v git` looks a program up, `sudo -l`
+ * lists, `done` closes a loop, and `for f in a b` names what a loop goes
+ * through.
  */
 function unwrap(words) {
   let i = 0
@@ -154,10 +182,80 @@ function unwrap(words) {
         if (program === 'command' && /^-[vV]/.test(words[i].text)) return []
         i += 1
       }
+    } else if (Object.hasOwn(WRAPPERS, program)) {
+      const wrapper = WRAPPERS[program]
+      const own = ownOptions(words, i + 1, wrapper)
+      if (wrapper.nothing?.some((option) => own.seen.has(option))) return []
+      i = own.next + (wrapper.operands ?? 0)
+    } else if (program === 'arch') {
+      i += 1
+      while (words[i]?.text.startsWith('-')) i += ARCH_OPTIONS_WITH_VALUE.has(words[i].text) ? 2 : 1
     } else {
       return words.slice(i)
     }
   }
+}
+
+/**
+ * Read past the options a program takes for itself, from `words[i]` on.
+ * `letters` are its one-letter options that take a value and `names` its long
+ * ones: the value is the rest of the word, or the next word. Returns where the
+ * options end (`next`), the options that were seen without their values
+ * (`seen`), and the value each option that takes one was given (`values`).
+ */
+function ownOptions(words, i, { letters = '', names = [] }) {
+  const seen = new Set()
+  const values = new Map()
+  for (;;) {
+    const text = words[i]?.text
+    if (text === undefined || !text.startsWith('-') || text === '-') break
+    i += 1
+    if (text === '--') break
+    if (text.startsWith('--')) {
+      const [name, value] = text.slice(2).split(/=(.*)/s, 2)
+      seen.add(name)
+      if (names.includes(name)) values.set(name, value ?? words[i]?.text ?? '')
+      if (value === undefined && names.includes(name)) i += 1
+      continue
+    }
+    for (let k = 1; k < text.length; k += 1) {
+      seen.add(text[k])
+      if (!letters.includes(text[k])) continue
+      const attached = text.slice(k + 1)
+      values.set(text[k], attached || (words[i]?.text ?? ''))
+      if (!attached) i += 1
+      break
+    }
+  }
+  return { next: i, seen, values }
+}
+
+/** A word that holds `marker`, marked as made at run time: the marker is replaced when the command runs. */
+const withPlaceholder = (marker) => (word) => (marker && word.text.includes(marker) ? { ...word, exact: false } : word)
+
+/** The command `xargs` is told to run: the words after its own options. */
+function xargsRuns(args) {
+  const own = ownOptions(args, 0, XARGS)
+  // GNU `-i` and `--replace` use `{}` unless they name another placeholder.
+  const marker = own.values.get('I') ?? own.values.get('J') ?? (own.seen.has('i') || own.seen.has('replace') ? '{}' : null)
+  return args.slice(own.next).map(withPlaceholder(marker))
+}
+
+/**
+ * The commands `find` is told to run: the words after each `-exec`, `-execdir`,
+ * `-ok` or `-okdir`, up to the `;` that ends them, or the `+` after `{}`.
+ * `there` is true when the command runs in the directory of each file found.
+ */
+function findRuns(args) {
+  const found = []
+  for (let i = 0; i < args.length; i += 1) {
+    if (!args[i].exact || !FIND_RUNS.has(args[i].text)) continue
+    let end = i + 1
+    while (end < args.length && !(args[end].exact && (args[end].text === ';' || (args[end].text === '+' && args[end - 1].text === '{}')))) end += 1
+    found.push({ words: args.slice(i + 1, end).map(withPlaceholder('{}')), there: args[i].text.endsWith('dir') })
+    i = end
+  }
+  return found
 }
 
 /**
