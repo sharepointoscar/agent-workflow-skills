@@ -14,6 +14,13 @@
  * command line many times, and as long as the error keeps changing it is
  * getting somewhere.
  *
+ * Unless it keeps failing for too long: a backstop counts the failures of a
+ * command in a row whatever their errors were, and once there are as many as
+ * the backstop allows, the next attempt is refused too. An error that names
+ * something new each time, a port picked at random or a count that goes up,
+ * cannot be told from progress, and the backstop is what stops such a loop.
+ * A success starts both counts again.
+ *
  * A command that was stopped is tried again once a person has replied: the
  * refusal sends the agent to a person, and the person answering is what it
  * was sent for. Nothing else that starts a turn does this. Claude Code runs
@@ -59,7 +66,15 @@ import { readTranscript } from './transcript.mjs'
  * A whole number of 1 or more, or `"off"` for no limit at all.
  */
 export const DEFAULT_LIMIT = 3
+
+/**
+ * How many times in a row the same command may fail, whatever its errors
+ * were, before the next attempt is refused, unless a person set another
+ * number: `{ "retry": { "backstop": 10 } }`. The same values as the limit.
+ */
+export const DEFAULT_BACKSTOP = 10
 const OFF = 'off'
+const SETTINGS = { limit: DEFAULT_LIMIT, backstop: DEFAULT_BACKSTOP }
 
 const VERSION = 1
 
@@ -223,6 +238,8 @@ const isCount = (entry) =>
   entry.typed_as.every((typed) => typeof typed === 'string') &&
   Number.isSafeInteger(entry.failures) &&
   entry.failures >= 0 &&
+  // Not in a record written before the backstop: see `inARow`.
+  (entry.in_a_row === undefined || (Number.isSafeInteger(entry.in_a_row) && entry.in_a_row >= 0)) &&
   typeof entry.error_id === 'string' &&
   typeof entry.last_error === 'string' &&
   (entry.released_at === undefined || typeof entry.released_at === 'string')
@@ -264,6 +281,14 @@ function look(file) {
     return null
   }
 }
+
+/**
+ * How many times in a row a command has failed, whatever the errors were. A
+ * record written before the backstop existed kept only the failures with the
+ * same error, and those were failures in a row as well, so such a record
+ * keeps working: it is read as having that many.
+ */
+const inARow = (entry) => entry.in_a_row ?? entry.failures
 
 /** The count a typed command falls under: its own, or that of the command it was rewritten into. */
 function find(counts, typed) {
@@ -358,9 +383,10 @@ function settle(counts, toolUseId) {
 
 /**
  * What is on record for the command an agent is asking for: `{ cwd, command,
- * typed_as, failures, error_id, last_error, last_failed }`, or `null` when it
- * has not failed in this session. `failures` is how many times in a row it
- * has failed with its last error, and 0 for a command a person's reply
+ * typed_as, failures, in_a_row, error_id, last_error, last_failed }`, or
+ * `null` when it has not failed in this session. `failures` is how many times
+ * in a row it has failed with its last error, `in_a_row` how many times in a
+ * row it has failed at all; both are 0 for a command a person's reply
  * released, which then carries `released_at`.
  */
 export function failed({ sessionId, cwd, command }) {
@@ -382,7 +408,8 @@ export function rememberAttempt({ sessionId, toolUseId, cwd, command }) {
 /**
  * Count one failure of `command`, the line as it ran: one more when its
  * error is the same as that of the failure before it, and the first of a new
- * count when it is not. Hooks of one session run as separate processes and
+ * count when it is not. Its failures in a row go up by one either way. Hooks
+ * of one session run as separate processes and
  * several may report a failure at the same moment, so the count is read,
  * raised and written back under the file's lock.
  */
@@ -392,7 +419,8 @@ export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
     const place = attempt?.cwd ?? cwd
     const ran = commandId(place, command)
     const same = errorId(error)
-    const entry = counts.commands[ran] ?? { cwd: place, command: brief(command, SHOWN_COMMAND), typed_as: [], failures: 0, error_id: same, last_error: '', last_failed: null }
+    const entry = counts.commands[ran] ?? { cwd: place, command: brief(command, SHOWN_COMMAND), typed_as: [], failures: 0, in_a_row: 0, error_id: same, last_error: '', last_failed: null }
+    entry.in_a_row = inARow(entry) + 1
     entry.failures = entry.error_id === same ? entry.failures + 1 : 1
     entry.error_id = same
     entry.last_error = brief(error, SHOWN_ERROR)
@@ -600,6 +628,7 @@ export function releasedByReply({ sessionId, cwd, command }) {
     const entry = find(counts, commandId(cwd, command))
     if (!entry || typeof entry.last_failed !== 'string' || !counts.person_replied_at || !(counts.person_replied_at > entry.last_failed)) return false
     entry.failures = 0
+    entry.in_a_row = 0
     entry.released_at = counts.person_replied_at
     released = true
   })
@@ -607,63 +636,87 @@ export function releasedByReply({ sessionId, cwd, command }) {
 }
 
 /**
- * What one settings file says about the limit: `{ limit, problems }`, where
- * `limit` is a number, `Infinity` for `"off"`, or `undefined` when the file
- * sets none that can be used. A file that is missing or cannot be read says
- * nothing here: `readConfig` has already said what is wrong with it.
+ * What one settings file says about the limit and the backstop: `{ values,
+ * set, problems }`. `values.limit` and `values.backstop` are each a number,
+ * `Infinity` for `"off"`, or not there when the file sets none that can be
+ * used; `set` is each as it was written. A file that is missing or cannot be
+ * read says nothing here: `readConfig` has already said what is wrong with it.
  */
-function limitIn(file) {
+function settingsIn(file) {
+  const none = { values: {}, set: {}, problems: [] }
   let settings = null
   try {
     settings = readJson(file)
   } catch {
     // Not JSON, or not readable: ignored whole, as the settings loader ignores it.
   }
-  if (!isPlainObject(settings) || !Object.hasOwn(settings, 'retry')) return { problems: [] }
+  if (!isPlainObject(settings) || !Object.hasOwn(settings, 'retry')) return none
 
   const named = tildify(file)
   const retry = settings.retry
-  if (!isPlainObject(retry)) return { problems: [`"retry" in ${named} must be an object such as { "limit": ${DEFAULT_LIMIT} }, so it was ignored.`] }
+  if (!isPlainObject(retry)) return { ...none, problems: [`"retry" in ${named} must be an object such as { "limit": ${DEFAULT_LIMIT} }, so it was ignored.`] }
 
-  const problems = Object.keys(retry)
-    .filter((key) => key !== 'limit')
-    .map((key) => `${named} has "retry.${key}", which is not a setting, so it does nothing. The only one is "retry.limit".`)
-  if (!Object.hasOwn(retry, 'limit')) return { problems }
-  if (retry.limit === OFF) return { limit: Infinity, set: retry.limit, problems }
-  if (Number.isSafeInteger(retry.limit) && retry.limit >= 1) return { limit: retry.limit, set: retry.limit, problems }
-  problems.push(`${named} sets "retry.limit" to ${JSON.stringify(retry.limit)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
-  return { problems }
+  const keys = Object.keys(SETTINGS)
+  const found = { values: {}, set: {}, problems: [] }
+  for (const key of Object.keys(retry)) {
+    if (!keys.includes(key)) {
+      found.problems.push(`${named} has "retry.${key}", which is not a setting, so it does nothing. The settings are ${keys.map((name) => `"retry.${name}"`).join(' and ')}.`)
+      continue
+    }
+    const value = retry[key]
+    if (value === OFF || (Number.isSafeInteger(value) && value >= 1)) {
+      found.values[key] = value === OFF ? Infinity : value
+      found.set[key] = value
+    } else found.problems.push(`${named} sets "retry.${key}" to ${JSON.stringify(value)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
+  }
+  return found
 }
 
 /**
- * The limit for the place a session is working in.
+ * The limit and the backstop for the place a session is working in.
  *
- * Returns `{ limit, problems, files }`. The person-wide settings in the
- * harness home set the limit, to any number or to `"off"` (`Infinity` here). A
- * repository's own settings can only make it stricter: a repository file is
- * something an agent working there can write, so it may lower the limit and
- * never raise it or switch it off. `problems` is what was not used, as
+ * Returns `{ limit, backstop, problems, files }`. The person-wide settings in
+ * the harness home set each, to any number or to `"off"` (`Infinity` here). A
+ * repository's own settings can only make them stricter: a repository file is
+ * something an agent working there can write, so it may lower either and
+ * never raise one or switch it off. `problems` is what was not used, as
  * sentences, each already in the error log: a settings file that was ignored,
- * a value that is not a limit, a repository asking for more. None of them
+ * a value that is neither, a repository asking for more. None of them
  * loosens anything, so they go into the refusal, where the person who expected
- * another limit will meet them. `files` is where the settings were read from.
+ * another number will meet them. `files` is where the settings were read from.
  *
  * The settings loader merges the two files and does not say which file a
  * value came from, so each file's `retry` is read here a second time.
  */
 export function retryLimit(cwd) {
   const { problems: ignored, files } = readConfig(cwd)
-  const person = limitIn(files.person)
-  const repo = files.repo ? limitIn(files.repo) : { problems: [] }
+  const person = settingsIn(files.person)
+  const repo = files.repo ? settingsIn(files.repo) : { values: {}, set: {}, problems: [] }
   const problems = [...person.problems, ...repo.problems]
 
-  let limit = person.limit ?? DEFAULT_LIMIT
-  if (repo.limit !== undefined) {
-    if (repo.limit <= limit) limit = repo.limit
-    else problems.push(`${tildify(files.repo)} sets "retry.limit" to ${JSON.stringify(repo.set)}. A repository's settings can lower the limit, and never raise it or switch it off, so the limit stays at ${limit}.`)
+  const held = {}
+  for (const [key, fallback] of Object.entries(SETTINGS)) {
+    held[key] = person.values[key] ?? fallback
+    const asked = repo.values[key]
+    if (asked === undefined) continue
+    if (asked <= held[key]) held[key] = asked
+    else problems.push(`${tildify(files.repo)} sets "retry.${key}" to ${JSON.stringify(repo.set[key])}. A repository's settings can lower the ${key}, and never raise it or switch it off, so the ${key} stays at ${held[key]}.`)
   }
   for (const problem of problems) logError('retry', new Error(problem), { files })
-  return { limit, problems: [...ignored, ...problems], files }
+  return { ...held, problems: [...ignored, ...problems], files }
+}
+
+/**
+ * What stops a command that has failed before from being tried again:
+ * `"limit"` when it has failed with the same error as often as the limit
+ * allows, `"backstop"` when it has failed as many times in a row as the
+ * backstop allows whatever the errors were, or `null` when neither. The limit
+ * is named first when both hold, because it says more about the loop.
+ */
+export function stoppedBy(entry, { limit = DEFAULT_LIMIT, backstop = DEFAULT_BACKSTOP } = {}) {
+  if (entry.failures >= limit) return 'limit'
+  if (inARow(entry) >= backstop) return 'backstop'
+  return null
 }
 
 /** What was not used in the settings, for the agent to pass on; empty when everything was. */
@@ -676,19 +729,39 @@ function settingsNote({ problems, files }) {
 /**
  * What an agent reads in place of the result of an attempt that was refused.
  * `typed` is the line it asked for; the line that ran is shown beside it when
- * another hook had made it a different one. `limit`, `problems` and `files`
- * are what `retryLimit` returned.
+ * another hook had made it a different one. `limit`, `backstop`, `problems`
+ * and `files` are what `retryLimit` returned. The first line after the
+ * heading names what stopped the command: the limit, or the backstop.
  */
-export function attemptRefused({ entry, typed, limit, problems = [], files = {} }) {
-  const one = entry.failures === 1
+export function attemptRefused({ entry, typed, limit = DEFAULT_LIMIT, backstop = DEFAULT_BACKSTOP, problems = [], files = {} }) {
   const asked = brief(typed, SHOWN_COMMAND)
   return [
     'Refused by the harness: this command was not run.',
     '',
-    `Retry limit: ${entry.failures} identical attempt${one ? '' : 's'} at this command ${one ? 'has' : 'have'} failed in this session, and the limit is ${limit}, so it is not tried again.${one ? '' : ' All of them failed with the same error.'}`,
+    stoppedBy(entry, { limit, backstop }) === 'backstop' ? backstopLine(entry, { limit, backstop }) : limitLine(entry, { limit }),
     `Command: ${asked}`,
     ...(asked === entry.command ? [] : [`Ran as: ${entry.command}`]),
     `Last error: ${entry.last_error}`,
     'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach. A reply from the person lets it be tried again.',
   ].join('\n') + settingsNote({ problems, files })
+}
+
+/** The line of a refusal that says the limit stopped the command. */
+function limitLine(entry, { limit }) {
+  const one = entry.failures === 1
+  return `Retry limit: ${entry.failures} identical attempt${one ? '' : 's'} at this command ${one ? 'has' : 'have'} failed in this session, and the limit is ${limit}, so it is not tried again.${one ? '' : ' All of them failed with the same error.'}`
+}
+
+/**
+ * The line of a refusal that says the backstop stopped the command, and why
+ * the limit did not: its errors were not all the same. A limit that is
+ * switched off is not named.
+ */
+function backstopLine(entry, { limit, backstop }) {
+  const times = inARow(entry)
+  const one = times === 1
+  const why = entry.failures === times
+    ? one ? '' : ' All of them failed with the same error.'
+    : ` The errors were not all the same${Number.isFinite(limit) ? `, which is why the limit of ${limit} identical attempt${limit === 1 ? '' : 's'} did not stop it` : ''}.`
+  return `Retry backstop: this command has failed ${times} time${one ? '' : 's'} in a row in this session, and the backstop is ${backstop}, so it is not tried again.${why}`
 }

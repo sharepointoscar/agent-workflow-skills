@@ -3,10 +3,12 @@
  * The retry hook. Runs around every Bash call, in the session and in every
  * subagent, and stops an agent that keeps failing the same way.
  *
- * - `PreToolUse`: a command that has already failed as often as the limit
- *   allows (three times, unless the settings say otherwise) is refused before
- *   it runs. The agent is handed the count, the command and its last error in
- *   place of a result, and told to change approach or escalate to a person.
+ * - `PreToolUse`: a command that has already failed with the same error as
+ *   often as the limit allows (three times, unless the settings say
+ *   otherwise), or that has failed as many times in a row as the backstop
+ *   allows whatever the errors were (ten), is refused before it runs. The
+ *   agent is handed the count, the command and its last error in place of a
+ *   result, and told to change approach or escalate to a person.
  *   Any other command is remembered as it was typed, so that its outcome can
  *   be matched to it.
  * - `PostToolUseFailure`: the command failed, and that is counted. A command
@@ -29,7 +31,7 @@
  */
 
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit } from '../lib/retry.mjs'
+import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit, stoppedBy } from '../lib/retry.mjs'
 
 /**
  * Whether a call Claude Code reports as done has in fact not ended. Claude
@@ -58,7 +60,7 @@ guard('retry', (input) => {
     if (entry) {
       // The settings are read only now, so a command that has never failed costs no more than looking it up.
       const settings = retryLimit(call.cwd)
-      if (entry.failures >= settings.limit && !releasedByReply(call)) return denyToolCall(attemptRefused({ entry, typed: command, ...settings }))
+      if (stoppedBy(entry, settings) && !releasedByReply(call)) return denyToolCall(attemptRefused({ entry, typed: command, ...settings }))
     }
     rememberAttempt(call)
   } else if (input.hook_event_name === 'PostToolUseFailure') {
