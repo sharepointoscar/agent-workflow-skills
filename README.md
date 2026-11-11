@@ -461,7 +461,9 @@ Things that look wrong and aren't, for these rules:
   spelled out on the command line is read.
 - **Nothing was refused when `git` stalled or the hook broke.** A rules hook that cannot check lets
   the command run, or the turn end, and writes why to `~/.claude/harness/logs/errors.log`. It never
-  traps you.
+  traps you. A hook still running after the 30 seconds Claude Code gives it is stopped by Claude
+  Code: the command runs, or the turn ends, and the log has no line for it, because the hook was
+  stopped before it could write one.
 - **A subagent started in one repository and working in another by absolute path** has its settings
   read, and its uncommitted files looked for, in the directory Claude Code reports for it, which is
   the one it was started in.
