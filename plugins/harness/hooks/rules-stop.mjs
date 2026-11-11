@@ -9,14 +9,17 @@
  * state things are in: a rule that cannot be satisfied must not keep a person
  * from getting their turn back.
  *
- * It is a guard: if it breaks, the turn ends and the reason is one line in
+ * A rule that needs git and gets no answer never holds the turn: the turn
+ * ends and the person is told what was not checked. If the hook itself
+ * breaks, the turn ends and the reason is one line in
  * `<harness home>/logs/errors.log`.
  */
 
 import { logError } from '../lib/home.mjs'
 import { guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
+import { gitSilence } from '../lib/rules/ask.mjs'
 import { STOP_CHECKS } from '../lib/rules/stop.mjs'
-import { judge, turnSentBack, turnWarned } from '../lib/rules/verdict.mjs'
+import { judge, turnSentBack, turnUnchecked, turnWarned } from '../lib/rules/verdict.mjs'
 
 guard('rules-stop', (input) => {
   if (input.stop_hook_active === true) return pass()
@@ -34,10 +37,13 @@ guard('rules-stop', (input) => {
       logError('rules-stop', error, { event: input.hook_event_name ?? null, check: check.name })
     }
   }
+  if (gitSilence()) logError('rules-stop', new Error(gitSilence()), { event: input.hook_event_name ?? null })
   if (!findings.length) return pass()
 
   const verdict = judge(findings, input.cwd ?? process.cwd())
-  if (verdict.blocked.length) return sendBack(turnSentBack(verdict))
-  if (verdict.warned.length) return tellPerson(turnWarned(verdict))
+  const unchecked = verdict.unchecked.length ? turnUnchecked(verdict) : null
+  if (verdict.blocked.length) return { ...sendBack(turnSentBack(verdict)), ...(unchecked ? tellPerson(unchecked) : {}) }
+  if (verdict.warned.length) return tellPerson([turnWarned(verdict), unchecked].filter(Boolean).join('\n\n'))
+  if (unchecked) return tellPerson(unchecked)
   return pass()
 })

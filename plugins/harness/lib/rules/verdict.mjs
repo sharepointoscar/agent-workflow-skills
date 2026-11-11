@@ -15,8 +15,9 @@ import { RULES, ruleModes } from './catalog.mjs'
  * Sort `findings` by the mode of each one's rule, for the place a session is
  * working in.
  *
- * Returns `{ blocked, warned, problems, files }`. Findings of a rule that is
- * `off` are dropped. `problems` is what is wrong with the settings, as
+ * Returns `{ blocked, warned, unchecked, problems, files }`. Findings of a
+ * rule that is `off` are dropped. `unchecked` holds the findings marked as
+ * not checked, because git gave no answer, of a rule that is not `off`. `problems` is what is wrong with the settings, as
  * sentences, each already in the error log: a settings file that was ignored,
  * or a setting that could not be used. Wrong settings never soften a rule, so
  * the sentences go into whatever is said about the findings, where the person
@@ -27,9 +28,11 @@ export function judge(findings, cwd) {
   const { config, problems: fromFiles, files } = readConfig(cwd)
   const { modes, problems: fromRules } = ruleModes(config)
   for (const problem of fromRules) logError('rules', new Error(problem), { files })
+  const checked = findings.filter((finding) => !finding.unchecked)
   return {
-    blocked: findings.filter((finding) => modes[finding.rule] === 'block'),
-    warned: findings.filter((finding) => modes[finding.rule] === 'warn'),
+    blocked: checked.filter((finding) => modes[finding.rule] === 'block'),
+    warned: checked.filter((finding) => modes[finding.rule] === 'warn'),
+    unchecked: findings.filter((finding) => finding.unchecked && modes[finding.rule] !== 'off'),
     problems: [...fromFiles, ...fromRules],
     files,
   }
@@ -65,6 +68,11 @@ export function commandWarned(verdict) {
 export function turnSentBack(verdict) {
   const also = verdict.warned.length ? `\n\nAlso found, and not what holds the turn, because the rule is set to warn:\n\n${explain(verdict.warned)}` : ''
   return `Sent back by the harness: the turn has not ended.\n\n${explain(verdict.blocked)}${also}${settingsNote(verdict)}`
+}
+
+/** What the person is shown about the end-of-turn rules that could not be checked: one line each. */
+export function turnUnchecked(verdict) {
+  return verdict.unchecked.map(({ rule, found }) => `Harness: the rule \`${rule}\` was not checked when the turn ended, because ${found}.`).join('\n')
 }
 
 /** What the person is shown when a turn ended with a rule set to warn broken. The agent has stopped and reads nothing. */

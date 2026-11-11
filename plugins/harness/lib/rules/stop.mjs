@@ -6,11 +6,15 @@
  * checks on a command, a check only finds: its rule's mode decides what is
  * done about it.
  *
+ * A check that needs git and gets no answer finds nothing to hold the turn
+ * for: it returns a finding marked `unchecked`, so the person can be told
+ * what was not checked while the turn ends.
+ *
  * @typedef {import('./tool.mjs').Finding} Finding
  */
 
 import { existsSync } from 'node:fs'
-import { git } from '../git.mjs'
+import { ask as git, GitSilent } from './ask.mjs'
 import { bareIssueNumbers } from './issue-number.mjs'
 
 /** How many uncommitted files are listed before the rest are only counted. */
@@ -40,7 +44,13 @@ function uncommitted(cwd) {
 
 /** A turn that ends with uncommitted files in the repository the hook was told the agent is in. */
 function uncommittedFiles({ cwd }) {
-  const found = uncommitted(cwd)
+  let found
+  try {
+    found = uncommitted(cwd)
+  } catch (error) {
+    if (!(error instanceof GitSilent)) throw error
+    return [{ rule: 'uncommitted-files', unchecked: true, found: `git could not be asked about ${cwd}: ${error.message}` }]
+  }
   if (!found?.lines.length) return []
   const { root, lines } = found
   const count = `${lines.length} uncommitted ${lines.length === 1 ? 'file' : 'files'} in ${root}:`

@@ -13,7 +13,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { git } from '../git.mjs'
+import { ask as git, GitSilent } from './ask.mjs'
 
 /**
  * Whether git reads a long option of `git add` as `--all`. Git takes a long
@@ -137,8 +137,20 @@ function commitOnMain(calls) {
   const findings = []
 
   for (const call of calls) {
-    const root = call.program === 'git' && call.subcommand ? rootOf(call.dir) : null
-    if (!root) continue
+    if (call.program !== 'git' || !call.subcommand) continue
+    try {
+      judgeCall(call)
+    } catch (error) {
+      if (!(error instanceof GitSilent)) throw error
+      // Git gave no answer, so where the work would land cannot be known, and it is refused rather than let through.
+      if (call.subcommand === 'commit') findings.push(gitNotAsked(call, error))
+    }
+  }
+  return findings
+
+  function judgeCall(call) {
+    const root = rootOf(call.dir)
+    if (!root) return
     if (call.subcommand === 'checkout' || call.subcommand === 'switch') {
       const moved = moves.get(root) ?? []
       const branch = branchAfter(call, root, () => previousBranch(call.dir, moved))
@@ -148,7 +160,7 @@ function commitOnMain(calls) {
       }
     } else if (call.subcommand === 'commit') {
       const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
-      if (branch !== PROTECTED_BRANCH) continue
+      if (branch !== PROTECTED_BRANCH) return
       // What is true of the repository: on `main` now, or moved there by this line while it is still on another branch.
       const state = leftOn.has(root) ? `which an earlier command on this line moves to \`${PROTECTED_BRANCH}\`` : `which is on \`${PROTECTED_BRANCH}\``
       const where = call.dirRead ? `in ${root}, ${state}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, ${state}`
@@ -159,7 +171,15 @@ function commitOnMain(calls) {
       })
     }
   }
-  return findings
+}
+
+/** The finding for a command that needs git to be judged, when git gave no answer. */
+function gitNotAsked(call, error) {
+  return {
+    rule: 'commit-on-main',
+    found: `${call.shown} (git could not be asked which branch ${call.dir} is on: ${error.message})`,
+    instead: 'ask again once git answers. If git keeps failing, tell the person: the harness cannot tell which branch this would land on.',
+  }
 }
 
 /**

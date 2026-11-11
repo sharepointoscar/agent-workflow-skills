@@ -10,12 +10,15 @@
  * what it can and cannot see. A command no rule is about gets no answer at
  * all, so Claude Code treats it exactly as it would without the harness.
  *
- * It is a guard: if it breaks, the command proceeds and the reason is one line
- * in `<harness home>/logs/errors.log`.
+ * When git gives no answer, a rule that needs no git is still held, and a
+ * command that needs git to be judged is refused with that reason. If the
+ * hook itself breaks, the command proceeds and the reason is one line in
+ * `<harness home>/logs/errors.log`.
  */
 
 import { logError } from '../lib/home.mjs'
 import { denyToolCall, guard, pass, warnToolCall } from '../lib/hook.mjs'
+import { gitSilence } from '../lib/rules/ask.mjs'
 import { invocations } from '../lib/rules/command.mjs'
 import { TOOL_CHECKS } from '../lib/rules/tool.mjs'
 import { commandRefused, commandWarned, judge } from '../lib/rules/verdict.mjs'
@@ -37,6 +40,7 @@ guard('rules-tool', (input) => {
       logError('rules-tool', error, { event: input.hook_event_name ?? null, check: check.name })
     }
   }
+  if (gitSilence()) logError('rules-tool', new Error(gitSilence()), { event: input.hook_event_name ?? null })
   if (!findings.length) return pass()
 
   // The settings are read only now, so a command no rule is about costs no more than reading it.

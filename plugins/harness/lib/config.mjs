@@ -14,9 +14,9 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { git } from './git.mjs'
+import { dirname, join, resolve } from 'node:path'
 import { harnessHome, logError, tildify } from './home.mjs'
+import { ask, GitSilent } from './rules/ask.mjs'
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -25,8 +25,26 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
  * is not inside a git work tree.
  */
 export function configFiles(cwd) {
-  const root = cwd && existsSync(cwd) ? git(cwd, 'rev-parse', '--show-toplevel') : null
+  const root = repoTop(cwd)
   return { person: join(harnessHome(), 'config.json'), repo: root ? join(root, '.claude', 'harness.json') : null }
+}
+
+/**
+ * The top of the work tree `cwd` is in, or `null`. Git is asked; when git gives
+ * no answer, the top is the nearest directory up from `cwd` that holds a
+ * `.git`, so a repository's settings still apply while git is stalled.
+ */
+function repoTop(cwd) {
+  if (!cwd || !existsSync(cwd)) return null
+  try {
+    return ask(cwd, 'rev-parse', '--show-toplevel')
+  } catch (error) {
+    if (!(error instanceof GitSilent)) throw error
+  }
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return dir
+    if (dirname(dir) === dir) return null
+  }
 }
 
 /** The object in one settings file, or why it cannot be used. A missing file is neither. */
@@ -74,7 +92,8 @@ function merge(base, over) {
  * warns puts `problems` in what it tells the agent, so that a rule nobody
  * meant to be on is explained where it bites.
  *
- * Throws only when git cannot say whether `cwd` is in a repository.
+ * Never throws because of git: when git gives no answer, the repository's
+ * file is looked for by its `.git` (see `repoTop`).
  */
 export function readConfig(cwd) {
   const files = configFiles(cwd)
