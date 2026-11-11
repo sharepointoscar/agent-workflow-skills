@@ -212,3 +212,23 @@ test('--post cannot be combined with --offline or --json, and nothing is posted 
   }
   assert.deepEqual(box.ghCalls(), [])
 })
+
+test('a long use case is quoted up to the end of a sentence, never cut in the middle of a word', (t) => {
+  const { box, repo } = withReceipt(t)
+  const first = 'After a task finishes, a person can open one record that says how the result was produced: which issue it served, what context and rules were loaded, which model, agents and tools were used, and the test counts.'
+  const second = 'Two runs of the same task can then be compared count for count, which is what makes a change to the rules something that can be measured rather than argued about.'
+  box.fakeGh({ issue: { title: ISSUE.title, body: `## Use case\n\n${first} ${second}\n\n## Scope\n` } })
+
+  const shown = box.command(repo)
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.equal(shown.stdout.split('\n')[1], first, 'the whole first sentence, and the second left out because both would not fit')
+})
+
+test('with --offline the summary says the title was not looked up, not that it could not be read', (t) => {
+  const { box, repo } = withReceipt(t)
+
+  const shown = box.command(repo, ['--offline'])
+
+  assert.equal(shown.stdout.split('\n')[1], "The issue's title was not looked up (--offline).")
+})
