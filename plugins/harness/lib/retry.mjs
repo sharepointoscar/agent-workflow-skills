@@ -63,7 +63,8 @@ const KEPT_TYPED = 8
 /**
  * How long a session's record outlives its last Bash call. A session that is
  * still going rewrites its record on every call, so a record this old belongs
- * to a session nobody is in. One that is resumed later starts at zero.
+ * to a session nobody is in. If that session is resumed after its record was
+ * removed, it starts at zero.
  */
 const IDLE_FOR_MS = 7 * 24 * 60 * 60 * 1000
 
