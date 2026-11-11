@@ -96,18 +96,74 @@ const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slic
 
 const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {} })
 
+const isCount = (entry) =>
+  isPlainObject(entry) &&
+  typeof entry.cwd === 'string' &&
+  typeof entry.command === 'string' &&
+  Array.isArray(entry.typed_as) &&
+  entry.typed_as.every((typed) => typeof typed === 'string') &&
+  Number.isSafeInteger(entry.failures) &&
+  entry.failures >= 1 &&
+  typeof entry.last_error === 'string'
+const isAttempt = (attempt) => isPlainObject(attempt) && typeof attempt.typed === 'string' && typeof attempt.cwd === 'string'
+
+/** Whether `value` is a record this version of the harness wrote, whole. */
+const isRecord = (value) =>
+  isPlainObject(value) && value.version === VERSION && isPlainObject(value.commands) && isPlainObject(value.attempts) && Object.values(value.commands).every(isCount) && Object.values(value.attempts).every(isAttempt)
+
+/**
+ * A session's counts as they are on disk, or `null` when it has none. Throws
+ * when the file is there and is not a record: every line of it is read by
+ * code that trusts its shape, so a record is used whole or not at all.
+ */
+function readRecord(file) {
+  const value = readJson(file)
+  if (value !== null && !isRecord(value)) throw new Error('the file is not a retry record this version of the harness wrote')
+  return value
+}
+
+/**
+ * The counts, for a hook that only looks. A record that cannot be read counts
+ * for nothing, so it stops nothing; it is reported and started again by the
+ * next write, which follows at once.
+ */
+function look(file) {
+  try {
+    return readRecord(file)
+  } catch {
+    return null
+  }
+}
+
 /** The count a typed command falls under: its own, or that of the command it was rewritten into. */
 function find(counts, typed) {
   if (!counts) return null
   return counts.commands[typed] ?? Object.values(counts.commands).find((entry) => entry.typed_as.includes(typed)) ?? null
 }
 
-/** Read a session's counts, let `alter` change them, and write them back, all under the file's lock. */
+/**
+ * Read a session's counts, let `alter` change them, and write them back, all
+ * under the file's lock.
+ *
+ * A record that is damaged is started again, and that is logged: counts that
+ * cannot be trusted must not stop a command, and must not keep the session
+ * from being counted for the rest of its life either. A file that cannot be
+ * read at all is another matter, and is thrown for the guard to log.
+ */
 function change(sessionId, alter) {
   const file = countsFile(sessionId)
   withLock(file, () => {
-    const counts = readJson(file) ?? fresh(sessionId)
-    if (alter(counts) === false) return // nothing changed, so nothing is written
+    let counts = null
+    let damaged = false
+    try {
+      counts = readRecord(file)
+    } catch (error) {
+      if (typeof error.code === 'string') throw error
+      damaged = true
+      logError('retry', error, { file, note: 'the counts of this session could not be read and were started again' })
+    }
+    counts ??= fresh(sessionId)
+    if (alter(counts) === false && !damaged) return // nothing changed, so nothing is written
     writeJsonAtomic(file, counts)
   })
 }
@@ -125,7 +181,7 @@ function settle(counts, toolUseId) {
  * failed in this session.
  */
 export function failed({ sessionId, cwd, command }) {
-  return find(readJson(countsFile(sessionId)), commandId(cwd, command))
+  return find(look(countsFile(sessionId)), commandId(cwd, command))
 }
 
 /**
@@ -163,7 +219,7 @@ export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
  * the list of calls still running, and no count changes.
  */
 export function forgetAttempt({ sessionId, toolUseId }) {
-  if (readJson(countsFile(sessionId)) === null) return
+  if (look(countsFile(sessionId)) === null) return
   change(sessionId, (counts) => settle(counts, toolUseId) !== null)
 }
 
@@ -172,7 +228,7 @@ export function forgetAttempt({ sessionId, toolUseId }) {
  * that ran and under the line that was typed.
  */
 export function recordSuccess({ sessionId, toolUseId, cwd, command }) {
-  if (readJson(countsFile(sessionId)) === null) return // nothing was ever counted or asked for in this session
+  if (look(countsFile(sessionId)) === null) return // nothing was ever counted or asked for in this session
   change(sessionId, (counts) => {
     const attempt = settle(counts, toolUseId)
     const worked = new Set([commandId(attempt?.cwd ?? cwd, command)])
