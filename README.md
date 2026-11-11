@@ -429,7 +429,9 @@ line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`
 `echo "git add ."`, a commit message, a comment, the body of a heredoc. A commit is judged where it
 would land: `cd` and `git -C` on the line are followed, and so is a branch the same line makes,
 moves to or goes back to with `-`, so `git switch -c fix/12-upload && git commit -m …` runs from
-`main`, and `git checkout - && git commit -m …` is refused when the branch before was `main`.
+`main`, and `git checkout - && git commit -m …` is refused when the branch before was `main`. A
+move git will refuse changes nothing: `-b` with a branch that exists, or a branch another work tree
+holds, leaves the commit after it where the repository already is.
 
 **A turn is sent back once.** The stop that follows is let through whatever state things are in, so
 a rule that cannot be satisfied never keeps you from getting your turn back.
