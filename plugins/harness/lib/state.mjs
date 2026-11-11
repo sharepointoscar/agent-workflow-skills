@@ -59,12 +59,32 @@ export function statePath(home, repoName, taskKey) {
 }
 
 /**
- * `text` on one line: every run of whitespace and control characters becomes
- * one space. An entry is one line so that, handed to a later session as one
- * list item, it can never pose as a line the harness wrote.
+ * The characters taken out of every text, because a recorded text is put into
+ * the context of later sessions and must be what a person sees when they read
+ * the record:
+ *
+ * - Unicode tag characters, U+E0000 to U+E007F. Each stands for one ASCII
+ *   character and none of them shows on a screen, so text written in them is
+ *   read by a model and seen by nobody.
+ * - The characters that embed, override and isolate the direction of text,
+ *   U+202A to U+202E and U+2066 to U+2069. A line that holds them shows in
+ *   another order than it is read.
+ *
+ * Other characters that do not show are kept: the joiners (U+200C, U+200D)
+ * are part of how Persian, Indic scripts and emoji are written. The ranges are
+ * given as numbers so that this file itself holds none of the characters.
+ */
+const span = (from, to) => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`
+const UNSEEN = new RegExp(`[${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${span(0xe0000, 0xe007f)}]`, 'gu')
+
+/**
+ * `text` on one line: the characters above are taken out, and every run of
+ * whitespace and control characters becomes one space. An entry is one line
+ * so that, handed to a later session as one list item, it can never pose as a
+ * line the harness wrote.
  */
 export function oneLine(text) {
-  return String(text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  return String(text ?? '').replace(UNSEEN, '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
 }
 
 /**
