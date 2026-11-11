@@ -151,6 +151,28 @@ test('staging everything is refused wherever it sits in the line and however it 
   for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
 })
 
+test("`--all` is refused under every name git itself reads as `--all`: cut short, and as `--no-ignore-removal`", (t) => {
+  // A person who banned `git add --all` has banned the option, not one way of typing it.
+  // Git 2.50 takes all of these for `--all` and stages every file (seen with `git add -n`).
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+  write(join(repo, 'src', 'b.txt'))
+
+  for (const command of ['git add --al', 'git add --a', 'git add --no-ignore-removal', 'git add --no-ignore-r', 'git add -v --al', 'rtk git add --no-ignore-rem']) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`git-add-all`/, command)
+    assert.equal(asked.ran, null, 'a refused command is never run')
+    assert.deepEqual(staged(box, repo), [], `${command}: git shows nothing staged`)
+  }
+
+  // Not `--all`: git reads these as other options, or refuses them as ambiguous.
+  for (const command of ['git add --no-all a.txt', 'git add --ignore-removal a.txt', 'git add --no-ignore-errors a.txt', 'git add --no-ignore- a.txt', 'git add --allow a.txt', 'git add -- --all']) {
+    assert.equal(decide(box, repo, command).refused, false, command)
+  }
+})
+
 const personSettings = (box) => join(box.harnessHome, 'config.json')
 const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
 const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
