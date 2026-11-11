@@ -9,6 +9,11 @@
  * (`lib/rules/shell.mjs`) and the same idea of what stands in front of a
  * program, which must be kept in step with that file: `cd`, chains, `env`,
  * `rtk`, `command`, `time`, `bash -c`, `eval`, substitutions and subshells.
+ * Read through here as well, because a gate is an authorization check and
+ * these are what an agent puts in front of a long or a privileged command:
+ * `timeout`, `nice`, `caffeinate`, `stdbuf`, `arch`, `ionice`, `setsid`, and
+ * the command any program is handed after `--` (`aws-vault exec prod --
+ * terraform destroy`).
  *
  * A script handed to a shell on its standard input is part of the line when
  * the line spells it out, and is read like one: a here-document
@@ -31,7 +36,25 @@ const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}'])
 /** Programs that run the rest of their words as a command, after options of their own. */
 const PREFIXES = new Set(['command', 'exec', 'builtin', 'noglob', 'nocorrect', 'nohup', 'time'])
+/**
+ * Programs that run the rest of their words as a command after options of
+ * their own, some of which take the next word as a value, and for `timeout`
+ * after a duration. An option joined to its value (`-n10`, `--signal=KILL`,
+ * `-oL`) is one word and needs no entry.
+ */
+const WRAPPERS = {
+  nice: { valued: ['-n', '--adjustment'] },
+  timeout: { valued: ['-s', '--signal', '-k', '--kill-after'], operands: 1 },
+  gtimeout: { valued: ['-s', '--signal', '-k', '--kill-after'], operands: 1 },
+  stdbuf: { valued: ['-i', '-o', '-e', '--input', '--output', '--error'] },
+  caffeinate: { valued: ['-t', '-w'] },
+  arch: { valued: ['-arch', '--arch', '-e', '-d'] },
+  ionice: { valued: ['-c', '--class', '-n', '--classdata'] },
+  setsid: { valued: [] },
+}
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+/** Programs whose words after `--` are file names, never a command. */
+const NAMES_FILES_AFTER_DASHES = new Set(['git', 'grep', 'rg', 'ls', 'rm', 'cat', 'ag'])
 const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P'])
 /** The options of a shell whose next word is their value, not a script. */
 const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
@@ -145,6 +168,9 @@ function run({ words, env }, place, found, fed) {
     add(args, env, place, found)
   } else {
     add(words, env, place, found)
+    // `aws-vault exec prod -- terraform destroy`: what follows `--` is a command of its own for any program that runs one.
+    const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
+    if (dashes !== -1 && args[dashes + 1] && !NAMES_FILES_AFTER_DASHES.has(program)) run(unwrap(args.slice(dashes + 1)), { ...place }, found, fed)
   }
 }
 
@@ -203,6 +229,11 @@ function unwrap(words) {
         if (program === 'command' && /^-[vV]/.test(words[i].text)) return nothing
         i += 1
       }
+    } else if (Object.hasOwn(WRAPPERS, program)) {
+      const { valued, operands = 0 } = WRAPPERS[program]
+      i += 1
+      while (words[i]?.text.startsWith('-')) i += valued.includes(words[i].text) ? 2 : 1
+      i += operands
     } else {
       return { words: words.slice(i), env }
     }
