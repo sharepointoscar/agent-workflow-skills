@@ -591,10 +591,10 @@ export function attemptRefused({ entry, typed, limit, problems = [], files = {} 
   return [
     'Refused by the harness: this command was not run.',
     '',
-    `Retry limit: ${entry.failures} identical attempt${one ? '' : 's'} at this command ${one ? 'has' : 'have'} failed in this session, and the limit is ${limit}, so it is not tried again.`,
+    `Retry limit: ${entry.failures} identical attempt${one ? '' : 's'} at this command ${one ? 'has' : 'have'} failed in this session, and the limit is ${limit}, so it is not tried again.${one ? '' : ' All of them failed with the same error.'}`,
     `Command: ${asked}`,
     ...(asked === entry.command ? [] : [`Ran as: ${entry.command}`]),
     `Last error: ${entry.last_error}`,
-    'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach.',
+    'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach. A reply from the person lets it be tried again.',
   ].join('\n') + settingsNote({ problems, files })
 }
