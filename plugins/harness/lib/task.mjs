@@ -88,6 +88,30 @@ const NAME = '[A-Za-z0-9_][A-Za-z0-9._-]*'
 const TASK_LINE = new RegExp(`^HARNESS-TASK\\s+(${NAME}(?:/${NAME}){0,2})(?:#([1-9]\\d{0,8})|@([^\\s-]\\S*))$`)
 const QUOTED_MAX = 200
 
+/** A surrogate with no partner: a string that holds one is not text, and cannot be written as UTF-8. */
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+
+/**
+ * Whether git lets a branch have this name: the rules of
+ * `git check-ref-format --branch`, without asking git.
+ *
+ * No control character, space, `~`, `^`, `:`, `?`, `*`, `[` or `\`; no `..`,
+ * `//` or `@{`; no `/` or `-` at the start, no `/` or `.` at the end; no part
+ * between slashes that starts with a dot or ends in `.lock`; not `@` or
+ * `HEAD` alone; and text, with no lone surrogate.
+ *
+ * The branch of a `HARNESS-TASK` line is checked with this. Work is filed
+ * under the name of its branch, and a name no branch can have is the branch of
+ * no work.
+ */
+export function isBranchName(name) {
+  if (typeof name !== 'string' || !name || name === '@' || name === 'HEAD') return false
+  if (/[\u0000- \u007f~^:?*[\\]/.test(name) || LONE_SURROGATE.test(name)) return false
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) return false
+  if (name.includes('..') || name.includes('//') || name.includes('@{')) return false
+  return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
 /**
  * The task named by the `HARNESS-TASK` line of a prompt or brief.
  *
@@ -121,7 +145,8 @@ export function parseTaskLine(text) {
   const line = first.replace(/^[`*]+|[`*]+$/g, '').trim()
   if (!/^HARNESS-TASK(?:\s|$)/.test(line)) return null
   const match = TASK_LINE.exec(line)
-  if (!match) return { malformed: line.length > QUOTED_MAX ? `${line.slice(0, QUOTED_MAX)}…` : line }
+  // A branch git lets no branch have names no work, so such a line is in neither form.
+  if (!match || (match[3] !== undefined && !isBranchName(match[3]))) return { malformed: line.length > QUOTED_MAX ? `${line.slice(0, QUOTED_MAX)}…` : line }
   const names = match[1].split('/')
   const where = names.length === 3 ? { host: names[0].toLowerCase(), repo: names.slice(1).join('/') } : { repo: match[1] }
   return match[2] ? { ...where, issue: Number(match[2]) } : { ...where, branch: match[3] }
