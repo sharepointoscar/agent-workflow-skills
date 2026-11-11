@@ -652,9 +652,10 @@ test('a commit after a move git will refuse, because another work tree holds tha
   assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'and main has not moved')
 
   // A branch no work tree holds is moved to as before, and so is one a person tells git to share.
+  // Ruling 5 changed these two lines from `;` to `&&`: joined by `;`, the commit would run even if the move failed.
   box.git(repo, 'branch', 'feat/9-free')
-  assert.equal(decide(box, repo, 'git checkout feat/9-free; git commit -m x').refused, false)
-  assert.equal(decide(box, repo, 'git checkout --ignore-other-worktrees feat/8-task; git commit -m x').refused, false)
+  assert.equal(decide(box, repo, 'git checkout feat/9-free && git commit -m x').refused, false)
+  assert.equal(decide(box, repo, 'git checkout --ignore-other-worktrees feat/8-task && git commit -m x').refused, false)
   assert.equal(decide(box, task, 'git commit -m x').refused, false, 'a commit in the work tree that holds the branch runs')
 })
 
@@ -1141,4 +1142,57 @@ test('on the default branch, `git commit --dry-run`, `-h` and `--help` run: they
   const message = attempt(box, repo, 'git commit -q -m -h')
   assert.equal(message.refused, true)
   assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'git would have made this commit, with the message "-h"')
+})
+
+test('a commit after a move it is not joined to by `&&` is refused when that move failing would leave it on the default branch, and the reason says to join them with `&&`', (t) => {
+  // Ruling 5: the hook cannot know a move succeeded, unless the command after it runs only once it has.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  box.git(repo, 'branch', 'feat/9-free')
+  const blog = box.repo('blog', 'feat/3-posts')
+  box.git(blog, 'branch', 'feat/4-other')
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const refused = [
+    ['git checkout feat/9-free; git commit -m x', 'git checkout feat/9-free'],
+    ['git switch feat/9-free\ngit commit -m x', 'git switch feat/9-free'],
+    ['git switch -c feat/10-new; git add note.txt; git commit -m x', 'git switch -c feat/10-new'],
+    ['git checkout feat/9-free || git commit -m x', 'git checkout feat/9-free'],
+    ['git checkout feat/9-free | cat && git commit -m x', 'git checkout feat/9-free'],
+    ['git checkout feat/9-free & git commit -m x', 'git checkout feat/9-free'],
+    ['(git switch feat/9-free); git commit -m x', 'git switch feat/9-free'],
+    ['git switch feat/9-free; git merge feat/10-new', 'git switch feat/9-free'],
+    ['git switch feat/9-free && git add note.txt; git commit -m x', 'git switch feat/9-free'],
+  ]
+  for (const [command, move] of refused) {
+    const asked = decide(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`commit-on-default-branch`/, command)
+    assert.ok(asked.reason.includes(`it runs even if \`${move}\` before it fails`), `${command}: ${asked.reason}`)
+    assert.match(asked.reason, /lands on `main`/, command)
+    assert.match(asked.reason, /join .* with `&&`/, `${command}: the reason says what to change`)
+  }
+  const held = attempt(box, repo, 'git checkout -q feat/9-free; git commit -q --allow-empty -m x')
+  assert.equal(held.refused, true)
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'main', 'nothing of the line ran')
+
+  // Joined with `&&`, the commit runs only once the move has happened, and the line runs.
+  const joined = [
+    'git checkout feat/9-free && git commit -m x',
+    'git switch feat/9-free &&\ngit commit -m x',
+    'git switch -c feat/10-new && git add note.txt && git commit -m x',
+    '(git switch feat/9-free) && git commit -m x',
+    'git add note.txt; git switch feat/9-free && git commit -m x',
+    'git checkout feat/9-free | cat; git switch feat/9-free && git commit -m x',
+  ]
+  for (const command of joined) assert.equal(decide(box, repo, command).refused, false, command)
+  const ran = attempt(box, repo, 'git checkout -q feat/9-free && git commit -q --allow-empty -m "feat: on the branch"')
+  assert.equal(ran.ran.status, 0, ran.ran.stderr)
+  assert.equal(box.git(repo, 'log', '--format=%s', '-1', 'feat/9-free'), 'feat: on the branch')
+
+  // From a feature branch, a move that fails leaves the commit on a feature branch, and it runs.
+  for (const command of ['git checkout feat/4-other; git commit -m x', 'git switch -c feat/5-new\ngit commit -m x']) {
+    assert.equal(decide(box, blog, command).refused, false, command)
+  }
 })

@@ -384,3 +384,27 @@ test('a command comes with the text the line itself hands it on its input', () =
   assert.deepEqual(input('cat notes.txt | gh api x --input -'), [], 'what a file holds is not on the line')
   assert.deepEqual(input('git log > out.txt'), [], 'a redirection to a file hands the command nothing')
 })
+
+test('each command says which commands before it are sure to have succeeded whenever it runs', () => {
+  // Ruling 5: only a command joined by `&&` runs once the one before it has succeeded.
+  /** For each command of the line, by its words: the words of the commands sure to have succeeded when it runs. */
+  const sure = (line) => {
+    const commands = readCommands(line, '/work')
+    const named = (command) => [command.program, ...command.args.map((arg) => arg.text)].join(' ')
+    return Object.fromEntries(commands.map((command) => [named(command), [...command.after].map((id) => named(commands[id]))]))
+  }
+  assert.deepEqual(sure('a && b && c'), { a: [], b: ['a'], c: ['a', 'b'] })
+  assert.deepEqual(sure('a; b && c'), { a: [], b: [], c: ['b'] })
+  assert.deepEqual(sure('a\nb && c'), { a: [], b: [], c: ['b'] })
+  assert.deepEqual(sure('a &&\nb'), { a: [], b: ['a'] }, 'a new line after `&&` carries the list on')
+  assert.deepEqual(sure('a || b && c'), { a: [], b: [], c: [] }, 'when a succeeds, b is skipped and c still runs')
+  assert.deepEqual(sure('a && b || c'), { a: [], b: ['a'], c: [] })
+  assert.deepEqual(sure('a | b && c'), { a: [], b: [], c: ['b'] }, 'a pipeline succeeds when its last command does')
+  assert.deepEqual(sure('a & b'), { a: [], b: [] })
+  assert.deepEqual(sure('(a; b) && c'), { a: [], b: [], c: ['b'] }, 'a subshell succeeds when its last command does')
+  assert.deepEqual(sure('a && (b && c)'), { a: [], b: ['a'], c: ['a', 'b'] })
+  assert.deepEqual(sure('(a); b'), { a: [], b: [] })
+  assert.deepEqual(sure('a && b $(c) && d'), { a: [], c: ['a'], b: ['a'], d: ['a', 'b'] }, 'a substitution runs when the command it is in does, and is not a step of the list')
+  assert.deepEqual(sure("a && bash -c 'b && c'"), { a: [], 'bash -c b && c': ['a'], b: ['a'], c: ['a', 'b'] }, 'a script handed to a shell starts from what held when the shell ran')
+  for (const [i, command] of readCommands('a; b; c', '/work').entries()) assert.equal(command.id, i, 'each command is known by its place in the list')
+})
