@@ -27,7 +27,7 @@
  * comment, and `$(…)` is a command.
  */
 
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { repoContext } from '../lib/git.mjs'
@@ -155,7 +155,8 @@ function readReceipt(file, missing) {
   } catch (error) {
     fail(`The receipt at ${file} could not be read: ${error.message}`)
   }
-  if (!receipt) fail(missing())
+  // `null` is what a missing file reads as, and also what a file holding `null` does: only the first is missing.
+  if (receipt === null && !existsSync(file)) fail(missing())
   if (!isReceipt(receipt)) fail(`The receipt at ${file} is damaged: it is not a receipt this version of the harness wrote. It is rebuilt the next time a session on that branch stops.`)
   return receipt
 }
