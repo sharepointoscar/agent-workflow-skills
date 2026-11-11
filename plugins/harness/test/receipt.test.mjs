@@ -11,44 +11,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
+import { sandbox, stopPayload } from './helpers/sandbox.mjs'
+import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
 import { MODEL, Transcript, transcriptPaths } from './helpers/transcript.mjs'
-
-const SESSION = '11111111-2222-4333-8444-555555555555'
-const AGENT = 'a1b2c3d4e5f60718'
-
-/**
- * A short session on `branch`: one Bash call, then one subagent that makes one
- * Bash call. The hooks are fired in the order and state seen live: the
- * subagent stops before its last message reaches its transcript, and the
- * session stops before its own last message reaches the main transcript.
- */
-function shortSession(box, repo, branch) {
-  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
-  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch })
-  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch, agentId: AGENT, agentType: 'general-purpose' })
-
-  main.prompt('run the probe').bash('echo probe', { result: 'probe' })
-  main.write(paths.main)
-  sub.prompt('do the work').bash('echo sub-probe', { result: 'sub-probe' })
-  sub.write(paths.subagent(AGENT))
-
-  const subagentStop = () =>
-    box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose' }))
-  const stop = (lastMessage = 'finished') => box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo, lastMessage }))
-
-  const finish = () => {
-    sub.say('done').flush(paths.subagent(AGENT))
-    main.agent({ agentId: AGENT, agentType: 'general-purpose' }).flush(paths.main)
-  }
-
-  return { paths, main, sub, subagentStop, stop, finish }
-}
-
-const ended = (run) => {
-  assert.equal(run.status, 0, `the hook must exit 0 so the turn can end; stderr: ${run.stderr}`)
-  assert.equal(run.stdout, '', 'the hook must print nothing: Claude Code reads a Stop hook\'s stdout as a decision')
-}
 
 test('after a session on a branch named for an issue stops, a person finds one receipt for that issue naming the model, the subagent type and the Bash tool', (t) => {
   const box = sandbox(t)

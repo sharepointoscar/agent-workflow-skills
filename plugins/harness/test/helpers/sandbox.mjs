@@ -79,6 +79,46 @@ export function sandbox(t) {
       writeFileSync(join(home, '.claude', 'CLAUDE.md'), text)
     },
 
+    /**
+     * Put a stand-in for the GitHub CLI first on PATH. It answers
+     * `gh issue view` with `issue` (or fails when `issue` is null), accepts
+     * `gh issue comment` unless `failComment`, and records every call so a
+     * test can say exactly what GitHub was asked. The tests may not talk to
+     * GitHub, and must be able to prove that nothing was posted.
+     */
+    fakeGh({ issue = null, failComment = false } = {}) {
+      writeFileSync(join(bin, 'gh-config.json'), JSON.stringify({ issue, failComment }))
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+let stdin = ''
+try { stdin = fs.readFileSync(0, 'utf8') } catch {}
+fs.appendFileSync(path.join(__dirname, 'gh-calls.jsonl'), JSON.stringify({ args, stdin, cwd: process.cwd() }) + '\\n')
+const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'gh-config.json'), 'utf8'))
+if (args[0] === 'issue' && args[1] === 'view') {
+  if (!config.issue) { console.error('GraphQL: Could not resolve to an Issue'); process.exit(1) }
+  console.log(JSON.stringify(config.issue))
+} else if (args[0] === 'issue' && args[1] === 'comment') {
+  if (config.failComment) { console.error('HTTP 403: Resource not accessible'); process.exit(1) }
+  console.log('https://github.com/example/shop/issues/' + args[2] + '#issuecomment-1')
+} else {
+  console.error('unexpected gh call: ' + args.join(' '))
+  process.exit(2)
+}
+`,
+        { mode: 0o755 },
+      )
+    },
+
+    /** Every call made to the stand-in `gh`, in order. */
+    ghCalls() {
+      const log = join(bin, 'gh-calls.jsonl')
+      return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+    },
+
     /** Run the receipt hook the way Claude Code does: payload on stdin, nothing else. */
     hook(payload, overrides = {}) {
       const input = typeof payload === 'string' ? payload : JSON.stringify(payload)

@@ -1,0 +1,133 @@
+/**
+ * #7 · [Task] Every finished task leaves a receipt of how it was produced.
+ *
+ * The command a person runs to read a receipt. It is run here as the child
+ * process the slash command starts, in a real repository, against a receipt
+ * the real hook wrote. GitHub is a stand-in on PATH that records what it was
+ * asked.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { sandbox, stopPayload } from './helpers/sandbox.mjs'
+import { ended, SESSION, shortSession } from './helpers/sessions.mjs'
+import { MODEL, Transcript, transcriptPaths } from './helpers/transcript.mjs'
+import { join } from 'node:path'
+
+const ISSUE = {
+  title: '[Task] Every finished task leaves a receipt of how it was produced',
+  body: 'Parent: #6\n\n## Use case\n\nAfter a task finishes, a person can open one record that says how the result was produced.\nIt covers the model, the agents and the tools.\n\n## Scope\n\n- A script builds the receipt.\n',
+}
+
+/** A repository on `branch` whose short session has stopped, so a receipt exists. */
+function withReceipt(t, branch = 'feat/7-receipt-probe') {
+  const box = sandbox(t)
+  const repo = box.repo('shop', branch)
+  box.writeRules('# rules under test\n')
+  const session = shortSession(box, repo, branch)
+  session.main.bash('npm test', { ok: false, result: '1 failing' }).bash('npm test', { result: 'all passing' })
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+  return { box, repo }
+}
+
+test('a person can print the receipt of the task they are on as a short summary that names the issue by number, title and use case', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  const shown = box.command(repo)
+
+  assert.equal(shown.status, 0, shown.stderr)
+  const out = shown.stdout
+  assert.match(out, /#7 · \[Task\] Every finished task leaves a receipt of how it was produced/)
+  assert.match(out, /After a task finishes, a person can open one record that says how the result was produced\. It covers the model, the agents and the tools\./)
+  assert.doesNotMatch(out, /A script builds the receipt/, 'only the use case is quoted, not the rest of the issue')
+  assert.match(out, /shop/)
+  assert.match(out, /feat\/7-receipt-probe/)
+  assert.ok(out.includes(MODEL), 'names the model')
+  assert.match(out, /general-purpose/, 'names the subagent type')
+  assert.match(out, /Agent 1, Bash 4/, 'names the tools with their counts')
+  assert.match(out, /2 runs, 1 passed, 1 failed \(npm test\)/)
+  assert.match(out, /Retries: 1/)
+  assert.match(out, /~\/\.claude\/CLAUDE\.md/)
+  assert.match(out, /roll back to [0-9a-f]{7} \(merge-base with main\)/)
+  assert.ok(out.split('\n').length <= 20, 'short: it fits on one screen')
+  assert.ok(!out.includes(box.root), 'no path from this machine appears in a summary that may be posted')
+
+  assert.deepEqual(box.ghCalls().map((c) => c.args.slice(0, 3)), [['issue', 'view', '7']], 'GitHub was asked for the issue and nothing else')
+})
+
+test('when GitHub cannot be asked the summary still prints and says the title could not be read', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: null })
+
+  const shown = box.command(repo)
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /Change receipt for #7/)
+  assert.match(shown.stdout, /title could not be read/)
+  assert.match(shown.stdout, /Agent 1, Bash 4/)
+})
+
+test('with --offline the summary prints without asking GitHub anything', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.fakeGh({ issue: ISSUE })
+
+  const shown = box.command(repo, ['--offline'])
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /Change receipt for #7/)
+  assert.deepEqual(box.ghCalls(), [])
+})
+
+test('a person can ask for another task\'s receipt by its issue number while on a different branch', (t) => {
+  const { box, repo } = withReceipt(t)
+  box.git(repo, 'checkout', '-q', '-b', 'chore/unrelated')
+
+  const byNumber = box.command(repo, ['7', '--offline'])
+  assert.equal(byNumber.status, 0, byNumber.stderr)
+  assert.match(byNumber.stdout, /Change receipt for #7/)
+
+  const here = box.command(repo, ['--offline'])
+  assert.equal(here.status, 1)
+  assert.match(here.stderr, /No receipt yet for chore\/unrelated/)
+})
+
+test('with --json a person gets the receipt itself, to compare two runs with', (t) => {
+  const { box, repo } = withReceipt(t)
+
+  const shown = box.command(repo, ['--json'])
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.deepEqual(JSON.parse(shown.stdout), box.readReceipt('receipts/shop/7.json'))
+})
+
+test('a person is told plainly when the task has no receipt yet, or when they are not in a repository', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-nothing-yet')
+
+  const none = box.command(repo, ['--offline'])
+  assert.equal(none.status, 1)
+  assert.equal(none.stdout, '')
+  assert.match(none.stderr, /No receipt yet for #9 in shop/)
+
+  const outside = box.command(box.folder('not-a-repo'), ['--offline'])
+  assert.equal(outside.status, 1)
+  assert.match(outside.stderr, /not inside a git repository/i)
+})
+
+test('a receipt whose work ran no tests and loaded no rules file says so instead of showing empty counts', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' }).prompt('hello').bash('echo hi', { result: 'hi' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const shown = box.command(repo, ['--offline'])
+
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /Tests: none run/)
+  assert.match(shown.stdout, /~\/\.claude\/CLAUDE\.md was not found/)
+  assert.match(shown.stdout, /no subagents/)
+})
