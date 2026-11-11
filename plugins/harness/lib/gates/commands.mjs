@@ -10,10 +10,16 @@
  * program, which must be kept in step with that file: `cd`, chains, `env`,
  * `rtk`, `command`, `time`, `bash -c`, `eval`, substitutions and subshells.
  *
+ * A script handed to a shell on its standard input is part of the line when
+ * the line spells it out, and is read like one: a here-document
+ * (`bash <<EOF`), a here-string (`bash <<< "…"`), and what an `echo` or a
+ * `printf` on the line prints (`echo "…" | sh`).
+ *
  * What is seen is the command line of the Bash call and nothing behind it: not
- * what a script, a Makefile target or an alias goes on to run, not a program
- * started by `xargs`, `sudo` or `ssh`, not a script handed to a shell on its
- * standard input, and not a program whose name is made when the line runs.
+ * what a script file, a Makefile target or an alias goes on to run, not a
+ * program started by `xargs`, `sudo` or `ssh`, not a script a shell reads
+ * from a file or from another program (`bash < deploy.sh`, `curl … | sh`),
+ * and not a program whose name is made when the line runs.
  */
 
 import { homedir } from 'node:os'
@@ -49,22 +55,65 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  */
 export function commands(line, cwd) {
   const found = []
-  walk(readLine(line), { dir: cwd, dirRead: true }, found)
+  const fed = [] // where a shell is started with no script of its own, so that it reads one from its input
+  walk(readLine(line), { dir: cwd, dirRead: true }, found, fed)
+  // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
+  if (fed.length) {
+    const scripts = scriptsOn(line, found)
+    for (const place of fed) for (const script of scripts) walk(readLine(script), { ...place }, found, [])
+  }
   return found
 }
 
-/** Follow the steps of a line, moving `place` as the line does and collecting commands. */
-function walk(steps, place, found) {
+const HERE_DOCUMENT = /(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))/g
+const HERE_STRING = /<<<[ \t]*(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|([^\s;&|<>()]+))/g
+/** Programs that print their words, which a pipe may carry into a shell. */
+const PRINTERS = new Set(['echo', 'printf'])
+
+/**
+ * The text on `line` that a shell reading its standard input may be handed as
+ * a script: the body of every here-document, every here-string, and what
+ * each `echo` or `printf` among `found` prints, word by word and as a whole.
+ */
+function scriptsOn(line, found) {
+  const scripts = []
+  for (const opener of line.matchAll(HERE_DOCUMENT)) {
+    const [, strip, single, double, bare] = opener
+    const delimiter = single ?? double ?? bare
+    const start = line.indexOf('\n', opener.index)
+    if (start === -1) continue
+    const body = []
+    for (const text of line.slice(start + 1).split('\n')) {
+      const row = text.replace(/\r$/, '')
+      if ((strip ? row.replace(/^\t+/, '') : row) === delimiter) break
+      body.push(row)
+    }
+    scripts.push(body.join('\n'))
+  }
+  for (const [, single, double, bare] of line.matchAll(HERE_STRING)) scripts.push(single ?? double?.replace(/\\(["\\$`])/g, '$1') ?? bare)
+  for (const command of found) {
+    if (!PRINTERS.has(command.program)) continue
+    scripts.push(command.args.map((arg) => arg.text).join(' '), ...command.args.map((arg) => arg.text))
+  }
+  return scripts
+}
+
+/**
+ * Follow the steps of a line, moving `place` as the line does and collecting
+ * commands in `found`, and in `fed` each place a shell is started to read a
+ * script from its input.
+ */
+function walk(steps, place, found, fed) {
   const outer = [] // the places to come back to when a subshell or a substitution ends
   for (const step of steps) {
     if (step.type === 'enter') outer.push({ ...place })
     else if (step.type === 'leave') Object.assign(place, outer.pop())
-    else run(unwrap(step.words), place, found)
+    else run(unwrap(step.words), place, found, fed)
   }
 }
 
 /** One simple command, already unwrapped: `words[0]` is the program. */
-function run({ words, env }, place, found) {
+function run({ words, env }, place, found, fed) {
   if (!words.length) return
   const program = programName(words[0])
   const args = words.slice(1)
@@ -75,16 +124,22 @@ function run({ words, env }, place, found) {
     place.dirRead = false
   } else if (program === 'eval') {
     // eval runs its words in the shell itself, so a cd inside it stays.
-    walk(readLine(args.map((arg) => arg.text).join(' ')), place, found)
+    walk(readLine(args.map((arg) => arg.text).join(' ')), place, found, fed)
   } else if (SHELLS.has(program)) {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1) {
-      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, found)
+      if (args[flag + 1]) walk(readLine(args[flag + 1].text), { ...place }, found, fed)
     } else {
       // No `-c`: the first word that is not an option is a script, and the script is what runs.
+      // With `-s`, or with no script named, the shell reads its script from its input.
       let i = 0
-      while (args[i] && /^[-+]/.test(args[i].text)) i += SHELL_OPTIONS_WITH_VALUE.has(args[i].text) ? 2 : 1
-      add(args.slice(i), env, place, found)
+      let fromInput = false
+      while (args[i] && /^[-+]/.test(args[i].text)) {
+        if (/^-[A-Za-z]*s[A-Za-z]*$/.test(args[i].text)) fromInput = true
+        i += SHELL_OPTIONS_WITH_VALUE.has(args[i].text) ? 2 : 1
+      }
+      if (fromInput || !args[i]) fed.push({ ...place })
+      else add(args.slice(i), env, place, found)
     }
   } else if (program === 'source' || program === '.') {
     add(args, env, place, found)
