@@ -172,17 +172,25 @@ const HASH_LENGTH = 16
  * person can still read, and ends in `%%` and a hash of the whole name, so two
  * long names never share a file either. No encoding holds `%%`, so a shortened
  * name is never the name of something else.
+ *
+ * A name that is not text, because it holds a lone surrogate, cannot be
+ * percent-encoded at all. It is handled like a name that is too long: its
+ * nearest text is encoded, and it ends in `%%` and a hash of the name as it
+ * is. So every name gives a file name, and it still shares a file with no
+ * other name.
  */
 export function fileSafe(name) {
   return safeName(name, false)
 }
 
 function safeName(name, isFolder) {
-  const encoded = encodeURIComponent(name).replace(/\*/g, '%2A')
+  const isText = !LONE_SURROGATE.test(name)
+  const encoded = encodeURIComponent(isText ? name : name.replace(/[\uD800-\uDFFF]/gu, '\uFFFD')).replace(/\*/g, '%2A')
   const dotted = /^\.+$/.test(encoded) ? encoded.replace(/\./g, '%2E') : encoded
   const safe = isFolder ? dotted.replace(/\.(?=json)/gi, '%2E') : dotted
-  if (safe.length <= NAME_MAX) return safe
-  const hash = createHash('sha256').update(name).digest('hex').slice(0, HASH_LENGTH)
+  if (isText && safe.length <= NAME_MAX) return safe
+  // Hashed as UTF-16 when it is not text: as UTF-8, every lone surrogate would hash alike.
+  const hash = createHash('sha256').update(isText ? name : Buffer.from(name, 'utf16le')).digest('hex').slice(0, HASH_LENGTH)
   return `${safe.slice(0, NAME_MAX - HASH_LENGTH - 2)}%%${hash}`
 }
 
