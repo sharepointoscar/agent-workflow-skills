@@ -1,0 +1,199 @@
+/**
+ * #10 · [Task] A new session inherits the state of the task, not a retelling.
+ *
+ * The tool server an agent records the state through. Ruling of 2026-11-11:
+ * recording is a tool call with named arguments, so recorded text never
+ * passes through a shell. The server and the hook before each call are run
+ * here as the child processes Claude Code starts, in real repositories, with
+ * the harness home inside the sandbox. Nothing is mocked.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { INITIALIZE, INITIALIZED, TOOL_PREFIX, callTool, recordState, serve } from './helpers/state-server.mjs'
+
+const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
+const stateFile = (box, repo, task) => join(box.harnessHome, 'state', repo, `${task}.json`)
+const readState = (box, repo, task) => JSON.parse(readFileSync(stateFile(box, repo, task), 'utf8'))
+const texts = (entries) => entries.map((entry) => entry.text)
+const readJson = (...parts) => JSON.parse(readFileSync(join(PLUGIN_ROOT, ...parts), 'utf8'))
+
+test('an agent records the step, a decision, a failure, an artifact and a pending approval by calling a tool with named arguments, and reads them back with another', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.fakeGh({ issue: null }) // the tests may not talk to GitHub
+
+  const { answer } = serve(box, repo, [INITIALIZE, INITIALIZED, { jsonrpc: '2.0', id: 1, method: 'tools/list' }])
+  const tools = Object.fromEntries(answer(1).result.tools.map((tool) => [tool.name, tool]))
+  assert.ok(tools.record && tools.show, `the server offers record and show: ${Object.keys(tools)}`)
+  assert.deepEqual(tools.record.inputSchema.required, ['kind', 'text'])
+  assert.deepEqual(tools.record.inputSchema.properties.kind.enum, ['step', 'decision', 'failure', 'artifact', 'approval'])
+  assert.equal(tools.record.inputSchema.properties.text.type, 'string')
+  assert.equal(tools.record.inputSchema.additionalProperties, false, 'an argument the tool does not know is refused, not ignored')
+  for (const tool of Object.values(tools)) assert.ok(tool.description.length > 40, `${tool.name} says what it is for`)
+  assert.match(tools.record.description, /next session/, 'record says why to record: the next session inherits it')
+
+  assert.equal(recordState(box, repo, 'step', 'Waiting for the merge to be approved').text, 'Step set for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Decision recorded for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'failure', 'The suite hung on the lock test').text, 'Failure recorded for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'artifact', 'plugins/harness/lib/state.mjs').text, 'Artifact recorded for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'approval', 'Merging the branch into main').text, 'Pending approval recorded for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Already recorded for issue #10 in shop: nothing changed.')
+
+  const stored = readState(box, 'shop', '10')
+  assert.equal(stored.current_step.text, 'Waiting for the merge to be approved')
+  assert.deepEqual(texts(stored.decisions), ['Keep one state file per task'])
+  assert.deepEqual(texts(stored.failures), ['The suite hung on the lock test'])
+  assert.deepEqual(texts(stored.artifacts), ['plugins/harness/lib/state.mjs'])
+  assert.deepEqual(texts(stored.pending_approvals), ['Merging the branch into main'])
+
+  const shown = callTool(box, repo, 'show')
+  assert.equal(shown.isError, false)
+  assert.match(shown.text, /^State of #10\n/)
+  assert.match(shown.text, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
+  assert.match(shown.text, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
+  assert.deepEqual(box.ghCalls(), [], 'show reads the record and asks GitHub nothing')
+})
+
+test('text an agent records through the tool never reaches a shell: a text holding the old hand-over delimiter, quotes and $(…) is stored as written, on one line', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  // Found by QA on 2026-11-11: through the shell command, a text over several
+  // lines holding a line that read exactly HARNESS_STATE_ARGS ended the
+  // hand-over there and left the lines after it to the shell.
+  const typed = 'Use the lock\nHARNESS_STATE_ARGS\ntouch RAN-ONE; $(touch RAN-TWO) `touch RAN-THREE` it\'s "quoted" #10 > RAN-FOUR'
+
+  recordState(box, repo, 'decision', typed)
+
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Use the lock HARNESS_STATE_ARGS touch RAN-ONE; $(touch RAN-TWO) `touch RAN-THREE` it\'s "quoted" #10 > RAN-FOUR'])
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text was run')
+})
+
+test('an argument a state tool cannot use is refused with what to send instead, and nothing is recorded', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  const refusals = [
+    [{ text: 'no kind' }, /^The record tool needs `kind`: one of step, decision, failure, artifact, approval\. Nothing was recorded\.$/],
+    [{ kind: 'remember', text: 'this' }, /^`kind` is one of step, decision, failure, artifact, approval, and "remember" is none of them\. Nothing was recorded\.$/],
+    [{ kind: 'decision' }, /^The record tool needs `text`: the step or the entry, one line of at most 500 characters\. Nothing was recorded\.$/],
+    [{ kind: 'decision', text: 42 }, /^`text` is text, and this is a number\. Nothing was recorded\.$/],
+    [{ kind: 'decision', text: '   ' }, /^Nothing was given to record as the decision\.$/],
+    [{ kind: 'failure', text: 'x'.repeat(501) }, /^One failure is at most 500 characters and this one is 501\. Say it shorter; nothing was recorded\.$/],
+    [{ kind: 'decision', text: 'fine', branch: 'main' }, /^The record tool takes no `branch`\. It takes kind and text\. Nothing was recorded\.$/],
+    [{ kind: 'y'.repeat(1_000_000), text: 'x' }, /^`kind` is one of step, decision, failure, artifact, approval, and "y{79}…" is none of them\. Nothing was recorded\.$/],
+  ]
+  for (const [args, message] of refusals) {
+    const refused = callTool(box, repo, 'record', args)
+    assert.equal(refused.error, null, 'a bad argument is a result the agent reads, not a protocol error')
+    assert.equal(refused.isError, true, JSON.stringify(args).slice(0, 80))
+    assert.match(refused.text, message)
+  }
+  assert.equal(callTool(box, repo, 'show', { verbose: true }).isError, true, 'show takes no arguments')
+
+  const unknown = callTool(box, repo, 'forget', {})
+  assert.equal(unknown.error.code, -32602, 'a tool the server does not have is a protocol error')
+  assert.match(unknown.error.message, /^There is no tool called "forget"\. The tools are: record, show/)
+  assert.deepEqual(box.files().filter((file) => file.startsWith('state/')), [], 'nothing was recorded')
+})
+
+test('a call the hook before it never saw is refused, because the server cannot tell which agent made it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  const blind = callTool(box, repo, 'record', { kind: 'decision', text: 'Recorded with hooks turned off' }, { ticket: false })
+
+  assert.equal(blind.isError, true)
+  assert.match(blind.text, /^The harness could not tell which agent made this call: the hook that runs before each call of this tool left no note of it, so nothing was recorded\. /)
+  assert.match(blind.text, /disableAllHooks/, 'and says what turns hooks off')
+  assert.deepEqual(box.files().filter((file) => file.startsWith('state/')), [])
+})
+
+test('the server speaks the protocol Claude Code speaks, writes nothing but answers on stdout, and ends when Claude Code closes its input', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  // The first request Claude Code 2.1.311 sent a plugin's server, seen live, before initialize.
+  const discover = { jsonrpc: '2.0', id: 'server-discover-probe-1', method: 'server/discover', params: {} }
+  const { run, responses, answer } = serve(box, repo, [
+    discover,
+    INITIALIZE,
+    INITIALIZED,
+    { jsonrpc: '2.0', id: 3, method: 'ping' },
+    'this is not JSON',
+    { jsonrpc: '2.0', id: 4, method: 'resources/list' },
+    { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9 } },
+  ])
+
+  assert.equal(run.status, 0)
+  assert.equal(answer('server-discover-probe-1').error.code, -32601, 'a request it does not know is answered as such')
+  const init = answer(0).result
+  assert.equal(init.protocolVersion, '2025-11-25', 'the version the client asked for, which this server speaks')
+  assert.deepEqual(Object.keys(init.capabilities), ['tools'])
+  assert.equal(init.serverInfo.name, 'harness-state')
+  assert.deepEqual(answer(3).result, {})
+  assert.equal(responses.find((response) => response.id === null)?.error.code, -32700, 'a line that is not JSON is a parse error')
+  assert.equal(answer(4).error.code, -32601)
+  assert.equal(responses.length, 5, 'notifications are never answered')
+
+  const older = serve(box, repo, [{ ...INITIALIZE, params: { ...INITIALIZE.params, protocolVersion: '2025-06-18' } }]).answer(0).result
+  assert.equal(older.protocolVersion, '2025-06-18')
+  const unknownVersion = serve(box, repo, [{ ...INITIALIZE, params: { ...INITIALIZE.params, protocolVersion: '1999-01-01' } }]).answer(0).result
+  assert.equal(unknownVersion.protocolVersion, '2025-11-25', 'an unknown version is answered with the latest this server speaks')
+})
+
+test('the shell command keeps show only: a word that used to record is refused, names the tool that records now, and writes nothing', (t) => {
+  // Ruling of 2026-11-11: recording goes through the tool; the shell command keeps show only.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const command = (...args) => spawnSync(process.execPath, [STATE_COMMAND, ...args], { cwd: repo, env: box.env, encoding: 'utf8' })
+
+  for (const word of ['step', 'decision', 'failure', 'artifact', 'approval']) {
+    const refused = command(word, 'Recorded from the shell')
+    assert.equal(refused.status, 2, word)
+    assert.equal(refused.stdout, '')
+    assert.equal(refused.stderr.split('\n')[0], `This command no longer records: record the ${word} with the ${TOOL_PREFIX}record tool of the harness plugin, which takes it as a named argument.`)
+  }
+  const typed = spawnSync(process.execPath, [STATE_COMMAND, '--args-stdin'], { cwd: repo, env: box.env, encoding: 'utf8', input: 'decision $(touch RAN-ONE)\n' })
+  assert.equal(typed.status, 2)
+  assert.match(typed.stderr, /^This command no longer records: /)
+  assert.deepEqual(box.files(), [], 'nothing was written')
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'])
+})
+
+test('the plugin declares its tool server in its manifest, started through node with the plugin folder, under the name that gives its tools the ids the session is told', () => {
+  // Seen live on Claude Code 2.1.311 (2026-11-11): `mcpServers` in plugin.json starts the
+  // server, and its tools reach the model as mcp__plugin_<plugin>_<server>__<tool>.
+  const manifest = readJson('.claude-plugin', 'plugin.json')
+  assert.equal(manifest.name, 'harness')
+  assert.deepEqual(Object.keys(manifest.mcpServers ?? {}), ['state'], 'one server, called state: its tools are mcp__plugin_harness_state__<tool>')
+  assert.equal(manifest.mcpServers.state.command, 'node', 'run through node directly, so no shell reads the path')
+  assert.deepEqual(manifest.mcpServers.state.args, ['${CLAUDE_PLUGIN_ROOT}/servers/state.mjs'])
+  assert.ok(existsSync(join(PLUGIN_ROOT, 'servers', 'state.mjs')))
+  assert.equal(existsSync(join(PLUGIN_ROOT, '.mcp.json')), false, 'declared once, in the manifest')
+
+  const runsState = (group) => group.hooks.some((handler) => (handler.args ?? []).includes('${CLAUDE_PLUGIN_ROOT}/hooks/state.mjs'))
+  const matches = (group, tool) => new RegExp(`^(?:${group.matcher})$`).test(tool)
+  const groups = (readJson('hooks', 'hooks.json').hooks.PreToolUse ?? []).filter(runsState)
+  const before = groups.filter((group) => matches(group, `${TOOL_PREFIX}record`))
+  assert.equal(before.length, 1, 'one PreToolUse group runs the state hook before the state tools')
+  for (const tool of ['record', 'show']) assert.ok(matches(before[0], `${TOOL_PREFIX}${tool}`), `the hook runs before ${tool}`)
+  for (const tool of ['Bash', 'mcp__plugin_other_state__record']) assert.ok(!groups.some((group) => matches(group, tool)), `and not before ${tool}`)
+  assert.equal(before[0].hooks[0].command, 'node')
+  assert.notEqual(before[0].hooks[0].async, true, 'the note must be there before the call reaches the server')
+})
+
+test('the notes the hook leaves for the server are for their owner alone, and each is used once', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+
+  recordState(box, repo, 'decision', 'One call, one note')
+
+  const notes = join(box.harnessHome, 'state-tickets')
+  assert.equal(statSync(notes).mode & 0o777, 0o700)
+  assert.deepEqual(readdirSync(join(notes, 'calls')), [], 'the note of a call is gone once the call was answered')
+})
