@@ -148,3 +148,42 @@ test('the state file and the folders made for it can be read by their owner alon
   assert.equal(mode('state', 'shop', '10.json'), 0o600)
   assert.deepEqual(readdirSync(join(box.harnessHome, 'state', 'shop')), ['10.json'], 'no lock and no temporary file is left beside it')
 })
+
+test('agents recording at the same moment all find their entries afterwards, in a file that is still valid JSON', async (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const file = stateFile(box, 'shop', '10')
+
+  // Eight agents each run the command once, all started together.
+  const kinds = ['decision', 'failure', 'artifact', 'approval']
+  const commands = Array.from({ length: 8 }, (_, i) => [kinds[i % 4], `entry ${i} from an agent of its own`])
+  const codes = await Promise.all(
+    commands.map((args) => new Promise((resolve) => spawn(process.execPath, [STATE_COMMAND, ...args], { cwd: repo, env: box.env, stdio: 'ignore' }).on('close', resolve))),
+  )
+  assert.deepEqual(codes, Array(8).fill(0), 'every agent was told its entry was recorded')
+  const afterCommands = JSON.parse(readFileSync(file, 'utf8'))
+  const all = (stored) => [...stored.decisions, ...stored.failures, ...stored.artifacts, ...stored.pending_approvals]
+  assert.deepEqual(texts(all(afterCommands)).sort(), commands.map(([, text]) => text).sort())
+
+  // Four processes wait for the same instant and then each record fifty
+  // decisions without a pause. A read, a change and a write that are not one
+  // step under the lock lose entries here every time.
+  const writer = `
+    import { record } from ${JSON.stringify(pathToFileURL(join(PLUGIN_ROOT, 'lib', 'state.mjs')).href)}
+    const [file, who, startAt] = process.argv.slice(1)
+    const where = { ctx: { name: 'shop', branch: 'feat/10-state-probe' }, task: { key: '10', issue: 10 } }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Number(startAt) - Date.now()))
+    for (let i = 0; i < 50; i++) record(file, where, { kind: 'decision', text: 'writer ' + who + ' decision ' + i })
+  `
+  const startAt = String(Date.now() + 1000)
+  const writers = await Promise.all(
+    ['a', 'b', 'c', 'd'].map((who) => new Promise((resolve) => spawn(process.execPath, ['--input-type=module', '-e', writer, file, who, startAt], { env: box.env, stdio: 'ignore' }).on('close', resolve))),
+  )
+  assert.deepEqual(writers, [0, 0, 0, 0])
+
+  const stored = JSON.parse(readFileSync(file, 'utf8'))
+  const expected = ['a', 'b', 'c', 'd'].flatMap((who) => Array.from({ length: 50 }, (_, i) => `writer ${who} decision ${i}`))
+  assert.deepEqual(texts(stored.decisions).filter((text) => text.startsWith('writer ')).sort(), expected.sort(), 'all two hundred decisions are there')
+  assert.equal(all(stored).length, 208, 'and the eight from before are still there')
+  assert.deepEqual(readdirSync(join(box.harnessHome, 'state', 'shop')), ['10.json'], 'no lock and no temporary file is left behind')
+})
