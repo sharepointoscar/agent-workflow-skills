@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The receipt hook. Runs on `Stop` and `SubagentStop` and writes the task's
- * change receipt to `<harness home>/receipts/<owner>/<repo>/<task>.json`.
+ * change receipt to `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`.
  *
  * It is an observer: whatever happens it exits 0 and prints nothing, so it can
  * never keep a turn from ending. A failure is one line in
@@ -98,14 +98,29 @@ const MAX_CHECKOUTS = 24
  * Among several, one whose branch names the line's issue, or is the line's
  * branch, is taken first.
  *
+ * The host is the checkout's: a line names owner and name, and the remote of
+ * the checkout says which host that is. A line that names a host itself is
+ * matched only by a checkout on that host.
+ *
  * When none is found the work is still filed, under the names as the line
- * spells them, and the receipt says no checkout was found. For a branch that
- * is not checked out anywhere the agent worked, the commit is the branch's.
+ * spells them, and the receipt says no checkout was found. It is filed under
+ * the host the line names; a line that names none leaves the host unknown,
+ * and the work is filed by owner and name alone. For a branch that is not
+ * checked out anywhere the agent worked, the commit is the branch's.
  */
 function byLine(line, dirs) {
   const roots = [...new Set(dirs.map(workTreeOf).filter(Boolean))].slice(0, MAX_CHECKOUTS)
-  const same = roots.map(contextOf).filter((ctx) => ctx && ctx.name.toLowerCase() === line.repo.toLowerCase())
-  const unfound = { root: null, name: line.repo, remote: line.repo.includes('/') ? line.repo : null, branch: null, head: null }
+  const named = line.repo.toLowerCase()
+  const isNamed = (ctx) => ctx && (ctx.remote ?? ctx.name).toLowerCase() === named && (line.host === undefined || ctx.host === line.host)
+  const same = roots.map(contextOf).filter(isNamed)
+  const unfound = {
+    root: null,
+    name: line.host ? `${line.host}/${line.repo}` : line.repo,
+    host: line.host ?? null,
+    remote: line.repo.includes('/') ? line.repo : null,
+    branch: null,
+    head: null,
+  }
   if (line.issue !== undefined) {
     const ctx = same.find((c) => issueFromBranch(c.branch) === line.issue) ?? same[0] ?? unfound
     return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch } }

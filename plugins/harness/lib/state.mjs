@@ -54,7 +54,7 @@ const isEntry = (value) => isRecord(value) && typeof value.text === 'string' && 
 const isStep = (value) => value === null || (isRecord(value) && typeof value.text === 'string' && typeof value.set_at === 'string')
 
 /**
- * `<harness home>/state/<owner>/<repo>/<task>.json`, or
+ * `<harness home>/state/<host>/<owner>/<repo>/<task>.json`, or
  * `state/<folder>/<task>.json` for a repository with no remote: beside the
  * receipts and filed the same way.
  */

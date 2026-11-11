@@ -43,7 +43,7 @@ const stable = (value) =>
   JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? sortKeys(v) : v))
 
 /**
- * `<harness home>/receipts/<owner>/<repo>/<task>.json`, or
+ * `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`, or
  * `receipts/<folder>/<task>.json` for a repository with no remote.
  * `repoName` is the repository's name from `repoContext()`.
  */
@@ -572,6 +572,7 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
     task: task.key,
     issue: task.issue,
     feature: task.feature ?? null,
+    host: known ? (known.host ?? null) : (ctx.host ?? null),
     repo: known ? known.repo : ctx.name,
     remote: known ? known.remote : ctx.remote,
     branch: known ? known.branch : ctx.branch,

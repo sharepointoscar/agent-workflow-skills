@@ -82,10 +82,10 @@ export function taskFor({ branch }) {
 
 /** The two forms of the line that names a task, as they are shown to a person. */
 export const TASK_LINE_FORMS =
-  'HARNESS-TASK <owner>/<repo>#<issue>, or HARNESS-TASK <owner>/<repo>@<branch> for work with no issue (a repository with no remote is named by its folder alone: HARNESS-TASK <repo>#<issue>)'
+  'HARNESS-TASK <owner>/<repo>#<issue>, or HARNESS-TASK <owner>/<repo>@<branch> for work with no issue (the host may stand in front, for a repository the agent is not in: HARNESS-TASK <host>/<owner>/<repo>#<issue>; a repository with no remote is named by its folder alone: HARNESS-TASK <repo>#<issue>)'
 
 const NAME = '[A-Za-z0-9_][A-Za-z0-9._-]*'
-const TASK_LINE = new RegExp(`^HARNESS-TASK\\s+(${NAME}(?:/${NAME})?)(?:#([1-9]\\d{0,8})|@([^\\s-]\\S*))$`)
+const TASK_LINE = new RegExp(`^HARNESS-TASK\\s+(${NAME}(?:/${NAME}){0,2})(?:#([1-9]\\d{0,8})|@([^\\s-]\\S*))$`)
 const QUOTED_MAX = 200
 
 /**
@@ -105,8 +105,14 @@ const QUOTED_MAX = 200
  * `HARNESS-TASK <repo>#<issue>`. Backticks or asterisks around the line are
  * ignored.
  *
- * Returns `{ repo, issue }` or `{ repo, branch }`; `null` when the first line
- * is not a task line; `{ malformed }`, holding the line, when it starts with
+ * The host is not written as a rule: it is the host of the checkout the agent
+ * worked in. It may stand in front of the owner, as the name alone
+ * (`HARNESS-TASK <host>/<owner>/<repo>#<issue>`), for a repository the agent
+ * is not in. Three names are always host, owner and name.
+ *
+ * Returns `{ repo, issue }` or `{ repo, branch }`, with `host`, in lower
+ * case, in front when the line gives one; `null` when the first line is not
+ * a task line; `{ malformed }`, holding the line, when it starts with
  * `HARNESS-TASK` and is in neither form.
  */
 export function parseTaskLine(text) {
@@ -116,7 +122,9 @@ export function parseTaskLine(text) {
   if (!/^HARNESS-TASK(?:\s|$)/.test(line)) return null
   const match = TASK_LINE.exec(line)
   if (!match) return { malformed: line.length > QUOTED_MAX ? `${line.slice(0, QUOTED_MAX)}…` : line }
-  return match[2] ? { repo: match[1], issue: Number(match[2]) } : { repo: match[1], branch: match[3] }
+  const names = match[1].split('/')
+  const where = names.length === 3 ? { host: names[0].toLowerCase(), repo: names.slice(1).join('/') } : { repo: match[1] }
+  return match[2] ? { ...where, issue: Number(match[2]) } : { ...where, branch: match[3] }
 }
 
 /**
@@ -157,11 +165,13 @@ function safeName(name, isFolder) {
  * The folders a repository's receipts and state are kept in, outermost first,
  * given its name from `repoContext()`.
  *
- * A repository with a remote is `owner/name` and gets a folder for the owner
- * and one inside it for the name, so two repositories of the same name under
- * two owners never share a file. A repository with no remote is named for its
- * folder and keeps that one folder. What is before the last slash is the
- * owner, so no name gives more than two folders.
+ * A repository with a remote is `host/owner/name` and gets a folder for each,
+ * so the same owner and name on two hosts, and the same name under two
+ * owners, never share a file. A repository with no remote is named for its
+ * folder and keeps that one folder. `owner/name` with no host gets two: that
+ * is work filed by a `HARNESS-TASK` line whose host nothing told. Of more
+ * than three parts the first is the host, the last the name and what is
+ * between them the owner, so no name gives more than three folders.
  *
  * Each folder is made safe the way a file name is. On top of that a folder
  * never holds `.json`, which every file of a task does (the file, its lock,
@@ -171,6 +181,6 @@ function safeName(name, isFolder) {
  */
 export function repoFolders(repoName) {
   const parts = String(repoName).split('/').filter(Boolean)
-  const names = parts.length > 1 ? [parts.slice(0, -1).join('/'), parts.at(-1)] : [parts[0] ?? String(repoName)]
+  const names = parts.length > 2 ? [parts[0], parts.slice(1, -1).join('/'), parts.at(-1)] : parts.length ? parts : [String(repoName)]
   return names.map((name) => safeName(name, true))
 }

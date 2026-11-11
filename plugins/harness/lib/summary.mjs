@@ -18,6 +18,20 @@ function modelsAndEffort(runs) {
   return efforts.length ? `${models} (effort ${efforts.join(', ')})` : models
 }
 
+/**
+ * The repository of a receipt as it is shown: `host/owner/name` when the
+ * receipt says its host, `owner/name` when it does not, and the folder name
+ * for a repository with no remote.
+ */
+const repoOf = (receipt) => (receipt.remote ? (receipt.host ? `${receipt.host}/${receipt.remote}` : receipt.remote) : receipt.repo)
+
+/**
+ * Said after the repository of a receipt whose host nothing told: one filed
+ * by a `HARNESS-TASK` line that names no host, for a repository no checkout
+ * of which was found, or one written before receipts were filed by host.
+ */
+const hostNote = (receipt) => (receipt.remote && !receipt.host ? ', host not known' : '')
+
 function headline(receipt, issue) {
   if (receipt.issue !== null) {
     if (issue?.title) return [`Change receipt for #${receipt.issue} · ${issue.title}`, ...(issue.useCase ? [issue.useCase] : [])]
@@ -74,7 +88,7 @@ export function renderSummary(receipt, issue = null) {
   const lines = [
     ...headline(receipt, issue),
     '',
-    `- Repository: ${receipt.remote ?? receipt.repo}${receipt.branch ? `, branch ${receipt.branch}` : ''}`,
+    `- Repository: ${repoOf(receipt)}${hostNote(receipt)}${receipt.branch ? `, branch ${receipt.branch}` : ''}`,
     `- Rules: ${receipt.rules.sha256 ? `${receipt.rules.path} sha256 ${receipt.rules.sha256.slice(0, 12)}` : `${receipt.rules.path} was not found`}`,
     `- Commits: ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit yet'}, ${rollback}, ${uncommitted}`,
     `- Agents: ${mainText}; ${subagentText}`,
@@ -92,7 +106,14 @@ export function renderSummary(receipt, issue = null) {
 
 /** What a receipt is the receipt of: an issue by its number, a feature by its number, else the branch. */
 const taskOf = (receipt) => (receipt.issue !== null ? `#${receipt.issue}` : receipt.feature ? `feature ${receipt.feature}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task)
-const nameOf = (receipt) => `${taskOf(receipt)} in ${receipt.remote ?? receipt.repo}`
+const nameOf = (receipt) => `${taskOf(receipt)} in ${repoOf(receipt)}`
+
+/**
+ * Whether two receipts are of one task: the same task of the same repository
+ * on the same host. A receipt that does not say its host is not told apart
+ * from the other by the host.
+ */
+const isOneTask = (a, b) => taskOf(a) === taskOf(b) && (a.remote ?? a.repo) === (b.remote ?? b.repo) && (!a.host || !b.host || a.host === b.host)
 
 /** The headline of a comparison: the task, by number, title and use case when GitHub was asked. */
 function comparedTask(receipt, issue) {
@@ -129,7 +150,7 @@ function table(rows) {
 export function renderComparison(a, b, { labels, issue = null }) {
   const about = (receipt) => {
     const rules = receipt.rules.sha256 ? `rules sha256 ${receipt.rules.sha256.slice(0, 12)}` : 'no rules file found'
-    return `   ${receipt.remote ?? receipt.repo}${receipt.branch ? `, branch ${receipt.branch}` : ''}, ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit'}, ${rules}, last updated ${receipt.updated_at}`
+    return `   ${repoOf(receipt)}${hostNote(receipt)}${receipt.branch ? `, branch ${receipt.branch}` : ''}, ${receipt.accepted_commit ? `accepted ${short(receipt.accepted_commit)}` : 'no commit'}, ${rules}, last updated ${receipt.updated_at}`
   }
   const sameOrNot = (x, y) => (x === y ? 'the same in A and B' : 'different in A and B')
 
@@ -140,7 +161,7 @@ export function renderComparison(a, b, { labels, issue = null }) {
 
   const lines = [
     ...comparedTask(a, issue),
-    ...(nameOf(a) === nameOf(b) ? [] : [`A is the receipt of ${nameOf(a)} and B is the receipt of ${nameOf(b)}: these are not two runs of one task.`]),
+    ...(isOneTask(a, b) ? [] : [`A is the receipt of ${nameOf(a)} and B is the receipt of ${nameOf(b)}: these are not two runs of one task.`]),
     '',
     `A: ${labels[0]}`,
     about(a),

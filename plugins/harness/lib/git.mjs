@@ -60,37 +60,52 @@ function workTreeRoot(cwd) {
   throw new Error(`git rev-parse failed: ${stderr.split('\n')[0] || `exit ${status}`}`)
 }
 
+/**
+ * The host and the `owner/name` of a remote URL that has a host, as
+ * `{ host, slug }`, otherwise `null`.
+ *
+ * The host is the name alone, in lower case: what stands in front of it in
+ * the URL (a user name, a password, a token) and the port after it are not
+ * part of it and are never kept.
+ */
+export function remoteOf(url) {
+  if (!url) return null
+  const parsed = /^[a-z][a-z0-9+.-]*:\/\/([^/]+)\/(.+)$/i.exec(url) ?? /^([^/@\s]+@[^:/\s]+):(.+)$/.exec(url)
+  if (!parsed) return null
+  const host = parsed[1].slice(parsed[1].lastIndexOf('@') + 1).replace(/:\d*$/, '').toLowerCase()
+  const parts = parsed[2].replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
+  return host && parts.length >= 2 ? { host, slug: parts.slice(-2).join('/') } : null
+}
+
 /** `owner/name` from a remote URL that has a host, otherwise `null`. */
 export function remoteSlug(url) {
-  if (!url) return null
-  const path = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i.exec(url)?.[1] ?? /^[^/@\s]+@[^:/\s]+:(.+)$/.exec(url)?.[1]
-  if (!path) return null
-  const parts = path.replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
-  return parts.length >= 2 ? parts.slice(-2).join('/') : null
+  return remoteOf(url)?.slug ?? null
 }
 
 /**
  * The repository `cwd` is inside, or `null` when it is not inside a work tree.
  *
  * `name` is what the repository is filed under, and is the same for every
- * worktree of it: `owner/name` as its `origin` remote has it, or, when it has
- * no remote with a host, the folder that holds the shared git directory.
- * `remote` is the `owner/name` alone, or `null`. `branch` is `null` on a
- * detached HEAD, and `head` is `null` before the first commit.
+ * worktree of it: `host/owner/name` as its `origin` remote has it, or, when
+ * it has no remote with a host, the folder that holds the shared git
+ * directory. `host` is the host alone and `remote` the `owner/name` alone;
+ * both are `null` without such a remote. `branch` is `null` on a detached
+ * HEAD, and `head` is `null` before the first commit.
  */
 export function repoContext(cwd) {
   if (!cwd || !existsSync(cwd)) return null
   const root = workTreeRoot(cwd)
   if (!root) return null
 
-  const remote = remoteSlug(git(cwd, 'config', '--get', 'remote.origin.url'))
+  const remote = remoteOf(git(cwd, 'config', '--get', 'remote.origin.url'))
   const commonDir = resolve(cwd, git(cwd, 'rev-parse', '--git-common-dir') ?? '.git')
   const folder = basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir).replace(/\.git$/, '')
 
   return {
     root,
-    name: remote ?? folder,
-    remote,
+    name: remote ? `${remote.host}/${remote.slug}` : folder,
+    host: remote?.host ?? null,
+    remote: remote?.slug ?? null,
     branch: git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD'),
     head: git(cwd, 'rev-parse', '--verify', '--quiet', 'HEAD'),
   }
