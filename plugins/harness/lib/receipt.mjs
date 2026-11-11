@@ -150,6 +150,14 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       }
       if (entry.isMeta === true) return
       settle()
+      // A turn Claude Code starts itself is written as a user line too, with a
+      // prompt id of its own: the notice that a background subagent finished
+      // is one (seen live on 2.1.311). No person typed it, so it is not a
+      // prompt; the work it sets off is work like any other.
+      if (entry.promptSource === 'system' || entry.origin?.kind === 'task-notification') {
+        looking = false
+        return
+      }
       looking = RECEIPT_COMMAND.test(text)
       if (looking) return
       // One prompt is one promptId, however many lines Claude Code writes for it.
