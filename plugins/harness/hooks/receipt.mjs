@@ -17,10 +17,10 @@
  * Which task a run belongs to is decided here, the same way at both events:
  *
  * 1. The `HARNESS-TASK` line that opens its prompt or brief names the task.
- * 2. A subagent with no line of its own, working in the session's directory,
- *    follows the line that opens the session's first prompt.
- * 3. A subagent with neither is filed by the repository and branch its last
- *    commit landed in, when that is not the directory it ran in.
+ * 2. A subagent with no line of its own is filed by the repository and branch
+ *    its last commit landed in, when that is not the directory it ran in.
+ * 3. A subagent with neither, working in the session's directory, follows
+ *    the line that opens the session's first prompt.
  * 4. Otherwise the directory it worked in names the task, by its branch.
  *
  * A run filed by its directory is cut by branch: what it did on each branch
@@ -135,15 +135,17 @@ function filingsOf(built, isMain, session) {
   if (own) return whole(byLine(own, dirs))
 
   if (!isMain) {
-    const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-    if (here && session.line) return whole(byLine(session.line, dirs))
-
-    // No line: the work tree its last commit landed in, when that is not the one it ran in.
+    // No line of its own: the work tree its last commit landed in, when that
+    // is not the one it ran in. What it did says more than a line it only
+    // inherits from its session.
     const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
     if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
       const ctx = contextOf(landed)
       if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) })
     }
+
+    const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
+    if (here && session.line) return whole(byLine(session.line, dirs))
   }
   const place = isMain ? session.ctx : session.placeOf(built.cwd)
   if (!place) return []
