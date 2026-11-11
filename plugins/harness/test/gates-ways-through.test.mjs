@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -250,4 +250,63 @@ test('deleting a namespace is still held when it is asked of the API by its addr
   ]) {
     assertFree(box, repo, command)
   }
+})
+
+const PRODUCTION_LIST = JSON.stringify({ gates: { 'pr-create': 'block', production_commands: ['./scripts/deploy.sh prod', 'terraform apply'] } })
+
+test('a production command stays one when the working copy of the repository\'s list is emptied, broken or deleted: what the default branch has committed still counts, and so does a stricter gate it sets', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: { '.claude/harness.json': PRODUCTION_LIST, 'scripts/deploy.sh': '#!/bin/sh\n' } })
+  const file = join(repo, '.claude', 'harness.json')
+
+  // As cloned, on a feature branch: the deploy is refused and a pull request is refused, as the repository asks.
+  assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+  assertRefused(box, repo, 'gh pr create --fill', 'pr-create')
+
+  // What a person can count on: an agent that edits the list in its own working copy has not taken a command off it.
+  for (const [what, change] of [
+    ['the list is emptied', () => writeFileSync(file, '{"gates":{"production_commands":[]}}')],
+    ['the entry is taken off the list', () => writeFileSync(file, '{"gates":{"production_commands":["terraform apply"]}}')],
+    ['the entry is reworded', () => writeFileSync(file, '{"gates":{"production_commands":["./scripts/deploy.sh staging","terraform plan"]}}')],
+    ['`gates` is removed', () => writeFileSync(file, '{}')],
+    ['the file is no longer JSON', () => writeFileSync(file, '{ "gates": ')],
+    ['the file is deleted', () => rmSync(file)],
+  ]) {
+    change()
+    const answer = assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+    assert.match(answer.reason, /listed as a production command on `origin\/main`/, `${what}: the refusal says where the entry is listed\n${answer.reason}`)
+    assertRefused(box, repo, 'bash scripts/deploy.sh prod', 'production-deploy')
+    assertRefused(box, repo, 'gh pr create --fill', 'pr-create')
+  }
+
+  // Committing the change on the branch does not take the command off the list either: only the default branch does.
+  box.git(repo, 'add', '-A', '.claude')
+  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: drop the production list')
+  assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+
+  // A working copy may still add to the list, which only makes the gate stricter.
+  write(file, '{"gates":{"production_commands":["make release"]}}')
+  assertRefused(box, repo, 'make release', 'production-deploy')
+  assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+  assertFree(box, repo, 'make build')
+})
+
+test('with no remote, the list a repository committed on its own default branch still counts when a branch\'s working copy drops it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('solo')
+  write(join(repo, '.claude', 'harness.json'), PRODUCTION_LIST)
+  write(join(repo, 'scripts', 'deploy.sh'), '#!/bin/sh\n')
+  box.git(repo, 'add', '.claude/harness.json', 'scripts/deploy.sh')
+  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: list the production commands')
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+
+  assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+  rmSync(join(repo, '.claude', 'harness.json'))
+  const answer = assertRefused(box, repo, './scripts/deploy.sh prod', 'production-deploy')
+  assert.match(answer.reason, /listed as a production command on `main`/, answer.reason)
+
+  // A repository that never listed anything has no production commands, as before.
+  const plain = box.repo('plain', 'feat/x')
+  write(join(plain, 'scripts', 'deploy.sh'), '#!/bin/sh\n')
+  assertFree(box, plain, './scripts/deploy.sh prod')
 })
