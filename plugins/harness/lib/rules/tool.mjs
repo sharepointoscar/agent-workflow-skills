@@ -15,13 +15,24 @@
 import { existsSync } from 'node:fs'
 import { git } from '../git.mjs'
 
-/** Whether the words after `git add` stage everything: a bare dot, `-A` or `--all`. */
+/**
+ * Whether git reads a long option of `git add` as `--all`. Git takes a long
+ * option cut short as far as it still names one option only, and
+ * `--no-ignore-removal` is its other name for `--all` (git 2.50: `--a` and
+ * `--no-ignore-r` are taken, `--no-ignore-` is refused as ambiguous).
+ */
+function meansAll(option) {
+  const name = option.slice(2)
+  return option.startsWith('--') && ((name.length >= 1 && 'all'.startsWith(name)) || (name.length >= 'no-ignore-r'.length && 'no-ignore-removal'.startsWith(name)))
+}
+
+/** Whether the words after `git add` stage everything: a bare dot, `-A` or `--all` under any name git gives it. */
 function stagesEverything(args) {
   let onlyPaths = false // after `--` every word is a path, whatever it looks like
   for (const { text, exact } of args) {
     if (!exact) continue // made at run time: not known to be a dot
     if (!onlyPaths && text === '--') onlyPaths = true
-    else if (!onlyPaths && (text === '--all' || /^-[A-Za-z]*A[A-Za-z]*$/.test(text))) return true
+    else if (!onlyPaths && (meansAll(text) || /^-[A-Za-z]*A[A-Za-z]*$/.test(text))) return true
     else if (/^\.(?:\/\.?)*$/.test(text)) return true // `.`, and the same place written `./` or `./.`
   }
   return false
