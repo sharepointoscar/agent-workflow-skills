@@ -159,6 +159,15 @@ export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
 }
 
 /**
+ * The call ended with nothing to count: it was interrupted. It is taken off
+ * the list of calls still running, and no count changes.
+ */
+export function forgetAttempt({ sessionId, toolUseId }) {
+  if (readJson(countsFile(sessionId)) === null) return
+  change(sessionId, (counts) => settle(counts, toolUseId) !== null)
+}
+
+/**
  * The command ran and did not fail: its count starts again, under the line
  * that ran and under the line that was typed.
  */

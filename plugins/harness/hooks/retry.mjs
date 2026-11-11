@@ -9,7 +9,8 @@
  *   place of a result, and told to change approach or escalate to a person.
  *   Any other command is remembered as it was typed, so that its outcome can
  *   be matched to it.
- * - `PostToolUseFailure`: the command failed, and that is counted.
+ * - `PostToolUseFailure`: the command failed, and that is counted. A command
+ *   that was interrupted did not fail, and is not.
  * - `PostToolUse`: the command ran and did not fail, so its count starts
  *   again.
  *
@@ -21,7 +22,7 @@
  */
 
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { attemptRefused, failed, recordFailure, recordSuccess, rememberAttempt, retryLimit } from '../lib/retry.mjs'
+import { attemptRefused, failed, forgetAttempt, recordFailure, recordSuccess, rememberAttempt, retryLimit } from '../lib/retry.mjs'
 
 guard('retry', (input) => {
   const command = input.tool_name === 'Bash' ? input.tool_input?.command : null
@@ -37,7 +38,8 @@ guard('retry', (input) => {
     }
     rememberAttempt(call)
   } else if (input.hook_event_name === 'PostToolUseFailure') {
-    recordFailure({ ...call, error: input.error })
+    if (input.is_interrupt === true) forgetAttempt(call)
+    else recordFailure({ ...call, error: input.error })
   } else if (input.hook_event_name === 'PostToolUse') {
     recordSuccess(call)
   }
