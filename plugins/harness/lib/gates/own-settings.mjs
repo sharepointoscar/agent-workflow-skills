@@ -15,8 +15,9 @@
  * A Bash line is judged twice over.
  *
  * - The file. A line that names it is refused unless it only reads it: every
- *   program on the line is one that cannot change a file it is given, and
- *   nothing is redirected onto it. The file is named when the text of the
+ *   program on the line is one that cannot change a file it is given, nothing
+ *   is redirected onto it, and no redirection goes to a path the line makes
+ *   only as it runs. The file is named when the text of the
  *   line, quotes removed, holds one of the ways its path is usually written
  *   (in full, with `~`, `$HOME` or `$HARNESS_HOME`, or `config.json` after a
  *   `cd` into the harness home), so a path inside `bash -c`, `python3 -c` or
@@ -27,8 +28,13 @@
  *   program is one that leaves a directory as it found it. Looking inside the
  *   harness home, and changing anything in it but the settings, is not held.
  *
- * Not seen in a Bash line: a path made when the line runs (a variable other
- * than `$HOME` and `$HARNESS_HOME`, a substitution), a pattern (`harness/*`),
+ * A variable in a path is filled in when the line itself sets it (`F=<path>;
+ * … > "$F"`), with every value the line gives it, and `$HOME` and
+ * `$HARNESS_HOME` are filled in as the session has them.
+ *
+ * Not seen in a Bash line: a path made when the line runs (a variable the
+ * line does not set, a substitution) unless the line also names the file, a
+ * pattern (`harness/*`),
  * a directory above the harness home being moved or removed, a path inside a
  * script's own text unless it is one of the usual spellings of the file, and
  * what a program started by `xargs` or a script goes on to do.
@@ -106,19 +112,44 @@ export function ownSettingsWrite(tool, input, cwd) {
 /**
  * What a word of a command may name once the shell has read it, as text: the
  * word itself, and what follows `=` in a word like `--target=<path>` or
- * `of=<path>`. `~`, `$HOME` and `$HARNESS_HOME` are filled in. A word still
+ * `of=<path>`. `~` and the variables in `set` are filled in. A word still
  * made in part when the line runs is not known and gives nothing.
  */
-function pathsIn(raw) {
+function pathsIn(raw, set) {
   const typed = raw.replace(/["'\\]/g, '')
   const at = typed.indexOf('=')
-  return (at > 0 ? [typed, typed.slice(at + 1)] : [typed]).map(filled).filter((path) => path !== null && path !== '')
+  return (at > 0 ? [typed, typed.slice(at + 1)] : [typed]).flatMap((text) => filled(text, set)).filter((path) => path !== '')
 }
 
-function filled(text) {
-  let path = text.replace(/\$\{HARNESS_HOME\}|\$HARNESS_HOME(?![A-Za-z0-9_])/g, harnessHome()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, homedir())
-  if (path === '~' || path.startsWith('~/')) path = homedir() + path.slice(1)
-  return /[$`]/.test(path) ? null : path
+const REFERENCE = /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/
+/** How many values of one variable are tried, and how many ways one word is read. */
+const VALUES_TRIED = 4
+const READINGS_MAX = 32
+const FILL_DEPTH = 12
+
+/**
+ * The variables a path on `text`, a line with its quotes removed, may be
+ * filled in from: `$HOME` and `$HARNESS_HOME` as the session has them, and
+ * every variable set anywhere on the line, with each value it is given. Which
+ * value holds where is not read off the text, so each is tried.
+ */
+function variablesOn(text) {
+  const set = new Map([['HARNESS_HOME', [harnessHome()]], ['HOME', [homedir()]]])
+  for (const [, name, value] of text.matchAll(/(?:^|[\s;&|(){}])([A-Za-z_]\w*)\+?=([^\s;&|<>()]*)/g)) set.set(name, [...(set.get(name) ?? []), value])
+  return set
+}
+
+/** Every way `text` reads as a path once its variables are filled in from `set` and `~` is. None when part of it is still made as the line runs. */
+function filled(text, set, depth = 0) {
+  const reference = REFERENCE.exec(text)
+  if (!reference) {
+    const path = text === '~' || text.startsWith('~/') ? homedir() + text.slice(1) : text
+    return /[$`]/.test(path) ? [] : [path]
+  }
+  const values = set.get(reference[1] ?? reference[2])
+  if (!values || depth > FILL_DEPTH) return []
+  const [before, after] = [text.slice(0, reference.index), text.slice(reference.index + reference[0].length)]
+  return values.slice(-VALUES_TRIED).flatMap((value) => filled(before + value + after, set, depth + 1)).slice(0, READINGS_MAX)
 }
 
 /** Whether `command` leaves a directory it is handed as it found it. */
@@ -143,6 +174,7 @@ export function ownSettingsGate(line, commands, cwd) {
   }
   const text = line.replace(/["']/g, '')
   const whole = { shown: shownText(line), dir: cwd }
+  const set = variablesOn(text)
 
   // The file, as it is usually written, anywhere in the text. After `cd <harness home>` it is plain `config.json`.
   const inHome = commands.some((command) => command.dirRead && command.dir === home) && /(?:^|[\s<>=/])config\.json\b/.test(text)
@@ -153,8 +185,11 @@ export function ownSettingsGate(line, commands, cwd) {
   // Where each redirection leads. Which command it belongs to is not read off the text, so it is tried from every directory the line stands in.
   const stands = [...new Set([cwd, ...commands.filter((command) => command.dirRead).map((command) => command.dir)])]
   let ontoHome = false
+  let ontoUnread = false
   for (const [, target] of text.matchAll(/>[>|]?\s*([^\s;&|<>()]+)/g)) {
-    for (const path of pathsIn(target)) {
+    const paths = pathsIn(target, set)
+    if (!paths.length && /[$`]/.test(target)) ontoUnread = true
+    for (const path of paths) {
       for (const dir of stands) {
         const leads = leadsTo(path, dir, places)
         if (leads === 'file') named = redirected = true
@@ -167,7 +202,7 @@ export function ownSettingsGate(line, commands, cwd) {
   let handed = null
   for (const command of commands) {
     for (const arg of command.args) {
-      for (const path of pathsIn(arg.raw)) {
+      for (const path of pathsIn(arg.raw, set)) {
         if (!command.dirRead && !isAbsolute(path)) continue
         const leads = leadsTo(path, command.dir, places)
         if (leads === 'file') named = true
@@ -179,8 +214,8 @@ export function ownSettingsGate(line, commands, cwd) {
   if (named) {
     const writer = commands.find((command) => !READERS.has(command.program))
     // A line with no program the reader could name is not known to only read.
-    if (redirected || writer || !commands.length) {
-      const why = redirected ? 'redirects onto it' : writer ? `runs \`${writer.program}\`, which can change a file it is given` : 'runs a program that is named only when the line runs'
+    if (redirected || writer || !commands.length || ontoUnread) {
+      const why = redirected ? 'redirects onto it' : writer ? `runs \`${writer.program}\`, which can change a file it is given` : ontoUnread ? 'redirects onto a path that is made only when the line runs, which may be it' : 'runs a program that is named only when the line runs'
       return found(GATE, whole, `names ${tildify(file)} and ${why}`)
     }
   }
