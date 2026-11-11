@@ -1,11 +1,12 @@
 /**
  * #7 · [Task] Every finished task leaves a receipt of how it was produced.
  *
- * The lock every write of a receipt and of a state goes through. A lock is an
- * empty folder beside the file. These tests put other things where the lock
- * goes and run the real writers as the child processes Claude Code and an
- * agent start, each with a time limit: a writer that is still running when
- * the limit is reached has hung, which is the defect.
+ * The lock every write of a receipt and of a state goes through. A lock is a
+ * folder beside the file that holds one record of the process that owns it.
+ * These tests put other things where the lock goes and run the real writers
+ * as the child processes Claude Code and an agent start, each with a time
+ * limit: a writer that is still running when the limit is reached has hung,
+ * which is the defect.
  */
 
 import { test } from 'node:test'
@@ -87,26 +88,25 @@ test('when something that is not a lock sits where a task\'s lock goes, the next
   }
 })
 
-test('a folder with something in it that appears where the lock goes is waited for like a lock, then reported, never waited for without end', (t) => {
-  // Only a folder can be a lock, and a folder that is not empty cannot be told
-  // from one until it is older than a lock may be. The times are short here so
-  // the test does not wait the ten seconds the hooks give a lock.
+test('a folder holding something other than an owner record, appearing where the lock goes, is reported at once, however new it is', (t) => {
+  // A lock arrives whole, with its owner record already in it, so a folder
+  // that holds anything else was never a lock and there is nothing to wait for.
   const box = sandbox(t)
   const file = join(box.harnessHome, 'receipts', 'shop', '7.json')
   mkdirSync(dirname(file), { recursive: true })
   const untouched = IN_THE_WAY['a folder with a file in it'](`${file}.lock`)
 
   const started = Date.now()
-  const run = writeUnderLock(file, { waitMs: 3000, staleMs: 400 })
+  const run = writeUnderLock(file, { waitMs: 3000, staleMs: 2000 })
 
   assert.equal(run.hung, false, `the writer ended by itself (signal ${run.signal})`)
   assert.equal(run.status, 1)
   assert.match(run.stderr, /not a lock/)
-  assert.ok(Date.now() - started >= 400, 'it was given the time a lock is given before it was judged')
+  assert.ok(Date.now() - started < 1500, 'it was not waited for')
   assert.ok(untouched())
 })
 
-test('a lock left behind by a writer that died is still taken over, and the write goes through', (t) => {
+test('a lock folder with no owner record, left long ago, is taken over, and the write goes through', (t) => {
   const box = sandbox(t)
   const file = join(box.harnessHome, 'receipts', 'shop', '7.json')
   mkdirSync(`${file}.lock`, { recursive: true })
@@ -120,10 +120,10 @@ test('a lock left behind by a writer that died is still taken over, and the writ
   assert.equal(existsSync(`${file}.lock`), false, 'and the lock is released afterwards')
 })
 
-test('a lock that is held and never released stops a writer after the time it was told to wait, not before and not never', (t) => {
+test('a lock that is never released stops a writer after the time it was told to wait, not before and not never', (t) => {
   const box = sandbox(t)
   const file = join(box.harnessHome, 'receipts', 'shop', '7.json')
-  mkdirSync(`${file}.lock`, { recursive: true }) // fresh, so it is a held lock and not a stale one
+  mkdirSync(`${file}.lock`, { recursive: true }) // new, and told below that it may be left a minute, so it is not taken over
 
   const started = Date.now()
   const run = writeUnderLock(file, { waitMs: 600, staleMs: 60_000 })
