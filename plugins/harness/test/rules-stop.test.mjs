@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
 
@@ -31,7 +31,8 @@ function endTurn(box, cwd, { message = 'All done.', again = false, subagent = nu
       : subagentStopPayload({ sessionId: SESSION, transcriptPath, agentTranscriptPath: join(box.projects, 'project', SESSION, 'subagents', 'agent-a1b2c3d4e5f60718.jsonl'), cwd, agentId: 'a1b2c3d4e5f60718', agentType: subagent, lastMessage: message })
   payload.stop_hook_active = again
 
-  const hook = spawnSync(process.execPath, [STOP_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
+  // The hook process itself needs a directory that exists; the one under test is the `cwd` in the payload.
+  const hook = spawnSync(process.execPath, [STOP_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: existsSync(cwd) ? cwd : box.root })
   assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
   const answer = hook.stdout ? JSON.parse(hook.stdout) : null
   return { silent: hook.stdout === '', sentBack: answer?.decision === 'block', reason: answer?.reason ?? null, toldPerson: answer?.systemMessage ?? null }
