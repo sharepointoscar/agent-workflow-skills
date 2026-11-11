@@ -718,7 +718,8 @@ const OTHER_SESSION = '22222222-3333-4444-8555-666666666666'
 const THIRD_SESSION = '33333333-4444-4555-8666-777777777777'
 
 test('two repositories with the same name under different owners keep separate receipts, and a worktree of one files beside it', (t) => {
-  // The owner comes from the `origin` remote, which is only read, never fetched.
+  // The host and the owner come from the `origin` remote, which is only read, never fetched.
+  // The host is the first folder (ruled 2026-11-11).
   const box = sandbox(t)
   const acme = box.repo('checkout-one', 'feat/7-receipt-probe')
   const globex = box.repo('checkout-two', 'feat/7-receipt-probe')
@@ -728,26 +729,26 @@ test('two repositories with the same name under different owners keep separate r
   ended(shortSession(box, acme, 'feat/7-receipt-probe').stop())
   ended(shortSession(box, globex, 'feat/7-receipt-probe', { sessionId: OTHER_SESSION }).stop())
 
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/globex/shop/7.json'], 'one receipt each, under owner and name')
-  const one = box.readReceipt('receipts/acme/shop/7.json')
-  const two = box.readReceipt('receipts/globex/shop/7.json')
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/shop/7.json', 'receipts/github.com/globex/shop/7.json'], 'one receipt each, under host, owner and name')
+  const one = box.readReceipt('receipts/github.com/acme/shop/7.json')
+  const two = box.readReceipt('receipts/github.com/globex/shop/7.json')
   assert.deepEqual(one.session_ids, [SESSION], 'the first holds only the work done in the first repository')
   assert.deepEqual(two.session_ids, [OTHER_SESSION])
-  assert.deepEqual([one.repo, one.remote], ['acme/shop', 'acme/shop'])
-  assert.deepEqual([two.repo, two.remote], ['globex/shop', 'globex/shop'])
+  assert.deepEqual([one.host, one.repo, one.remote], ['github.com', 'github.com/acme/shop', 'acme/shop'])
+  assert.deepEqual([two.host, two.repo, two.remote], ['github.com', 'github.com/globex/shop', 'globex/shop'])
 
   const worktree = join(box.root, 'checkout-one.worktrees', '8-other')
   box.git(acme, 'worktree', 'add', '-q', '-b', 'fix/8-other', worktree)
   ended(shortSession(box, worktree, 'fix/8-other', { sessionId: THIRD_SESSION }).stop())
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/acme/shop/8.json', 'receipts/globex/shop/7.json'])
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/shop/7.json', 'receipts/github.com/acme/shop/8.json', 'receipts/github.com/globex/shop/7.json'])
 
   const shown = box.command(globex, ['--offline'])
   assert.equal(shown.status, 0, shown.stderr)
-  assert.match(shown.stdout, /^- Repository: globex\/shop, branch feat\/7-receipt-probe$/m)
+  assert.match(shown.stdout, /^- Repository: github\.com\/globex\/shop, branch feat\/7-receipt-probe$/m)
   assert.match(shown.stdout, /^- Sessions: 1,/m, 'the command reads the receipt of the repository it is run in')
 
   const others = (relative) => statSync(join(box.harnessHome, relative)).mode & 0o077
-  for (const folder of ['receipts/acme', 'receipts/acme/shop']) assert.equal(others(folder), 0, `the folder ${folder} is closed to others`)
+  for (const folder of ['receipts/github.com', 'receipts/github.com/acme', 'receipts/github.com/acme/shop']) assert.equal(others(folder), 0, `the folder ${folder} is closed to others`)
 })
 
 test('one owner and name on two GitHub hosts keep separate receipts, each says its host, and a token in a remote reaches neither the path nor the receipt', (t) => {
@@ -802,13 +803,13 @@ test('a repository with no remote keeps the folder it was filed in, and a receip
   box.git(owned, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
   const asked = box.command(owned, ['--offline'])
   assert.equal(asked.status, 1)
-  assert.match(asked.stderr, /^No receipt yet for #7 in acme\/shop\. /, 'the receipt filed by name alone is not taken for this repository\'s')
-  assert.ok(asked.stderr.includes(join(box.harnessHome, 'receipts', 'acme', 'shop', '7.json')), 'and the person is told where it was looked for')
+  assert.match(asked.stderr, /^No receipt yet for #7 in github\.com\/acme\/shop\. /, 'the receipt filed by name alone is not taken for this repository\'s')
+  assert.ok(asked.stderr.includes(join(box.harnessHome, 'receipts', 'github.com', 'acme', 'shop', '7.json')), 'and the person is told where it was looked for')
 
   ended(shortSession(box, owned, 'feat/7-receipt-probe', { sessionId: OTHER_SESSION }).stop())
 
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/shop/7.json', 'receipts/shop/7.json'])
-  assert.deepEqual(box.readReceipt('receipts/acme/shop/7.json').session_ids, [OTHER_SESSION], 'nothing was carried over from the other file')
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/shop/7.json', 'receipts/shop/7.json'])
+  assert.deepEqual(box.readReceipt('receipts/github.com/acme/shop/7.json').session_ids, [OTHER_SESSION], 'nothing was carried over from the other file')
   assert.equal(readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8'), before, 'which is byte for byte what it was')
 })
 
@@ -1067,12 +1068,12 @@ test('a subagent whose brief opens with a HARNESS-TASK line is filed under the r
   })
 
   ended(session.subagentStop())
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'filed when the subagent stops, in the repository the line names')
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'filed when the subagent stops, in the repository the line names')
   ended(session.stop())
 
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/3.json'])
-  const filed = box.readReceipt('receipts/acme/tools/7.json')
-  assert.deepEqual([filed.task, filed.issue, filed.repo, filed.remote], ['7', 7, 'acme/tools', 'acme/tools'])
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json', 'receipts/shop/3.json'])
+  const filed = box.readReceipt('receipts/github.com/acme/tools/7.json')
+  assert.deepEqual([filed.task, filed.issue, filed.host, filed.repo, filed.remote], ['7', 7, 'github.com', 'github.com/acme/tools', 'acme/tools'])
   assert.equal(filed.branch, 'wt/7-fix', 'the branch and commit are those of the checkout the subagent worked in')
   assert.equal(filed.accepted_commit, box.git(session.worktree, 'rev-parse', 'HEAD'))
   assert.deepEqual(filed.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
@@ -1084,17 +1085,17 @@ test('a subagent whose brief opens with a HARNESS-TASK line is filed under the r
   // The same stops again add nothing twice.
   ended(session.subagentStop())
   ended(session.stop())
-  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'])
+  assert.deepEqual(rolesIn(box, 'receipts/github.com/acme/tools/7.json'), ['subagent'])
   assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'])
 })
 
 test('a HARNESS-TASK line can name a branch for work that has no issue, and a repository with no remote by its folder name', (t) => {
   const cases = [
-    ['HARNESS-TASK acme/tools@chore/tidy-docs', 'receipts/acme/tools/chore%2Ftidy-docs.json', { task: 'chore/tidy-docs', issue: null }],
-    ['HARNESS-TASK acme/tools@fix/12-flaky', 'receipts/acme/tools/12.json', { task: '12', issue: 12 }],
-    ['HARNESS-TASK Acme/Tools#7', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
-    ['`HARNESS-TASK acme/tools#7`', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
-    ['\n\n  HARNESS-TASK acme/tools#7  ', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['HARNESS-TASK acme/tools@chore/tidy-docs', 'receipts/github.com/acme/tools/chore%2Ftidy-docs.json', { task: 'chore/tidy-docs', issue: null }],
+    ['HARNESS-TASK acme/tools@fix/12-flaky', 'receipts/github.com/acme/tools/12.json', { task: '12', issue: 12 }],
+    ['HARNESS-TASK Acme/Tools#7', 'receipts/github.com/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['`HARNESS-TASK acme/tools#7`', 'receipts/github.com/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['\n\n  HARNESS-TASK acme/tools#7  ', 'receipts/github.com/acme/tools/7.json', { task: '7', issue: 7 }],
     ['HARNESS-TASK shop#9', 'receipts/shop/9.json', { task: '9', issue: 9 }],
   ]
   for (const [line, file, { task, issue }] of cases) {
@@ -1115,7 +1116,8 @@ test('work filed by a HARNESS-TASK line for a repository the agent never touched
 
   assert.deepEqual(box.receiptFiles(), ['receipts/globex/elsewhere/21.json'])
   const filed = box.readReceipt('receipts/globex/elsewhere/21.json')
-  assert.deepEqual([filed.issue, filed.repo, filed.remote, filed.branch, filed.accepted_commit, filed.rollback_commit, filed.uncommitted_files], [21, 'globex/elsewhere', 'globex/elsewhere', null, null, null, null])
+  // Neither a checkout nor a host in the line: filed by owner and name alone, with no host (ruled 2026-11-11).
+  assert.deepEqual([filed.issue, filed.host, filed.repo, filed.remote, filed.branch, filed.accepted_commit, filed.rollback_commit, filed.uncommitted_files], [21, null, 'globex/elsewhere', 'globex/elsewhere', null, null, null, null])
   assert.match(filed.rollback_basis, /HARNESS-TASK/)
   assert.equal(filed.counts.tool_calls, 1)
   assert.match(box.command(session.shop, ['--offline', '--json']).stderr, /^No receipt yet for #3 in shop/, 'and nothing was filed under the session')
@@ -1171,10 +1173,10 @@ test('a subagent with no HARNESS-TASK line is filed by the repository and branch
     ended(session.stop())
 
     // The commit landed on `wt/7-fix`, and `wt/` is a work prefix (ruled 2026-11-11), so that is issue 7.
-    assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/3.json'], `${how}: filed under the issue of the branch the commit landed on, in its repository`)
-    const filed = box.readReceipt('receipts/acme/tools/7.json')
-    assert.deepEqual([filed.task, filed.issue, filed.repo, filed.branch], ['7', 7, 'acme/tools', 'wt/7-fix'], how)
-    assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'], how)
+    assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json', 'receipts/shop/3.json'], `${how}: filed under the issue of the branch the commit landed on, in its repository`)
+    const filed = box.readReceipt('receipts/github.com/acme/tools/7.json')
+    assert.deepEqual([filed.task, filed.issue, filed.repo, filed.branch], ['7', 7, 'github.com/acme/tools', 'wt/7-fix'], how)
+    assert.deepEqual(rolesIn(box, 'receipts/github.com/acme/tools/7.json'), ['subagent'], how)
     assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'], how)
   }
 })
@@ -1207,9 +1209,9 @@ test('a HARNESS-TASK line that opens a session\'s first prompt files the session
   ended(session.subagentStop())
   ended(session.stop())
 
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'nothing is filed under the branch the session happened to be on')
-  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json').sort(), ['main', 'subagent'])
-  assert.equal(box.readReceipt('receipts/acme/tools/7.json').counts.user_prompts, 1)
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'nothing is filed under the branch the session happened to be on')
+  assert.deepEqual(rolesIn(box, 'receipts/github.com/acme/tools/7.json').sort(), ['main', 'subagent'])
+  assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').counts.user_prompts, 1)
 })
 
 test('a subagent that only inherits its session\'s HARNESS-TASK line is filed where its commits landed when that is another repository, and its own line still comes first', (t) => {
@@ -1221,12 +1223,12 @@ test('a subagent that only inherits its session\'s HARNESS-TASK line is filed wh
   const box = sandbox(t)
   const session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK shop#12\nSend a builder to the tools repository.', brief: 'Build the fix in the tools worktree, test first.', calls: commit })
   ended(session.subagentStop())
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'filed when the subagent stops, by its commit and not by the line it only inherits')
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'filed when the subagent stops, by its commit and not by the line it only inherits')
   ended(session.stop())
-  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/12.json'])
-  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'])
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/7.json', 'receipts/shop/12.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/github.com/acme/tools/7.json'), ['subagent'])
   assert.deepEqual(rolesIn(box, 'receipts/shop/12.json'), ['main'], 'the session is filed by its own line, without the subagent')
-  assert.equal(box.readReceipt('receipts/acme/tools/7.json').counts.tests_passed, 1)
+  assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').counts.tests_passed, 1)
 
   // A line of its own comes before its commits.
   const other = sandbox(t)
@@ -1258,7 +1260,8 @@ test('a first line that starts with HARNESS-TASK but is not in the form is logge
   const briefs = {
     'HARNESS-TASK tools 7\nBuild it.': true,
     'HARNESS-TASK acme/tools#0\nBuild it.': true,
-    'HARNESS-TASK acme/tools/extra#7\nBuild it.': true,
+    // Three names are host, owner and name (ruled 2026-11-11); four are no form.
+    'HARNESS-TASK a/acme/tools/extra#7\nBuild it.': true,
     'Build it.\nHARNESS-TASK acme/tools#7': false,
     'The form is HARNESS-TASK <owner>/<repo>#<issue>.\nBuild it.': false,
   }

@@ -123,7 +123,7 @@ test('a name too long for one file name is shortened without two names ever shar
   assert.throws(() => decodeURIComponent(fileSafe(long)), URIError, 'a shortened name is not the encoding of any other name')
 })
 
-test('a repository is filed in a folder for its owner and one inside it for its name, and a repository with no remote in the one folder named for it', async () => {
+test('an owner and a name give a folder each, a repository with no remote the one folder named for it, and no name gives a folder that climbs out or is a task\'s file', async () => {
   const { repoFolders } = await import('../lib/task.mjs')
   const { receiptPath } = await import('../lib/receipt.mjs')
   const { statePath } = await import('../lib/state.mjs')
@@ -136,13 +136,13 @@ test('a repository is filed in a folder for its owner and one inside it for its 
   assert.equal(statePath('/home', 'acme/shop', '10'), '/home/state/acme/shop/10.json', 'the state is filed the same way as the receipt')
   assert.equal(statePath('/home', 'shop', '10'), '/home/state/shop/10.json')
 
-  // A name never gives more than two folders, and none of them can climb out.
+  // A name never gives more than three folders (host, owner, name: ruled 2026-11-11), and none of them can climb out.
   for (const name of ['a/b/c', '../../../etc/passwd', '..', '.', '/absolute', 'trailing/', 'a//b', '~/home', 'a\\b', 'x; rm -rf ~', 'nul\0byte']) {
     const folders = repoFolders(name)
-    assert.ok(folders.length === 1 || folders.length === 2, `${JSON.stringify(name)} is one or two folders`)
+    assert.ok(folders.length >= 1 && folders.length <= 3, `${JSON.stringify(name)} is one to three folders`)
     for (const folder of folders) assert.ok(folder && folder !== '.' && folder !== '..' && !/[/\\\0]/.test(folder), `${JSON.stringify(folder)} is one plain folder name`)
   }
-  assert.deepEqual(repoFolders('a/b/c'), ['a%2Fb', 'c'], 'what is before the last slash is the owner')
+  assert.deepEqual(repoFolders('a/b/c'), ['a', 'b', 'c'], 'three names are the host, the owner and the name')
 
   // A folder is never the file of a task. Without this, the repository
   // `acme/7.json` and task 7 of a repository with no remote in a folder
@@ -278,7 +278,9 @@ test('the HARNESS-TASK line is read from the first line of a prompt or brief, in
     ['HARNESS-TASK tools 7', { malformed: 'HARNESS-TASK tools 7' }],
     ['HARNESS-TASK acme/tools#0', { malformed: 'HARNESS-TASK acme/tools#0' }],
     ['HARNESS-TASK acme/tools#7 and more', { malformed: 'HARNESS-TASK acme/tools#7 and more' }],
-    ['HARNESS-TASK acme/tools/extra#7', { malformed: 'HARNESS-TASK acme/tools/extra#7' }],
+    // Three names are host, owner and name (ruled 2026-11-11); four are no form.
+    ['HARNESS-TASK acme/tools/extra#7', { host: 'acme', repo: 'tools/extra', issue: 7 }],
+    ['HARNESS-TASK a/acme/tools/extra#7', { malformed: 'HARNESS-TASK a/acme/tools/extra#7' }],
     ['HARNESS-TASK ../..#7', { malformed: 'HARNESS-TASK ../..#7' }],
     ['HARNESS-TASK acme/tools@', { malformed: 'HARNESS-TASK acme/tools@' }],
     ['HARNESS-TASK acme/tools@-x', { malformed: 'HARNESS-TASK acme/tools@-x' }],

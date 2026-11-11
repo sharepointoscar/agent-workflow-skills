@@ -135,7 +135,7 @@ test('the state is filed under the same task as the receipt, so every branch nam
   assert.match(record(box, repo, 'show').stdout, /^State of branch chore\/tidy-docs\nNo issue number was found in the branch name/)
 })
 
-test('the state is kept under the owner and the name of the repository, so two repositories of the same name never share a record', (t) => {
+test('the state is kept under the host, the owner and the name of the repository, so two repositories of the same name never share a record', (t) => {
   const box = sandbox(t)
   // No remote: kept under the name of its folder. That is also where every
   // repository called `shop` was kept before states were filed by owner.
@@ -145,6 +145,7 @@ test('the state is kept under the owner and the name of the repository, so two r
   const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
 
   // Two repositories called `shop` on their remotes, under two owners. The remote is read, never fetched.
+  // The host of the remote is the first folder (ruled 2026-11-11), as it is for the receipts.
   const acme = box.repo('checkout-one', 'feat/10-state-probe')
   const globex = box.repo('checkout-two', 'feat/10-state-probe')
   box.git(acme, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
@@ -152,18 +153,18 @@ test('the state is kept under the owner and the name of the repository, so two r
 
   const none = state(box, acme, 'show', '--offline')
   assert.equal(none.status, 1, 'the record kept by name alone is not taken for this repository\'s')
-  assert.match(none.stderr, /^No state recorded yet for issue #10 in acme\/shop\. /)
-  assert.ok(none.stderr.includes(stateFile(box, 'acme/shop', '10')), 'and the person is told where it was looked for')
+  assert.match(none.stderr, /^No state recorded yet for issue #10 in github\.com\/acme\/shop\. /)
+  assert.ok(none.stderr.includes(stateFile(box, 'github.com/acme/shop', '10')), 'and the person is told where it was looked for')
 
-  assert.match(record(box, acme, 'decision', 'Decided in the first repository').stdout, /^Decision recorded for issue #10 in acme\/shop\.\n$/)
+  assert.match(record(box, acme, 'decision', 'Decided in the first repository').stdout, /^Decision recorded for issue #10 in github\.com\/acme\/shop\.\n$/)
   record(box, globex, 'decision', 'Decided in the second repository')
 
-  assert.deepEqual(box.files(), ['state/acme/shop/10.json', 'state/globex/shop/10.json', 'state/shop/10.json'])
-  assert.deepEqual(texts(readState(box, 'acme/shop', '10').decisions), ['Decided in the first repository'])
-  assert.deepEqual(texts(readState(box, 'globex/shop', '10').decisions), ['Decided in the second repository'])
-  assert.equal(readState(box, 'acme/shop', '10').repo, 'acme/shop', 'the record names the repository the way it is filed')
+  assert.deepEqual(box.files(), ['state/github.com/acme/shop/10.json', 'state/github.com/globex/shop/10.json', 'state/shop/10.json'])
+  assert.deepEqual(texts(readState(box, 'github.com/acme/shop', '10').decisions), ['Decided in the first repository'])
+  assert.deepEqual(texts(readState(box, 'github.com/globex/shop', '10').decisions), ['Decided in the second repository'])
+  assert.equal(readState(box, 'github.com/acme/shop', '10').repo, 'github.com/acme/shop', 'the record names the repository the way it is filed')
   assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before, 'the record kept by name alone is byte for byte what it was')
-  for (const folder of ['state/acme', 'state/acme/shop']) assert.equal(statSync(join(box.harnessHome, folder)).mode & 0o777, 0o700, `${folder} is for its owner alone`)
+  for (const folder of ['state/github.com', 'state/github.com/acme', 'state/github.com/acme/shop']) assert.equal(statSync(join(box.harnessHome, folder)).mode & 0o777, 0o700, `${folder} is for its owner alone`)
 })
 
 test('the state file and the folders made for it can be read by their owner alone', (t) => {
@@ -226,8 +227,8 @@ test('a branch or repository name made of slashes, dots or shell characters is f
   for (const repoName of hostile) {
     for (const taskKey of hostile) {
       const parts = relative(home, statePath(home, repoName, taskKey)).split(sep)
-      // One folder for a repository with no remote, two (owner, then name) for one whose name holds a slash.
-      assert.ok(parts.length === 3 || parts.length === 4, `${JSON.stringify([repoName, taskKey])} is filed as state/<repo>/<task>.json or state/<owner>/<repo>/<task>.json`)
+      // One folder for a repository with no remote, up to three (host, owner, name: ruled 2026-11-11) for a name that holds slashes.
+      assert.ok(parts.length >= 3 && parts.length <= 5, `${JSON.stringify([repoName, taskKey])} is filed as state/<repo>/<task>.json, or with an owner, or with a host and an owner, in front`)
       assert.equal(parts[0], 'state')
       assert.ok(parts.at(-1).endsWith('.json'))
       for (const part of parts) assert.ok(part !== '..' && part !== '.' && !/[/\\\0\n]/.test(part), `${JSON.stringify(part)} is one plain file name`)
@@ -246,7 +247,7 @@ test('a branch or repository name made of slashes, dots or shell characters is f
   record(box, repo, 'decision', 'Recorded on a branch with a hostile name')
   record(box, repo, 'show', '--offline')
 
-  assert.deepEqual(box.files(), [`state/owner/%2E%2E/${fileSafe(branch)}.json`], 'one file, inside the harness home, under the owner and the name its remote gives')
+  assert.deepEqual(box.files(), [`state/example.invalid/owner/%2E%2E/${fileSafe(branch)}.json`], 'one file, inside the harness home, under the host, the owner and the name its remote gives')
   assert.deepEqual(outside(), [...before, 'harness-home'].sort(), 'the harness home is all that appeared')
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'and nothing in the branch name was run')
   assert.equal(JSON.parse(readFileSync(join(box.harnessHome, box.files()[0]), 'utf8')).branch, branch, 'the record still holds the whole branch name')
