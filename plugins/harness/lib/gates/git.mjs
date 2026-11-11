@@ -585,7 +585,9 @@ const REMEMBERED = /^refs\/remotes\/([^/]+)\/./
  * `true`, `false`, or `'unread'` when the refs are handed to it on its input.
  * That is `git update-ref` and `git symbolic-ref` given a ref under
  * `refs/remotes/` to set, and a `git fetch`, `git pull` or `git push` whose
- * refspec ends there without the repository being the remote of that name.
+ * refspec ends there without the repository being the remote of that name,
+ * or with it and a source that is another branch: a side branch of the
+ * remote filed as its default is as forged as a local one.
  * Removing such a ref forges nothing: a branch with no memory of its remote
  * is level with nothing.
  */
@@ -605,9 +607,17 @@ function forgesRemote(call) {
   if (!['fetch', 'pull', 'push'].includes(call.subcommand)) return false
   const [repository, ...refspecs] = named
   return refspecs.some((refspec) => {
-    if (!refspec.exact || !refspec.text.includes(':')) return false
-    const remote = REMEMBERED.exec(refspec.text.slice(refspec.text.lastIndexOf(':') + 1))?.[1]
-    return remote !== undefined && !(call.subcommand !== 'push' && repository.exact && repository.text === remote)
+    const colon = refspec.text.lastIndexOf(':')
+    const destination = colon === -1 ? '' : refspec.text.slice(colon + 1)
+    if (!destination.startsWith('refs/remotes/')) return false
+    // Part of it is made when the line runs, so it cannot be shown to file a branch under its own name.
+    if (!refspec.exact) return true
+    const remote = REMEMBERED.exec(destination)?.[1]
+    if (remote === undefined) return false
+    if (call.subcommand === 'push' || !(repository.exact && repository.text === remote)) return true
+    // From the remote itself, a branch may be filed under its own name and no other: `main:refs/remotes/origin/main`, `refs/heads/*:refs/remotes/origin/*`.
+    const source = refspec.text.slice(0, colon).replace(/^\+/, '').replace(/^refs\/heads\//, '')
+    return source !== destination.slice(`refs/remotes/${remote}/`.length)
   })
 }
 
