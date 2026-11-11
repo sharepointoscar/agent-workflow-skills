@@ -520,12 +520,15 @@ during the run: a headless session stays stopped until it is resumed with a new 
 Nothing else that starts a turn is a reply. Claude Code runs the prompt hook for a message a person
 sends, and also when a background subagent reports back and when a wake-up the agent scheduled for
 itself fires, and it hands the hook the same fields each time. Who started the turn is in the
-session's transcript, in `promptSource` on the prompt's line: `"system"` for a turn Claude Code
-started itself, anything else for a person. The harness notes each prompt as it arrives and reads
-the transcript when a stopped command is next asked for. A prompt whose line is missing, or does
-not say who sent it, is not taken for a reply: the command stays stopped and
-`~/.claude/harness/logs/errors.log` says why. A prompt that arrives inside a subagent never counts,
-and a message a stop hook sends back to the agent starts no turn at all.
+session's transcript, on the prompt's line. `promptSource` is `"system"` for a turn Claude Code
+started itself, and such a turn is never a reply. A person's prompt has an `origin` of kind
+`"human"` in an interactive session, whether it was typed, queued while the agent worked or a
+suggestion the person accepted; in a headless session it has no `origin` and a `promptSource` that
+is not `"system"`. The harness notes each prompt as it arrives and reads the transcript when a
+stopped command is next asked for. A prompt whose line is missing, does not say who sent it, or says
+something else, is not taken for a reply: the command stays stopped and
+`~/.claude/harness/logs/errors.log` says why, once. A prompt that arrives inside a subagent never
+counts, and a message a stop hook sends back to the agent starts no turn at all.
 
 **The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
 `"off"`:
