@@ -14,7 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { ended, SESSION } from './helpers/sessions.mjs'
@@ -230,4 +230,38 @@ test('the same owner and name on two GitHub hosts are not compared as one task, 
   assert.equal(underHomes.status, 1)
   assert.match(underHomes.stderr, /^No receipt for #7 in github\.com\/acme\/shop under /)
   assert.ok(underHomes.stderr.includes(join(homes.enterprise, 'receipts', 'github.com', 'acme', 'shop', '7.json')), 'and the person is told where it was looked for')
+})
+
+test('a receipt file that holds no receipt at all is said to be damaged, by name, when it is compared or shown, instead of a program error', (t) => {
+  // A file cut short, or emptied by a tool that writes `null` for nothing,
+  // parses as JSON and is not a receipt. Two files name their receipts by
+  // themselves, so there is no task and no repository to speak of: the reason
+  // has to come from the file alone.
+  const { box, repo, homes } = twoRuns(t)
+  const good = join(homes.before, 'receipts/shop/7.json')
+  // A folder that is in no repository: two files need none.
+  const outside = join(box.home, 'not-a-repository')
+  mkdirSync(outside)
+
+  for (const text of ['null', 'false', '0', '""', '[]', '{}']) {
+    const bad = join(box.home, 'not-a-receipt.json')
+    writeFileSync(bad, `${text}\n`)
+    for (const [where, args] of [['second', ['--compare', good, bad, '--offline']], ['first', ['--compare', bad, good, '--offline']]]) {
+      const run = box.command(outside, args)
+      assert.equal(run.status, 1, `${text} as the ${where} file: ${run.stderr}`)
+      assert.equal(run.stdout, '', `${text} as the ${where} file: no half comparison is printed`)
+      assert.ok(run.stderr.startsWith(`The receipt at ${bad} is damaged`), `${text} as the ${where} file: the reason names the file: ${run.stderr}`)
+      assert.doesNotMatch(run.stderr, /TypeError|\n\s+at |file:\/\//, `${text} as the ${where} file: a sentence, not the program's own error`)
+    }
+  }
+
+  // The same file where a task's receipt is kept: it is there, so "no receipt yet" would send a person looking for nothing.
+  const kept = join(homes.after, 'receipts/shop/7.json')
+  writeFileSync(kept, 'null\n')
+  for (const args of [['7', '--offline'], ['7', '--compare', homes.before, homes.after, '--offline']]) {
+    const run = box.command(repo, args, { HARNESS_HOME: homes.after })
+    assert.equal(run.status, 1, args.join(' '))
+    assert.ok(run.stderr.startsWith(`The receipt at ${kept} is damaged`), `${args.join(' ')}: ${run.stderr}`)
+    assert.equal(run.stdout, '')
+  }
 })
