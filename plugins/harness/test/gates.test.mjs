@@ -713,3 +713,154 @@ test('deleting a Kubernetes namespace waits for a person: `kubectl delete namesp
   assert.equal(approved.ran.status, 0)
   assert.equal(asked(box, 'kubectl').at(-1), 'delete namespace shop', 'approved: the delete reaches kubectl')
 })
+
+/**
+ * A stand-in `gh` that knows one project board. It answers the read the gate
+ * makes, "which options does this field have", from `fields`, records every
+ * call, and does nothing else. With `down`, every call fails, as it would
+ * with no network or no sign-in.
+ */
+function boardGh(box, { down = false } = {}) {
+  const fields = { 'FIELD-STATUS': { name: 'Status', options: [{ id: 'opt-todo', name: 'Todo' }, { id: 'opt-progress', name: 'In progress' }, { id: 'opt-review', name: 'In review' }, { id: 'opt-done', name: 'Done' }] } }
+  writeFileSync(
+    join(box.bin, 'gh'),
+    `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+fs.appendFileSync(path.join(__dirname, 'gh-calls.jsonl'), JSON.stringify({ args, cwd: process.cwd() }) + '\\n')
+if (${JSON.stringify(down)}) { console.error('error connecting to api.github.com'); process.exit(1) }
+const fields = ${JSON.stringify(fields)}
+const asked = args.find((arg) => arg.startsWith('field='))
+if (args[0] === 'api' && args[1] === 'graphql' && asked) console.log(JSON.stringify({ data: { node: fields[asked.slice(6)] ?? null } }))
+`,
+    { mode: 0o755 },
+  )
+}
+
+/** The calls that changed something: every call to the stand-in but the gate's own reads of a field's options. */
+const writesAsked = (box) => asked(box, 'gh').filter((call) => !/^api graphql .*\bfield=/.test(call) || /updateProjectV2ItemFieldValue/.test(call))
+
+test('moving a project card to Done waits for a person, and moving it to In progress or In review just runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  boardGh(box)
+  const edit = (option) => `gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --single-select-option-id ${option}`
+
+  const declined = attempt(box, repo, edit('opt-done'))
+  assert.equal(declined.held, true, 'the hook answers `ask`')
+  assert.equal(declined.refused, false)
+  assert.match(declined.reason, /`card-done`/, 'the prompt names the gate')
+  assert.ok(declined.reason.includes('"A project card is moved to Done only when a person approves it."'), `the prompt quotes the gate: ${declined.reason}`)
+  assert.ok(declined.reason.includes(edit('opt-done')), 'the prompt shows the command')
+  assert.match(declined.reason, /sets "Status" to "Done"/, 'and says what the ids on the line stand for')
+  assert.equal(declined.ran, null)
+  assert.deepEqual(writesAsked(box), [], 'held: the card has not moved')
+
+  for (const option of ['opt-progress', 'opt-review', 'opt-todo']) {
+    const free = attempt(box, repo, edit(option))
+    assert.equal(free.silent, true, `${option} -> ${free.reason}`)
+    assert.equal(free.ran.status, 0)
+  }
+  assert.deepEqual(writesAsked(box), ['opt-progress', 'opt-review', 'opt-todo'].map((option) => edit(option).slice(3)), 'the three other moves reached gh')
+
+  for (const command of [
+    `gh project item-edit --single-select-option-id=opt-done --field-id=FIELD-STATUS --id ITEM-1 --project-id PROJECT-1`,
+    `cd . && rtk ${edit('opt-done')}`,
+    `GH_HOST=github.example.com ${edit('opt-done')}`,
+    `gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --single-select-option-id opt-progress && ${edit('opt-done')}`,
+  ]) {
+    assert.match(decide(box, repo, command).reason ?? '', /`card-done`/, command)
+  }
+
+  // Not a status at all: nothing to ask about, and GitHub is not asked either.
+  const before = asked(box, 'gh').length
+  for (const command of [
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-NOTE --text "Done"',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-POINTS --number 3',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --clear',
+    'gh project item-list 1 --owner example --format json',
+    'gh project item-add 1 --owner example --url https://github.com/example/shop/issues/11',
+    'gh project field-list 1 --owner example',
+  ]) {
+    assert.equal(decide(box, repo, command).silent, true, command)
+  }
+  assert.equal(asked(box, 'gh').length, before, 'none of those made the gate ask GitHub anything')
+
+  // What cannot be looked up is held, not waved through.
+  for (const command of [
+    'gh project item-edit --id "$ITEM" --project-id "$PROJECT" --field-id "$FIELD" --single-select-option-id "$DONE"',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --single-select-option-id "$OPTION"',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --single-select-option-id opt-done',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --single-select-option-id opt-unknown',
+    'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-OTHER --single-select-option-id opt-done',
+    'gh project "$VERB" --id ITEM-1 --field-id FIELD-STATUS --single-select-option-id opt-progress',
+  ]) {
+    const held = decide(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`card-done`/, command)
+    assert.match(held.reason, /Could not be judged: /, command)
+  }
+
+  const approved = attempt(box, repo, edit('opt-done'), { approve: true })
+  assert.equal(approved.ran.status, 0)
+  assert.equal(writesAsked(box).at(-1), edit('opt-done').slice(3), 'approved: the move to Done reaches gh')
+})
+
+test('with GitHub out of reach the gate cannot tell which column a card is moved to, so every status move waits for a person', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  boardGh(box, { down: true })
+
+  const held = attempt(box, repo, 'gh project item-edit --id ITEM-1 --project-id PROJECT-1 --field-id FIELD-STATUS --single-select-option-id opt-progress')
+  assert.equal(held.held, true, 'held, though this one is a move to In progress: the gate has no way to know that')
+  assert.match(held.reason, /`card-done`/)
+  assert.match(held.reason, /Could not be judged: /)
+  assert.equal(held.ran, null)
+})
+
+test('the GraphQL mutation that moves a card to Done waits for a person too, and the same mutation to another column, or one that sets a text field, runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  boardGh(box)
+  const literal = (option) => `gh api graphql -f query='mutation { updateProjectV2ItemFieldValue(input: {projectId: "PROJECT-1", itemId: "ITEM-1", fieldId: "FIELD-STATUS", value: {singleSelectOptionId: "${option}"}}) { projectV2Item { id } } }'`
+  const withVariables = (option) => `gh api graphql -f query='mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }' -f project=PROJECT-1 -f item=ITEM-1 -f field=FIELD-STATUS -f option=${option}`
+
+  for (const command of [literal('opt-done'), withVariables('opt-done'), `cd . && rtk ${literal('opt-done')}`]) {
+    const held = attempt(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`card-done`/, command)
+    assert.match(held.reason, /sets "Status" to "Done"/, command)
+    assert.equal(held.ran, null, command)
+  }
+  assert.deepEqual(writesAsked(box), [], 'held: the card has not moved')
+
+  const free = [
+    literal('opt-review'),
+    withVariables('opt-progress'),
+    `gh api graphql -f query='mutation { updateProjectV2ItemFieldValue(input: {projectId: "PROJECT-1", itemId: "ITEM-1", fieldId: "FIELD-NOTE", value: {text: "Done"}}) { projectV2Item { id } } }'`,
+    `gh api graphql -f query='query { viewer { login } }'`,
+    `gh api graphql -f query='query($owner: String!) { organization(login: $owner) { projectV2(number: 1) { id } } }' -f owner=example`,
+    'gh api repos/example/shop/issues/11 --jq .title',
+    'gh api graphql --help',
+  ]
+  for (const command of free) {
+    const ran = attempt(box, repo, command)
+    assert.equal(ran.silent, true, `${command} -> ${ran.reason}`)
+    assert.equal(ran.ran.status, 0, command)
+  }
+
+  // A document the line does not show, or ids it does not spell out, cannot be read: held.
+  for (const command of [
+    'gh api graphql -F query=@move-card.graphql -f option=opt-progress',
+    'gh api graphql --input move-card.json',
+    'gh api graphql -f query="$MUTATION"',
+    `gh api graphql -f query='mutation($v: ProjectV2FieldValue!) { updateProjectV2ItemFieldValue(input: {projectId: "PROJECT-1", itemId: "ITEM-1", fieldId: "FIELD-STATUS", value: $v}) { projectV2Item { id } } }' -F v=@value.json`,
+    `gh api graphql -f query='mutation($option: String!) { updateProjectV2ItemFieldValue(input: {projectId: "PROJECT-1", itemId: "ITEM-1", fieldId: "FIELD-STATUS", value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }' -f option="$OPTION"`,
+  ]) {
+    const held = decide(box, repo, command)
+    assert.equal(held.held, true, command)
+    assert.match(held.reason, /`card-done`/, command)
+    assert.match(held.reason, /Could not be judged: /, command)
+  }
+})
