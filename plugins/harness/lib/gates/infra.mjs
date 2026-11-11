@@ -12,6 +12,11 @@
  * the line shows them: typed in front of the command, or set or exported
  * earlier on the line. Set before the session started, they are not seen.
  *
+ * kubectl is read by its words too: `kubectl delete` of a namespace kind, and
+ * `kubectl delete --raw` of a namespace's address in the API. A flag the
+ * gate has no record of may or may not take the next word as its value, so
+ * the command is read both ways and held if either way deletes a namespace.
+ *
  * Not seen here: applying a plan file that was saved by `terraform plan
  * -destroy`, `kubectl delete -f` on a manifest that holds a namespace, and
  * the same programs under another name (`tofu`, `terragrunt`, an alias `k`).
@@ -79,32 +84,67 @@ const KUBECTL_FLAGS_WITH_VALUE = new Set([
   // for every kubectl command
   '--as', '--as-group', '--as-uid', '--cache-dir', '--certificate-authority', '--client-certificate', '--client-key', '--cluster', '--context', '--kubeconfig', '--log-flush-frequency', '-n', '--namespace', '--password', '--profile', '--profile-output', '--request-timeout', '-s', '--server', '--tls-server-name', '--token', '--user', '--username', '-v', '--v', '--vmodule',
   // for `kubectl delete`
-  '-f', '--filename', '-k', '--kustomize', '-l', '--selector', '--field-selector', '--grace-period', '--timeout', '-o', '--output',
+  '-f', '--filename', '-k', '--kustomize', '-l', '--selector', '--field-selector', '--grace-period', '--timeout', '-o', '--output', '--raw',
 ])
+/** kubectl's flags that stand alone, for every command and for `kubectl delete`. */
+const KUBECTL_FLAGS_ALONE = new Set(['--insecure-skip-tls-verify', '--match-server-version', '--warnings-as-errors', '--disable-compression', '-A', '--all-namespaces', '--all', '--force', '--now', '--wait', '--ignore-not-found', '-R', '--recursive', '--cascade', '--dry-run', '-i', '--interactive', '-h', '--help'])
+/** Past this many flags of neither kind, they are read all one way and all the other, not every way. */
+const MOST_FLAGS_READ_EVERY_WAY = 6
+/** The address of a namespace in the API, which `kubectl delete --raw <address>` deletes. */
+const NAMESPACE_ADDRESS = /^\/api\/v1\/namespaces\/[^/]+\/?$/
+const NAMESPACES_ADDRESS = '/api/v1/namespaces/'
 
 /** The kind a resource word names: `ns` for `ns`, `ns/shop` and `NS.v1`. Kinds are matched whatever their case, as kubectl does. */
 const kindOf = (text) => text.split('/')[0].split('.')[0].toLowerCase()
 const isNamespace = (text) => NAMESPACE_KINDS.includes(kindOf(text))
 
 /**
- * The findings of the Kubernetes gate for one command, which is known to be a
- * `kubectl` command. Never throws.
+ * The words of a kubectl command that are neither a flag nor a flag's value:
+ * the verb, then what it works on. A flag that is on neither list above may
+ * take the next word as its value or stand alone, and kubectl gains flags, so
+ * the words are given every way such flags allow.
  */
-export function kubectlGates(command) {
-  // The words that are neither a flag nor a flag's value: the verb, then what it works on.
-  const named = []
-  for (let i = 0; i < command.args.length; i += 1) {
-    const word = command.args[i]
-    // A flag as far as it is typed, so `--context="$CONTEXT"` is one too. Its value is the next word when it is one of those that take one.
-    if (!isOption(word)) named.push(word)
-    else if (word.exact && KUBECTL_FLAGS_WITH_VALUE.has(word.text)) i += 1
-  }
+function namedEveryWay(args) {
+  const open = []
+  args.forEach((word, i) => {
+    const typed = typedStart(word)
+    if (isOption(word) && !typed.includes('=') && !(word.exact && (KUBECTL_FLAGS_WITH_VALUE.has(typed) || KUBECTL_FLAGS_ALONE.has(typed)))) open.push(i)
+  })
+  const ways = open.length > MOST_FLAGS_READ_EVERY_WAY ? [0, 2 ** open.length - 1] : Array.from({ length: 2 ** open.length }, (_, way) => way)
+  return ways.map((way) => {
+    const named = []
+    for (let i = 0; i < args.length; i += 1) {
+      const word = args[i]
+      // A flag as far as it is typed, so `--context="$CONTEXT"` is one too.
+      if (!isOption(word)) named.push(word)
+      else if (word.exact && KUBECTL_FLAGS_WITH_VALUE.has(word.text)) i += 1
+      else if (open.includes(i) && Math.floor(way / 2 ** open.indexOf(i)) % 2 === 1) i += 1 // this way, the flag takes the next word
+    }
+    return named
+  })
+}
+
+/** The findings for one way of reading the words of a kubectl command. */
+function namespaceDeleted(named, command) {
   const [verb, first, ...others] = named
   if (!verb) return []
   const gate = 'kubectl-delete-namespace'
 
   if (!verb.exact) return mayBe(verb, ['delete']) ? unjudged(gate, command, "kubectl's command is made when the line runs, so it cannot be told apart from deleting a namespace.") : []
-  if (verb.text !== 'delete' || !first) return []
+  if (verb.text !== 'delete') return []
+
+  // `kubectl delete --raw <address>` asks the API to delete what is at that address.
+  const at = command.args.findIndex((word) => typedStart(word) === '--raw' || typedStart(word).startsWith('--raw='))
+  if (at !== -1) {
+    const joined = typedStart(command.args[at]).startsWith('--raw=')
+    const address = joined ? { text: command.args[at].text.slice('--raw='.length), exact: command.args[at].exact, typed: typedStart(command.args[at]).slice('--raw='.length), raw: command.args[at].raw } : command.args[at + 1] && { ...command.args[at + 1], typed: typedStart(command.args[at + 1]) }
+    if (address?.exact && NAMESPACE_ADDRESS.test(address.text.split('?')[0])) return found(gate, command, 'asks the API to delete the namespace at that address')
+    // An address made when the line runs is a namespace's when what is typed of it goes no further than a namespace's name.
+    if (address && !address.exact && (NAMESPACES_ADDRESS.startsWith(address.typed) || (address.typed.startsWith(NAMESPACES_ADDRESS) && !address.typed.slice(NAMESPACES_ADDRESS.length).includes('/')))) {
+      return unjudged(gate, command, `\`${address.raw}\` is made when the line runs and may be the address of a namespace.`)
+    }
+  }
+  if (!first) return []
 
   // `kubectl delete <kind>[,<kind>] <name>…` names its kinds once, in the first word.
   // `kubectl delete <kind>/<name> <kind>/<name>…` names one in every word.
@@ -119,4 +159,14 @@ export function kubectlGates(command) {
     if (open !== undefined) return unjudged(gate, command, `\`${word.raw}\` is made when the line runs and may name a namespace.`)
   }
   return []
+}
+
+/**
+ * The findings of the Kubernetes gate for one command, which is known to be a
+ * `kubectl` command. Never throws.
+ */
+export function kubectlGates(command) {
+  const readings = namedEveryWay(command.args).map((named) => namespaceDeleted(named, command))
+  // A reading that finds the delete outright says more than one that could not judge it.
+  return readings.find((findings) => findings.some((finding) => !finding.unjudged)) ?? readings.find((findings) => findings.length) ?? []
 }
