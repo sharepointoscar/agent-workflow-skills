@@ -275,9 +275,14 @@ part of the branch name; digits anywhere else are not one.
 | `chore/tidy-docs` | `chore%2Ftidy-docs.json` — no issue, so it is filed under the branch name |
 | `feat/F013-openapi-spec`, `gsd/phase-3-auth` | under the branch name — `F013` and `phase-3` are not issue numbers |
 | a detached HEAD | `detached-<first 12 characters of the commit>.json` |
+| a branch name too long to be a file name | the first 182 characters of its encoded name, then `%%` and a hash of the whole name |
 
 `<repo>` is the repository's name on its `origin` remote, or the folder that holds its git directory
 when it has no remote, so every worktree of one repository files into the same place.
+
+A subagent is filed under the task of the directory it worked in. One that worked where the session
+is belongs to the session's task. One that worked in another worktree or another repository is filed
+under that place's branch, in a receipt of its own, both when it stops and when the session does.
 
 A receipt holds:
 
@@ -303,8 +308,9 @@ thing:
   if the command did not fail. The list is in `plugins/harness/lib/test-commands.mjs`.
 - **Retries** are calls identical to the agent's previous attempt at the same thing, made after that
   attempt failed.
-- **User prompts** are the prompts a person typed. **User corrections** are the times a person
-  interrupted a turn or refused a tool call.
+- **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
+  notice that a background subagent has finished, is not one. **User corrections** are the times a
+  person interrupted a turn or refused a tool call.
 - **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
   the receipt is still written.
 
@@ -355,6 +361,10 @@ retries, the handoff counts and the corrections. It takes:
 only reads an issue's title. Each `--post` adds one comment, so asking twice posts twice. A branch
 that names no issue has nowhere to post and says so.
 
+What you type after `/harness:receipt` reaches the script as text on its standard input, never as
+part of a shell command line, so `#7` is read as issue 7 and not as a shell comment. If you run
+`plugins/harness/scripts/show-receipt.mjs` yourself in a shell, type `7`, or quote `'#7'`.
+
 ### Comparing two runs of the same task
 
 Give each run its own harness home, then put the two `counts` blocks side by side:
@@ -397,6 +407,11 @@ into that agent, which is not byte for byte the file.
 
 **Looking at a receipt does not change it.** A turn that only runs `/harness:receipt` is left out of
 every count, and a session that did nothing else writes nothing when it stops.
+
+**A receipt you edited by hand was replaced.** A file that no longer reads as a receipt this version
+wrote is rebuilt at the next stop from what that stop knows; entries from earlier sessions are not
+recovered, and the error log says the old file could not be read. Until then `/harness:receipt` says
+the receipt is damaged.
 
 **The session's own entry shows `agent_type: null`.** Only subagents have a type.
 
