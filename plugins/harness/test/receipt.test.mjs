@@ -1216,19 +1216,21 @@ test('a HARNESS-TASK line that opens a session\'s first prompt files the session
   assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').counts.user_prompts, 1)
   assert.equal(box.readReceipt('receipts/github.com/acme/tools/7.json').branch, 'wt/7-fix', 'the checkout the subagent found says the branch for both')
 
-  // Without the host in the line each agent is filed by what it can tell.
-  // The subagent worked in a checkout, whose remote says the host. The
-  // session's own agent did not, so nothing tells it the host: it is filed by
-  // owner and name alone, and still not under the branch it happened to be on.
-  const other = sandbox(t)
-  const unnamed = orchestrated(other, { sessionPrompt: 'HARNESS-TASK acme/tools#7\nBuild the fix from here.', ...work })
-  ended(unnamed.subagentStop())
-  assert.deepEqual(other.receiptFiles(), ['receipts/github.com/acme/tools/7.json'])
-  ended(unnamed.stop())
-  assert.deepEqual(other.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/github.com/acme/tools/7.json'])
-  assert.deepEqual(rolesIn(other, 'receipts/github.com/acme/tools/7.json'), ['subagent'])
-  assert.deepEqual(rolesIn(other, 'receipts/acme/tools/7.json'), ['main'])
-  assert.deepEqual([other.readReceipt('receipts/acme/tools/7.json').host, other.readReceipt('receipts/acme/tools/7.json').counts.user_prompts], [null, 1])
+  // Without the host in the line the task is still one file. Ruling of
+  // 2026-11-11: one task must not end up in two files. The subagent worked in
+  // a checkout, whose remote says the host. The session's own agent did not,
+  // and is filed under the one host the harness home holds that repository
+  // under, which is where its subagent was filed.
+  for (const events of [['subagentStop', 'stop'], ['stop']]) {
+    const other = sandbox(t)
+    const unnamed = orchestrated(other, { sessionPrompt: 'HARNESS-TASK acme/tools#7\nBuild the fix from here.', ...work })
+    for (const event of events) ended(unnamed[event]())
+    assert.deepEqual(other.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], `${events.join(' then ')}: one file for the task`)
+    assert.deepEqual(rolesIn(other, 'receipts/github.com/acme/tools/7.json').sort(), ['main', 'subagent'], events.join(' then '))
+    const filed = other.readReceipt('receipts/github.com/acme/tools/7.json')
+    assert.deepEqual([filed.host, filed.branch, filed.counts.user_prompts], ['github.com', 'wt/7-fix', 1], events.join(' then '))
+    assert.deepEqual(logged(other), [], events.join(' then '))
+  }
 })
 
 /**
