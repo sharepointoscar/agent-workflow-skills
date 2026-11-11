@@ -11,6 +11,7 @@
 
 import { existsSync } from 'node:fs'
 import { git } from '../git.mjs'
+import { bareIssueNumbers } from './issue-number.mjs'
 
 /** How many uncommitted files are listed before the rest are only counted. */
 const LISTED = 30
@@ -53,5 +54,23 @@ function uncommittedFiles({ cwd }) {
   ]
 }
 
+/** How many bare issue numbers are shown before the rest are only counted. */
+const NAMED = 10
+
+/** A turn whose last message names an issue by its number alone. */
+function bareIssueNumber({ last_assistant_message: message }) {
+  const bare = bareIssueNumbers(message)
+  if (!bare.length) return []
+  const count = `${bare.length} issue ${bare.length === 1 ? 'number' : 'numbers'} with no title in the last message:`
+  const rest = bare.length > NAMED ? [`… and ${bare.length - NAMED} more`] : []
+  return [
+    {
+      rule: 'bare-issue-number',
+      found: [count, ...bare.slice(0, NAMED).map(({ number, context }) => `${number} in "${context}"`), ...rest].join('\n'),
+      instead: 'say it again with the title of each issue after its number, as in `#12 · Title`. Read each title from its issue; do not write one from memory.',
+    },
+  ]
+}
+
 /** Every check made when a turn ends, in the order their findings are reported. */
-export const STOP_CHECKS = [uncommittedFiles]
+export const STOP_CHECKS = [uncommittedFiles, bareIssueNumber]

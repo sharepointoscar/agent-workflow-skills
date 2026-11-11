@@ -25,6 +25,9 @@ export const RULES = {
   'uncommitted-files': {
     text: 'A turn does not end with uncommitted files in the repository.',
   },
+  'bare-issue-number': {
+    text: 'An issue is not named by its number alone. Its title follows the number, as in `#12 · Title`.',
+  },
 }
 
 export const MODES = ['block', 'warn', 'off']
