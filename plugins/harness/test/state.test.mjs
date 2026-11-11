@@ -241,6 +241,35 @@ test('text that is empty or longer than an entry may be is refused with the reas
   assert.equal(record(box, repo, 'failure', 'x'.repeat(500)).status, 0, 'an entry of exactly the longest length is recorded')
 })
 
+test('an agent that gives the command a word or an option it does not know is told so in a few lines, however long what it gave was', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  const typed = (input) => spawnSync(process.execPath, [STATE_COMMAND, '--args-stdin'], { cwd: repo, env: box.env, encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 })
+  const SHORT = 3000 // the usage is about 900 characters; a refusal is that and one line
+
+  // A megabyte with no space in it: the whole of it is the first word.
+  const word = typed(`${'y'.repeat(1_000_000)}\n`)
+  assert.equal(word.status, 2)
+  assert.match(word.stderr, /^"y{79}…" is not something this command does\.\n\nusage: /, 'the word is named by its start')
+  assert.ok(word.stderr.length < SHORT, `the refusal is ${word.stderr.length} characters`)
+
+  const option = typed(`show --${'z'.repeat(1_000_000)}\n`)
+  assert.equal(option.status, 2)
+  assert.match(option.stderr, /^unknown option: --z{77}…\n\nusage: /)
+  assert.ok(option.stderr.length < SHORT, `the refusal is ${option.stderr.length} characters`)
+
+  const many = typed(`show ${Array.from({ length: 5000 }, (_, i) => `--option-${i}`).join(' ')}\n`)
+  assert.equal(many.status, 2)
+  assert.match(many.stderr, /^unknown option: --option-0, --option-1, /)
+  assert.ok(many.stderr.length < SHORT, `the refusal is ${many.stderr.length} characters`)
+
+  // What is short is named whole, as before.
+  assert.match(state(box, repo, 'remember', 'this').stderr, /^"remember" is not something this command does\.\n\nusage: /)
+  assert.match(state(box, repo, 'show', '--bogus', '--worse').stderr, /^unknown option: --bogus, --worse\n\nusage: /)
+  for (const run of [word, option, many]) assert.equal(run.stdout, '')
+  assert.deepEqual(box.files(), [], 'nothing was written')
+})
+
 test('text given over several lines is stored as one line, so an entry can never pose as a line of its own', async (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
