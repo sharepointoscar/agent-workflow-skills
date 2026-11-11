@@ -402,6 +402,14 @@ test('a retry hook that cannot do its work lets the command run, and says why in
   mkdirSync(box.harnessHome, { recursive: true })
   writeFileSync(join(box.harnessHome, 'retry'), 'a file where the folder of counts should be\n')
 
+  // Bear, 2026-11-11: a home the hook cannot write in is said once per session, in a message for the person, and the command still runs.
+  const temp = join(box.root, 'tmp')
+  mkdirSync(temp)
+  box.env.TMPDIR = temp // where the hook remembers that it said so, kept inside the sandbox
+  const told = session.tell('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 'toolu_first' })
+  assert.deepEqual(Object.keys(told ? JSON.parse(told) : {}), ['systemMessage'], 'the first call of the session tells the person, and decides nothing')
+  assert.match(JSON.parse(told).systemMessage, /cannot write in its home/)
+
   // `bash` requires of every hook run that it exits 0 and, unless it refuses, prints nothing.
   failing(session, 'ls /nonexistent', 5)
   const log = logged(box)
