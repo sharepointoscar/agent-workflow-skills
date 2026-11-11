@@ -172,3 +172,20 @@ test('a subagent that delivers its report through the SubagentHandback tool is r
 
   assert.deepEqual(subagentOf(box.readReceipt(RECEIPT)).handoff, { qa_fixes: 2, review_findings: 3, rule_violations: 0 })
 })
+
+test('a handoff line an agent writes in the middle of its work, before it calls a tool, is not taken for its report', (t) => {
+  // Seen live on 2.1.311: an agent wrote the line, then called a tool, then
+  // ended its turn with something else. Only the message that ends a turn
+  // can carry the handoff.
+  const box = sandbox(t)
+  const repo = box.repo('shop', BRANCH)
+  const session = shortSession(box, repo, BRANCH)
+  session.sub.narrate('HARNESS-HANDOFF qa_fixes=9 review_findings=9 rule_violations=9').bash('echo more', { result: 'more' }).say('Built it.').flush(session.paths.subagent(AGENT))
+
+  ended(session.stop())
+
+  const receipt = box.readReceipt(RECEIPT)
+  assert.equal(subagentOf(receipt).handoff, null)
+  assert.deepEqual(handoffTotals(receipt), { qa_fixes: null, review_findings: null, rule_violations: null })
+  assert.deepEqual(subagentOf(receipt).tools, { Bash: 2 }, 'the work around the line is counted as usual')
+})

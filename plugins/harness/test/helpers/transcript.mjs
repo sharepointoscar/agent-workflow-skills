@@ -256,6 +256,16 @@ export class Transcript {
     return this.#push({ ...this.#common(), type: 'user', promptId: this.promptId, message: { role: 'user', content: [{ type: 'text', text }] } })
   }
 
+  /**
+   * Text an agent writes before it goes on to call a tool. As seen live on
+   * 2.1.311, such a line carries the stop reason of the message it belongs
+   * to, `tool_use`: it does not end the turn.
+   */
+  narrate(text) {
+    this.#assistant([{ type: 'text', text }], 'tool_use')
+    return this
+  }
+
   /** The message that ends a turn. */
   say(text) {
     this.#assistant([{ type: 'text', text }], 'end_turn')
