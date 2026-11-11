@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { AGENT, SESSION, ended, shortSession } from './helpers/sessions.mjs'
@@ -316,4 +316,28 @@ test('when git cannot read the repository the turn still ends and the reason is 
   const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   assert.equal(entry.hook, 'receipt')
   assert.match(entry.error, /git rev-parse failed: .*bad config/)
+})
+
+test('a last line Claude Code is still writing is not counted as malformed, and is read once it is finished', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.prompt('run the probe').bash('echo one', { result: 'one' }).write(paths.main)
+
+  // The next line has reached the file only in part: no closing brace, no newline.
+  const next = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' }).bash('echo two', { result: 'two' }).text()
+  const [callLine, resultLine] = next.split('\n')
+  appendFileSync(paths.main, callLine.slice(0, 120))
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+  const during = box.readReceipt('receipts/shop/7.json')
+  assert.equal(during.counts.malformed_lines, 0, 'half a line is not a broken line')
+  assert.deepEqual(during.tools, { Bash: 1 })
+
+  appendFileSync(paths.main, `${callLine.slice(120)}\n${resultLine}\n`)
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+  const after = box.readReceipt('receipts/shop/7.json')
+  assert.equal(after.counts.malformed_lines, 0)
+  assert.deepEqual(after.tools, { Bash: 2 })
 })
