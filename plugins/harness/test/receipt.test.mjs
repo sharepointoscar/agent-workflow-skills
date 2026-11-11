@@ -230,9 +230,9 @@ test('the receipt records the rules version, the context read, the test runs, th
   assert.deepEqual(main.instructions, [{ path: '~/.claude/CLAUDE.md', type: 'User', loaded_sha256: createHash('sha256').update(loaded).digest('hex') }])
   assert.deepEqual(main.files_read, { 'note.txt': 2, '~/elsewhere.txt': 1 }, 'files inside the repository are named relative to it')
   assert.deepEqual(main.test_commands, [
-    { command: 'npm test', passed: false },
-    { command: 'npm test', passed: false },
-    { command: 'npm test', passed: true },
+    { command: 'npm test', runner: 'npm test', passed: false },
+    { command: 'npm test', runner: 'npm test', passed: false },
+    { command: 'npm test', runner: 'npm test', passed: true },
   ])
   assert.deepEqual(main.retries, [{ tool: 'Bash', input: 'npm test', attempts: 3, retries: 2 }])
   assert.deepEqual(main.user_corrections, { interrupts: 2, rejected_tool_calls: 1, total: 2 }, 'a refused tool call and its interrupt marker are one correction, not two')
