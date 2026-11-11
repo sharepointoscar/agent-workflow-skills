@@ -72,6 +72,17 @@ const TAKEN = ['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'ENOTDIR']
 const inTheWay = (lock, what) =>
   new Error(`could not lock: ${lock} is in the way and is not a lock (a lock is a folder that holds one owner record, and this is ${what}). It was left as it is. Remove it, and the next write goes through.`)
 
+/**
+ * What is said when a lock that is over cannot be taken over because it cannot
+ * be removed: a lock folder that lets nothing in it be removed, or an owner
+ * record that is no file. Trying again changes nothing, so it is not waited
+ * for, and the system's own error alone would not say that a lock is stuck.
+ */
+const cannotRemove = (path, lock, found, error) =>
+  new Error(
+    `could not lock ${path}: the lock at ${lock} was left behind (${found.state === 'gone' ? 'the process that took it is gone' : found.why}) and could not be removed (${error.message}). It was left as it is. Remove it, and the next write goes through.`,
+  )
+
 /** Whether process `pid` of this machine is running: `true`, `false`, or `null` when that cannot be told. */
 function isRunning(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null
@@ -215,7 +226,8 @@ function remove(lock, record) {
  *
  * It never waits without end. The time left is checked on every pass, whatever
  * the pass found, and something at the lock's path that is not a lock is
- * thrown as the reason instead of being waited for.
+ * thrown as the reason instead of being waited for. So is a lock that is over
+ * and cannot be removed: nothing a writer does again will take it over.
  */
 export function withLock(path, fn, { waitMs = 15000, staleMs = 2000 } = {}) {
   const lock = `${path}.lock`
@@ -237,8 +249,13 @@ export function withLock(path, fn, { waitMs = 15000, staleMs = 2000 } = {}) {
       // fails when a lock is there.
       if (found.state === 'free' && attempt(() => renameSync(built, lock), ...TAKEN)) break
       const isOver = found.state === 'gone' || (found.state === 'unknown' && found.ageMs > staleMs)
-      if (isOver) remove(lock, found.record)
-      else if (found.why) why = found.why
+      if (isOver) {
+        try {
+          remove(lock, found.record)
+        } catch (error) {
+          throw cannotRemove(path, lock, found, error)
+        }
+      } else if (found.why) why = found.why
       if (Date.now() > deadline) throw new Error(`could not lock ${path} within ${waitMs} ms: ${why}`)
       if (!isOver && found.state !== 'changed') sleep(25) // held, or lost the race for a free lock: wait; otherwise look again at once
     }
