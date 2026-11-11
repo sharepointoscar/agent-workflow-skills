@@ -1,6 +1,8 @@
 /**
  * The gates about git: a push that would land on the default branch, a push
  * that overwrites what a remote has, and a hard reset of the default branch.
+ * A push is `git push`, and the two other commands of git that end in one:
+ * `git send-pack`, which `git push` is built on, and `git subtree push`.
  *
  * A push is judged where it would land, before any of the line runs. That
  * takes three things the words alone do not give: the repository's default
@@ -17,7 +19,7 @@
 
 import { existsSync } from 'node:fs'
 import { git } from '../git.mjs'
-import { step } from './commands.mjs'
+import { mayBe, step, typedStart } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 
 /** The options git takes before its command whose next word is their value. */
@@ -217,9 +219,11 @@ function pushOption(typed) {
  * The words after `git push`, sorted: what it forces, whether it pushes every
  * branch, and the repository and refspecs it names. `unread` is true when a
  * word is made at run time, so that the rest cannot be trusted to be all.
+ * `matching` is for the commands that push every branch both sides have when
+ * none is named: see `sendPack`.
  */
 export function readPush(args) {
-  const push = { force: false, everything: false, tags: false, deletes: false, repository: null, refspecs: [], unread: false }
+  const push = { force: false, everything: false, matching: false, tags: false, deletes: false, repository: null, refspecs: [], unread: false }
   const named = []
   let onlyNamed = false
   for (let i = 0; i < args.length; i += 1) {
@@ -323,6 +327,12 @@ function landsOnDefault(call, push, repos) {
         // With a push refspec set for the remote, a branch named alone goes where that setting sends it.
         else if (ownRefspec(remote)) throw new Unsure(`the remote \`${remote}\` has a push refspec of its own in git's settings, so where \`${spec}\` lands cannot be read from the line.`)
       }
+      // `:` alone, or `+:`, is git's "matching" refspec: every branch that both sides have.
+      if (spec === ':') {
+        const matched = everyBranch(remote, names)
+        if (matched) return matched
+        continue
+      }
       if (!destination) continue
       if (destination.includes('*')) {
         const covered = [...names].find((name) => patternCovers(destination, name) && wouldMove(remote, name))
@@ -335,7 +345,7 @@ function landsOnDefault(call, push, repos) {
     return null
   }
 
-  if (push.everything) {
+  if (push.everything || push.matching) {
     const remote = remoteOf(null)
     return everyBranch(remote, protectedFor(remote))
   }
@@ -374,6 +384,40 @@ function forcePush(call, push) {
   return push.force ? found('force-push', call) : []
 }
 
+/**
+ * `git send-pack`, the command `git push` is built on, read as the push it
+ * is: `git send-pack [options] <repository> [<ref>…]`. With no ref and no
+ * `--all` it pushes every branch both sides have, and with `--stdin` the
+ * refs come from its input, where the line does not show them.
+ */
+function sendPack(call) {
+  const push = readPush(call.args)
+  if (call.args.some((arg) => typedStart(arg) === '--stdin')) push.unread = true
+  if (!push.refspecs.length && !push.everything) push.matching = true
+  return push
+}
+
+/** The options of `git subtree` whose next word is their value. */
+const SUBTREE_OPTIONS_WITH_VALUE = new Set(['-P', '--prefix', '-m', '--message', '-b', '--branch', '--onto', '--annotate'])
+
+/**
+ * `git subtree push --prefix=<dir> <repository> <refspec>` as the push it
+ * ends in. `null` for the other things `git subtree` does (`add`, `merge`,
+ * `split`, `pull`), which push nothing.
+ */
+function subtreePush(call) {
+  const named = []
+  for (let i = 0; i < call.args.length; i += 1) {
+    const word = call.args[i]
+    if (!typedStart(word).startsWith('-')) named.push(word)
+    else if (word.exact && SUBTREE_OPTIONS_WITH_VALUE.has(word.text)) i += 1
+  }
+  const [action, repository = null, ...refspecs] = named
+  if (!action || !mayBe(action, ['push'])) return null
+  const push = readPush([])
+  return { ...push, repository, refspecs, unread: named.some((word) => !word.exact), force: refspecs.some((refspec) => refspec.text.startsWith('+')) }
+}
+
 /* git reset */
 
 /** `--hard`, under any beginning of the name that git takes for it. */
@@ -409,9 +453,9 @@ export function gitGates(command, repos) {
   if (call.made) {
     // `git "$COMMAND" …`: it may be a push.
     findings.push(...unjudged('push-default-branch', call, "git's command is made when the line runs, so it cannot be told apart from a push to the default branch."))
-  } else if (call.subcommand === 'push') {
-    const push = readPush(call.args)
-    findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
+  } else if (call.subcommand === 'push' || call.subcommand === 'send-pack' || call.subcommand === 'subtree') {
+    const push = call.subcommand === 'push' ? readPush(call.args) : call.subcommand === 'send-pack' ? sendPack(call) : subtreePush(call)
+    if (push) findings.push(...pushToDefault(call, push, repos), ...forcePush(call, push))
   } else if (call.subcommand === 'reset') {
     findings.push(...resetHard(call, repos))
   }
