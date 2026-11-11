@@ -10,6 +10,16 @@
  *
  *   { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
  *
+ * The same goes for taking something out of the repository's file: a gate it
+ * made stricter, or a command on its production list. The working copy is
+ * the agent's to edit, so the file is read twice, as it is on disk and as the
+ * default branch has it committed, and what either says counts. A list or a
+ * stricter gate is taken back the way anything on the default branch is
+ * changed: through a pull request. The default branch is the one `origin`
+ * records (`refs/remotes/origin/HEAD`), read as it was last fetched; with no
+ * such record it is `main`, `master` or `init.defaultBranch`, on `origin`
+ * when it is there and in the repository itself when it is not.
+ *
  * A setting that cannot be used changes nothing: the gate stays where it was,
  * and the reason is a sentence for the hook to pass on. The files are found
  * and checked as files by `lib/config.mjs`. That module merges the two with
@@ -17,9 +27,11 @@
  * file's own `gates` is read again here.
  */
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { configFiles, readConfig } from '../config.mjs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { readConfig } from '../config.mjs'
+import { git } from '../git.mjs'
 import { harnessHome, logError, tildify } from '../home.mjs'
 import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
@@ -44,6 +56,109 @@ function gatesIn(path, problems) {
   }
   return value.gates
 }
+
+/** Where the repository's file sits under its root, as git names it. */
+const REPO_FILE = '.claude/harness.json'
+/** Where git keeps the default branch `origin` records. */
+const RECORDED = 'refs/remotes/origin/HEAD'
+const rootOf = (repoFile) => dirname(dirname(repoFile))
+/** `ask` once, and its answer every time after. */
+const once = (ask) => {
+  let answer
+  return () => (answer ??= ask())
+}
+
+/**
+ * What one call of git says about the repository `dir` is in: `{ root,
+ * recorded }`, with `recorded` the id of the repository's file on the default
+ * branch `origin` records, `null` when that branch has no such file, and
+ * `undefined` when `origin` records no default branch. `null` outside a
+ * repository. Throws when git gives no answer.
+ *
+ * This runs for every Bash call, and starting git is most of what a call
+ * costs, so the root and the file are asked for together: `--revs-only`
+ * prints a name it can resolve and says nothing of one it cannot.
+ */
+function looked(dir) {
+  const said = dir && existsSync(dir) ? git(dir, 'rev-parse', '--show-toplevel', '--revs-only', `${RECORDED}^{commit}`, `${RECORDED}:${REPO_FILE}`) : null
+  if (!said) return null
+  const [root, commit, blob] = said.split('\n')
+  return { root, recorded: commit ? blob ?? null : undefined }
+}
+
+/** Whether the file at `path` is, byte for byte, what git holds as `blob`: git names a file by a hash of its length and its bytes. */
+function isBlob(path, blob) {
+  try {
+    const bytes = readFileSync(path)
+    return createHash(blob.length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === blob
+  } catch {
+    return false
+  }
+}
+
+/** The `gates` in the text of a settings file git holds as `blob`. `{}` when it holds nothing that can be used. */
+function gatesOf(root, blob) {
+  try {
+    const value = JSON.parse(git(root, 'cat-file', 'blob', blob) ?? '')
+    return isPlainObject(value) && isPlainObject(value.gates) ? value.gates : {}
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error // git gave no answer
+    return {}
+  }
+}
+
+/** The `gates` of the repository's file as the commit at `ref` has it, or `null` when there is no such ref or it has no such file. */
+function gatesAt(root, ref) {
+  const blob = /^\d+ blob ([0-9a-f]+)\t/.exec(git(root, 'ls-tree', ref, '--', REPO_FILE) ?? '')?.[1]
+  return blob ? gatesOf(root, blob) : null
+}
+
+/**
+ * The `gates` of the repository's file as the default branch of the
+ * repository at `root` has it committed: `{ gates, on }`, with `on()` the
+ * branch as a person names it (`origin/main`), or `null` when no default
+ * branch has the file, or has it just as the working copy does. `seen` is what `looked` said of the repository, when
+ * it has been asked already. Throws when git gives no answer.
+ */
+function committedGates(root, seen = looked(root)) {
+  const recorded = seen?.recorded
+  if (recorded === null) return null
+  // The working copy is most often the very file the default branch has, and then there is nothing more to read.
+  if (recorded && isBlob(join(root, REPO_FILE), recorded)) return null
+  if (recorded) return { gates: gatesOf(root, recorded), on: once(() => git(root, 'symbolic-ref', '--quiet', '--short', RECORDED) ?? 'origin') }
+
+  // `origin` records no default branch: the usual names, on `origin` when it has them and here when it does not.
+  const configured = git(root, 'config', '--get', 'init.defaultBranch')
+  const names = [...new Set(['main', 'master', ...(configured ? [configured] : [])])]
+  const refs = names.flatMap((name) => [`refs/remotes/origin/${name}`, `refs/heads/${name}`])
+  const there = new Set((git(root, 'for-each-ref', '--format=%(refname)', ...refs) ?? '').split('\n'))
+  const merged = {}
+  const on = []
+  for (const name of names) {
+    const ref = [`refs/remotes/origin/${name}`, `refs/heads/${name}`].find((candidate) => there.has(candidate))
+    const gates = ref ? gatesAt(root, ref) : null
+    if (!gates) continue
+    on.push(ref.replace(/^refs\/(?:remotes|heads)\//, ''))
+    // Two branches that both pass for the default: a command either lists is listed, and the stricter mode of a gate holds.
+    for (const [key, value] of Object.entries(gates)) {
+      if (key === 'production_commands') merged[key] = [...(Array.isArray(merged[key]) ? merged[key] : []), ...(Array.isArray(value) ? value : [])]
+      else if (!MODES.includes(merged[key]) || (MODES.includes(value) && strictness(value) > strictness(merged[key]))) merged[key] = value
+    }
+  }
+  return on.length ? { gates: merged, on: () => on.join('` and `') } : null
+}
+
+/** The same, for a caller that must go on when git cannot say: the fault is logged and nothing is committed as far as it knows. */
+function committedOrNothing(root, seen) {
+  try {
+    return committedGates(root, seen)
+  } catch (error) {
+    logError('gates', error, { reading: 'the settings the default branch has committed', root })
+    return null
+  }
+}
+
+const sameWords = (a, b) => a.words.length === b.words.length && a.words.every((word, i) => word === b.words[i])
 
 /** The modes `file` sets, each checked: `[name, mode]` for those that can be used, a sentence in `problems` for the rest. */
 function modesIn(gates, path, problems) {
@@ -89,8 +204,9 @@ function productionIn(gates, path, problems) {
  *
  * Never throws. When the files cannot be found or read at all, every gate is
  * at the mode it ships with, which no failure can make softer.
+ * `committedOf` gives what the default branch has committed for a root.
  */
-export function gateSettings(dir) {
+export function gateSettings(dir, committedOf = committedOrNothing) {
   const modes = Object.fromEntries(Object.entries(GATES).map(([name, gate]) => [name, gate.mode]))
   const personPath = join(harnessHome(), 'config.json')
   let read
@@ -112,20 +228,40 @@ export function gateSettings(dir) {
     if (strictness(mode) > strictness(modes[name])) modes[name] = mode
     else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.repo)}, which is softer than \`${modes[name]}\`. A repository's file can make a gate stricter, never softer, so it was ignored. Only ${tildify(files.person)} can soften a gate.`)
   }
-  return { modes, production: files.repo ? productionIn(repo, files.repo, problems) : [], problems, files }
+  const production = files.repo ? productionIn(repo, files.repo, problems) : []
+
+  // What the default branch has committed counts as well, so a working copy cannot take a gate back or a command off the list.
+  const committed = files.repo ? committedOf(rootOf(files.repo)) : null
+  if (committed) {
+    const source = `\`${REPO_FILE}\` as \`${committed.on()}\` has it`
+    for (const [name, mode] of modesIn(committed.gates, source, [])) {
+      if (strictness(mode) <= strictness(modes[name])) continue
+      problems.push(`\`gates.${name}\` is \`${mode}\` in ${source}, and the working copy does not say so. What the default branch has committed counts until the default branch changes, so the gate is \`${mode}\`.`)
+      modes[name] = mode
+    }
+    for (const entry of productionIn(committed.gates, source, [])) if (!production.some((listed) => sameWords(listed, entry))) production.push({ ...entry, on: committed.on })
+  }
+  return { modes, production, problems, files }
 }
 
 /**
- * The production commands the repository `dir` is in lists, and nothing
- * else. This is read for every command of every line, so it says nothing and
- * logs nothing about a file it cannot use: that is told by `gateSettings`,
- * when a gate speaks. Never throws; when git cannot say where the repository
- * is, the fault is logged and the list is empty.
+ * The production commands the repository `dir` is in lists, in its working
+ * copy or on its default branch, and nothing else. An entry only the default
+ * branch has carries `on`, the branch's name. This is read for every command
+ * of every line, so it says nothing and logs nothing about a file it cannot
+ * use: that is told by `gateSettings`, when a gate speaks. Never throws; when
+ * git cannot say where the repository is, the fault is logged and the list is
+ * empty.
  */
-function productionCommands(dir) {
+function productionCommands(dir, committedOf) {
   try {
-    const { repo } = configFiles(dir)
-    return repo ? productionIn(gatesIn(repo, []), repo, []) : []
+    const seen = looked(dir)
+    if (!seen) return []
+    const repo = join(seen.root, REPO_FILE)
+    const production = productionIn(gatesIn(repo, []), repo, [])
+    const committed = committedOf(seen.root, seen)
+    if (committed) for (const entry of productionIn(committed.gates, REPO_FILE, [])) if (!production.some((listed) => sameWords(listed, entry))) production.push({ ...entry, on: committed.on })
+    return production
   } catch (error) {
     logError('gates', error, { reading: 'production commands', dir })
     return []
@@ -136,14 +272,21 @@ function productionCommands(dir) {
 export class Settings {
   #read = new Map()
   #production = new Map()
+  #committed = new Map()
+
+  /** What the default branch of the repository at `root` has committed, asked of git once. */
+  #committedOf = (root, seen) => {
+    if (!this.#committed.has(root)) this.#committed.set(root, committedOrNothing(root, seen))
+    return this.#committed.get(root)
+  }
 
   productionFor(dir) {
-    if (!this.#production.has(dir)) this.#production.set(dir, productionCommands(dir))
+    if (!this.#production.has(dir)) this.#production.set(dir, productionCommands(dir, this.#committedOf))
     return this.#production.get(dir)
   }
 
   for(dir) {
-    if (!this.#read.has(dir)) this.#read.set(dir, gateSettings(dir))
+    if (!this.#read.has(dir)) this.#read.set(dir, gateSettings(dir, this.#committedOf))
     return this.#read.get(dir)
   }
 

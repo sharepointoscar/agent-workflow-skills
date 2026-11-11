@@ -8,6 +8,8 @@
  *
  *   { "gates": { "production_commands": ["./scripts/deploy.sh prod", "terraform apply"] } }
  *
+ * The list is read from the working copy and from the file as the default
+ * branch has it committed, and an entry on either counts: see `settings.mjs`.
  * With no list, nothing is a deploy. An entry is a command as it is typed. A
  * command on a line is that entry when it runs the same program and carries
  * the entry's other words, in the entry's order, anywhere among its own: so
@@ -145,7 +147,8 @@ export function productionGate(command, repos, settings) {
   }
   if (match === 'no') return []
 
-  const listed = `listed as a production command: \`${entry.text}\``
+  // An entry the working copy no longer has is one the default branch still lists.
+  const listed = `listed as a production command${entry.on ? ` on \`${entry.on()}\`` : ''}: \`${entry.text}\``
   return judged(GATE, command, () => {
     if (!command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
     const top = repos.rootOf(command.dir)
