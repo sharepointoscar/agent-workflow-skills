@@ -1272,3 +1272,26 @@ test('a session filed by a HARNESS-TASK line is filed whole, whatever branches i
   assert.deepEqual(box.receiptFiles(), ['receipts/shop/21.json'])
   assert.equal(box.readReceipt('receipts/shop/21.json').counts.tool_calls, 6)
 })
+
+test('a subagent that only answered, sent right after the session changed branch, is still filed, under the branch it ended on', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-first')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+  main.prompt('ask the reviewer').bash('git checkout -b fix/9-second main', { result: '' })
+  main.branch = 'fix/9-second'
+  main.agent({ agentId: AGENT, agentType: 'general-purpose', prompt: 'is the plan sound?' }).write(paths.main)
+  // Seen live: the first line of a subagent's transcript can still carry the branch the session was on before.
+  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first', agentId: AGENT, agentType: 'general-purpose' })
+  sub.prompt('is the plan sound?')
+  sub.branch = 'fix/9-second'
+  sub.say('it is').write(paths.subagent(AGENT))
+  box.git(repo, 'checkout', '-q', '-b', 'fix/9-second', 'main')
+
+  ended(box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose', lastMessage: 'it is\n\nHARNESS-HANDOFF qa_fixes=na review_findings=0 rule_violations=na' })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/9.json'], 'an agent that called no tool is an agent of the task all the same')
+  const filed = box.readReceipt('receipts/shop/9.json')
+  assert.deepEqual(filed.agents.map((a) => [a.role, a.tools]), [['subagent', {}]])
+  assert.equal(filed.counts.review_findings, 0, 'and what it reported is counted')
+})
