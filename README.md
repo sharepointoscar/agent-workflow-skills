@@ -262,26 +262,37 @@ already keeps. There is one file per task, rewritten on every stop, so stopping 
 and never adds a second one:
 
 ```
-~/.claude/harness/receipts/<owner>/<repo>/<task>.json
+~/.claude/harness/receipts/<host>/<owner>/<repo>/<task>.json
 ```
 
-`<owner>/<repo>` is the repository as its `origin` remote names it, so every worktree of one
-repository files into the same place and two repositories of the same name under two owners never
-share a file. A repository with no remote has no owner and keeps one folder, named for the folder
-that holds its git directory: `receipts/<repo>/<task>.json`.
+`<host>/<owner>/<repo>` is the repository as its `origin` remote names it: the host it is on
+(`github.com`, or a GitHub Enterprise host), then its owner and its name. So every worktree of one
+repository files into the same place, and neither two repositories of the same name under two
+owners nor one owner and name on two hosts ever share a file. The remote is only read, never
+fetched. The host is the name alone, in lower case: a user name, a token or a port in the remote is
+never part of it and is never written anywhere. A repository with no remote has no host and no
+owner and keeps one folder, named for the folder that holds its git directory:
+`receipts/<repo>/<task>.json`.
 
 The task is the issue the branch is named for. The issue number is the run of digits right after a
 work prefix: `build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix/`, `perf/`, `refactor/`, `revert/`,
-`style/` or `test/`. Digits anywhere else are not an issue number. The list is `WORK_PREFIXES` in
-`plugins/harness/lib/task.mjs`; to let another prefix name an issue, add it there.
+`style/`, `test/` or `wt/` (the branch of a worktree). Digits anywhere else are not an issue number.
+The list is `WORK_PREFIXES` in `plugins/harness/lib/task.mjs`; to let another prefix name an issue,
+add it there.
+
+A branch may be named for a feature number instead: a capital `F` and digits, in the same place.
+It is filed under that number, as a feature and not as an issue. The receipt's `issue` is null and
+its `feature` is the number, the summary says it is a feature number, nothing about it is asked of
+GitHub, and there is no issue to post it to.
 
 | Branch | Filed as |
 |---|---|
-| `feat/7-receipt`, `fix/7`, `docs/7_notes` | `7.json` |
+| `feat/7-receipt`, `fix/7`, `docs/7_notes`, `wt/7-fix` | `7.json` |
 | `fix/121-backup-off-compose` | `121.json` |
+| `feat/F013-openapi-spec`, `fix/F013-typo` | `F013.json` — a feature number, not an issue |
 | `chore/tidy-docs` | `chore%2Ftidy-docs.json` — no issue, so it is filed under the branch name |
-| `release/2026-11`, `team/12/tidy-up`, `42-broken-total`, `wt/7-receipt` | under the branch name — the digits do not follow a work prefix, so a date or a team number is never taken for an issue |
-| `feat/F013-openapi-spec`, `gsd/phase-3-auth` | under the branch name — `F013` and `phase-3` are not issue numbers |
+| `release/2026-11`, `team/12/tidy-up`, `42-broken-total` | under the branch name — the digits do not follow a work prefix, so a date or a team number is never taken for an issue |
+| `gsd/phase-3-auth`, `feat/FND-web-stack`, `feat/f013-x` | under the branch name — `phase-3`, `FND` and a lower-case `f013` are neither an issue number nor a feature number |
 | a detached HEAD | not filed, unless a `HARNESS-TASK` line names the task (below) |
 | a branch name too long to be a file name | the first 182 characters of its encoded name, then `%%` and a hash of the whole name |
 
@@ -294,23 +305,27 @@ prompt, can name the task:
 HARNESS-TASK <owner>/<repo>#<issue>
 HARNESS-TASK <owner>/<repo>@<branch>
 HARNESS-TASK <repo>#<issue>
+HARNESS-TASK <host>/<owner>/<repo>#<issue>
 ```
 
 The first files the work under that issue of that repository. The second is for work with no issue:
 it is filed as that branch is. The third is a repository with no remote, named by its folder alone
-(`@<branch>` works there too). It must be the first line that is not blank, with nothing else on it;
-the repository's name may be in any letter case. A first line that starts with `HARNESS-TASK` and is
-in none of these forms is logged and ignored, and a line further down is never read.
+(`@<branch>` works there too). The fourth names the host as well, for a repository the agent is not
+in (`@<branch>` works there too); three names are always host, owner and name. It must be the first
+line that is not blank, with nothing else on it; the repository's name may be in any letter case. A
+first line that starts with `HARNESS-TASK` and is in none of these forms is logged and ignored, and
+a line further down is never read.
 
 Which task an agent's work is filed under is decided in this order:
 
 1. The `HARNESS-TASK` line that opens its own prompt or brief.
-2. For a subagent with no line that works in the session's directory: the line that opens the
+2. For a subagent with no line of its own: the repository and branch its last `git commit` landed in,
+   read from the git commands in its transcript (`git -C <dir> commit`, or
+   `cd <dir> && … && git commit`), when that is not the directory it ran in. A commit that failed, or
+   one whose directory the command line does not spell out (`cd "$DIR"`), is evidence of nothing.
+   Where a subagent committed says more than a line it only inherits from its session.
+3. For a subagent with neither that works in the session's directory: the line that opens the
    session's first prompt.
-3. For a subagent with neither: the repository and branch its last `git commit` landed in, read from
-   the git commands in its transcript (`git -C <dir> commit`, or `cd <dir> && … && git commit`),
-   when that is not the directory it ran in. A commit that failed, or one whose directory the command
-   line does not spell out (`cd "$DIR"`), is evidence of nothing.
 4. The directory it worked in, by its branch. One that worked where the session is belongs to the
    session's task; one that worked in another worktree or repository is filed under that place's
    branch, in a receipt of its own, both when it stops and when the session does.
@@ -318,6 +333,18 @@ Which task an agent's work is filed under is decided in this order:
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
 work is still filed and the receipt says no checkout was found.
+
+**Which host a line means.** A line names an owner and a name, and the host is read from the remote
+of the checkout the agent worked in or committed to. So the first two forms are all an agent working
+in the repository needs. A line that names a host is matched only by a checkout on that host. When
+the agent worked in no checkout of the repository and its line names no host, nothing tells the
+host, and none is guessed: the work is filed by owner and name alone, at
+`receipts/<owner>/<repo>/<task>.json`, the receipt's `host` is null, and the summary shows
+`host not known` beside the repository. That is not the file a checkout of the repository reads. So
+write the host in the line whenever the agent is not in the repository: a session started elsewhere
+that only sends subagents there, for instance. Each agent is filed by what it can tell itself, so
+such a session's own agent is filed without a host even when its subagents, working in a checkout,
+are filed under one.
 
 **A session that changes branch is split.** Each tool call is counted under the branch that was
 checked out when it ran, so each task's receipt holds only its own work. The branch Claude Code
@@ -331,7 +358,7 @@ A receipt holds:
 
 | Field | What it says |
 |---|---|
-| `task`, `issue`, `repo`, `remote`, `branch` | Which piece of work this is |
+| `task`, `issue`, `feature`, `host`, `repo`, `remote`, `branch` | Which piece of work this is. `issue` is the issue number, `feature` the feature number, and each is null for a task that is not one. `host` is the GitHub host, null when there is none or none is known. `repo` is the repository as it is filed, `<host>/<owner>/<repo>`, and `remote` its `<owner>/<repo>` alone |
 | `session_ids` | Every session that worked on it |
 | `rules` | The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md` |
 | `accepted_commit` | The commit the branch was at when the receipt was last written |
@@ -346,18 +373,23 @@ thing:
 
 - **Tool calls** are every call an agent made, including the ones that failed or were refused.
 - **Files read** are the files the Read tool was pointed at.
-- **Test commands** are Bash calls that start a known test runner (`npm test`, `node --test`,
+- **Test commands** are Bash calls that run a known test runner (`npm test`, `node --test`,
   `pytest`, `go test`, `cargo test`, `vitest`, `jest`, `playwright test` and the like). The list is
-  in `plugins/harness/lib/test-commands.mjs`. Each has one of three results, counted apart as
+  in `plugins/harness/lib/test-commands.mjs`. A runner counts only in command position: where the
+  command line runs it, as one of its commands, also behind `(`, `{`, `!`, `if` or `then`, or
+  inside `$( … )` or backticks. A runner that is only named is not a test command and is counted
+  nowhere: in a quoted string, such as a commit message that says `npm test` passed, in the body of
+  a heredoc, or in a comment. Each test command has one of three results, counted apart as
   `tests_passed`, `tests_failed` and `tests_unknown`. All a transcript records is whether the whole
   command line failed, so a run **passed** or **failed** only where that is the test runner's own
   result: the runner is the last command of the line, not piped onward, not put in the background,
   not inverted or tested by the shell, and not reached through `||`. Everything else is **result
   unknown**, never passed or failed: `npm test | tail`, `npm test || true`, `npm test; echo $?`,
-  `npm test && npm run build`, `npm test &`, `! npm test`, two test runs joined by `;`, and a runner
-  named only inside a quoted string or a heredoc. `cd api && npm test` and `npm run lint; npm test`
-  are known. A line that restores the status itself (`set -o pipefail`, `exit ${PIPESTATUS[0]}`) is
-  not read for that and stays unknown.
+  `npm test && npm run build`, `npm test &`, `! npm test`, `if npm test; then …`, two test runs
+  joined by `;`, and a runner inside `$( … )` or backticks. `cd api && npm test`,
+  `(cd api && npm test)` and `npm run lint; npm test` are known. A line that restores the status
+  itself (`set -o pipefail`, `exit ${PIPESTATUS[0]}`) is not read for that and stays unknown. A
+  runner reached through `bash -c '…'` or `eval` is inside a quoted string and is not counted.
 - **Retries** are calls identical to the agent's previous attempt at the same thing, made after that
   attempt failed.
 - **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
@@ -404,7 +436,7 @@ retries, the handoff counts and the corrections. It takes:
 
 | Argument | Does |
 |---|---|
-| `7`, `#7` or a branch name | Shows that task's receipt instead of the current branch's |
+| `7`, `#7`, a feature number such as `F013`, or a branch name | Shows that task's receipt instead of the current branch's |
 | `--json` | Prints the receipt itself instead of the summary |
 | `--offline` | Does not ask GitHub for the issue's title |
 | `--post` | Also posts the summary as a comment on the task's GitHub issue; posting again replaces that comment |
@@ -422,8 +454,8 @@ line, an HTML comment GitHub does not show:
 The comment replaced is the latest one that the account `gh` is signed in as wrote and that ends
 with that line. No other comment is ever touched: not one somebody else wrote, with or without the
 marker, and not one that only quotes it. When the issue's comments cannot be read, or the earlier
-comment cannot be replaced, nothing is posted and the command says why. A branch that names no issue
-has nowhere to post and says so.
+comment cannot be replaced, nothing is posted and the command says why. A branch that names no
+issue, or names a feature number, has nowhere to post and says so.
 
 What you type after `/harness:receipt` reaches the script as text on its standard input, never as
 part of a shell command line, so `#7` is read as issue 7 and not as a shell comment. If you run
@@ -446,7 +478,10 @@ The two arguments are the two harness homes. The receipt of the task is read fro
 being the one you name (`/harness:receipt 7 --compare …`) or the one the current branch names. Either
 argument may instead be a receipt file, and two files can be compared from any folder. The two runs
 are the same task when their branches name the same issue, or are filed by the same `HARNESS-TASK`
-line.
+line. Under a harness home the receipt is looked for under the host, owner and name of the
+repository the command is run in. Two receipts of one owner and name on two hosts are not two runs
+of one task, and the comparison says so; a receipt that does not say its host is not told apart from
+the other by it.
 
 It prints where each receipt came from, whether the rules and the accepted commit are the same in
 both, then one row per count, in the receipt's own order: the value in A, the value in B, and the
@@ -463,7 +498,7 @@ receipts and filed the same way, so the state and the receipt of a task always a
 it is:
 
 ```
-~/.claude/harness/state/<owner>/<repo>/<task>.json
+~/.claude/harness/state/<host>/<owner>/<repo>/<task>.json
 ```
 
 | Field | What it says |
@@ -594,8 +629,20 @@ the receipt is damaged.
 **The session's own entry shows `agent_type: null`.** Only subagents have a type.
 
 **A branch with a number in it is filed under its name, not the number** — `release/2026-11`,
-`wt/7-receipt`. Only digits right after a work prefix (`feat/`, `fix/` and the rest of the list
-above) are an issue number.
+`team/12/tidy-up`. Only digits right after a work prefix (`feat/`, `fix/`, `wt/` and the rest of the
+list above) are an issue number.
+
+**A receipt headed "feature F013" and not "#13".** The branch is named for a feature number,
+`feat/F013-openapi-spec`. It is a feature, not an issue: no title is looked up, and `--post` says
+there is no issue to post it to.
+
+**A commit message that mentions `npm test` is not a test run.** A runner counts only where the
+command line runs it. One named in a quoted string, a heredoc or a comment is counted nowhere.
+
+**A repository shown as `acme/shop, host not known`.** The work was filed by a `HARNESS-TASK` line
+that names no host, by an agent that worked in no checkout of that repository. It is in
+`receipts/acme/shop/`, not with the receipts of the checkout. Write the host in the line:
+`HARNESS-TASK github.com/acme/shop#7`.
 
 **No receipt on a detached HEAD.** A commit is not a task. Nothing is written, the turn ends as
 usual, and the error log says why. To file such work, open the prompt or brief with a `HARNESS-TASK`
@@ -606,18 +653,23 @@ either, and a new session is handed none.
 `npm test 2>&1 | tail` does: the exit status is `tail`'s. It is counted in `tests_unknown`, never as
 passed or failed.
 
-**Receipts and state from before the `<owner>/<repo>` folders are still where they were.** For a
-repository with a remote, files under `receipts/<repo>/` and `state/<repo>/` are not moved, read or
-changed; new ones are written under `<owner>/<repo>/`. To carry one over, move it yourself:
-`mv ~/.claude/harness/receipts/<repo> ~/.claude/harness/receipts/<owner>/<repo>`, and the same under
-`state/`. A repository with no remote is filed where it always was. A receipt in an older shape is
-rebuilt at the next stop, as a damaged one is.
+**Receipts and state from before the `<host>/<owner>/<repo>` folders are still where they were.**
+For a repository with a remote, files an earlier version wrote under `receipts/<repo>/` or
+`receipts/<owner>/<repo>/`, and the same under `state/`, are not moved, and a checkout of the
+repository neither reads nor changes them; new ones are written under `<host>/<owner>/<repo>/`. To
+carry one over, move its folder yourself:
+`mkdir -p ~/.claude/harness/receipts/<host>/<owner> && mv ~/.claude/harness/receipts/<owner>/<repo> ~/.claude/harness/receipts/<host>/<owner>/<repo>`,
+and the same under `state/`. The next stop adds to the moved receipt. A repository with no remote
+is filed where it always was. A receipt in an older shape is rebuilt at the next stop, as a damaged
+one is.
 
 **A write that stops with "could not lock".** Each file is written under a lock, a folder beside it
-named `<file>.lock` that holds one record naming the process that took it. A lock whose process is
-gone is taken over at once; one whose owner cannot be checked, after about two seconds; one held by
-a running process, never. Something else at that path is not waited for: the error names it, and
-removing it lets the next write through.
+named `<file>.lock` that holds one record naming the process that took it: its number and the time
+it started, as `ps` gives it. A lock whose process is gone is taken over at once, and so is one
+whose number now belongs to another process, which the start time shows; one whose owner cannot be
+checked, after about two seconds; one held by a running process, never, however old it is. Where
+the start time cannot be read, the number alone decides. Something else at that path is not waited
+for: the error names it, and removing it lets the next write through.
 
 ### Adding a hook to the harness
 
@@ -642,7 +694,7 @@ you add one, or installed copies stay on the old version.
 node --test plugins/harness/test/*.test.mjs
 ```
 
-They need only `node` and `git`. Nothing is mocked: each test makes real repositories in a temporary
+They need only `node`, `git` and `ps`. Nothing is mocked: each test makes real repositories in a temporary
 directory, runs the real hook and command as child processes, and points `HOME` and `HARNESS_HOME`
 inside that directory, so your own home is never read or written. The `gh` the tests see is a
 stand-in that records what it was asked, which is how they prove nothing is posted unasked.
