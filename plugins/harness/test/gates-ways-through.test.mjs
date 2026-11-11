@@ -101,3 +101,40 @@ test('a gated command handed to a shell as a script is still gated: a here-docum
   assertFree(box, repo, 'bash scripts/build.sh <<EOF\ngh pr merge 1\nEOF')
   assertFree(box, repo, 'echo "gh pr merge 1" | grep merge')
 })
+
+test('a gated command is still gated behind a program that only runs another: `timeout`, `nice`, `caffeinate`, `stdbuf`, `arch`, and any program that takes its command after `--`', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x' })
+  const onMain = cloned(box, 'released').repo
+
+  // What a person can count on: a time limit or a credentials wrapper in front of the command does not hide it from them.
+  for (const [command, gate] of [
+    ['timeout 60 gh pr merge 1', 'pr-merge'],
+    ['timeout -k 5 300 terraform destroy -auto-approve', 'terraform-destroy'],
+    ['timeout --signal=KILL 10m kubectl delete ns shop', 'kubectl-delete-namespace'],
+    ['timeout -s KILL 10 gh issue close 1', 'issue-close'],
+    ['nice gh pr merge 1', 'pr-merge'],
+    ['nice -n 10 terraform destroy', 'terraform-destroy'],
+    ['caffeinate -i terraform destroy -auto-approve', 'terraform-destroy'],
+    ['caffeinate -t 3600 gh pr merge 1', 'pr-merge'],
+    ['stdbuf -oL terraform destroy', 'terraform-destroy'],
+    ['stdbuf -o L -e L terraform state rm aws_instance.web', 'terraform-state-rm'],
+    ['arch -arm64 terraform destroy', 'terraform-destroy'],
+    ['time nice timeout 60 gh pr create --fill', 'pr-create'],
+    ['aws-vault exec prod -- terraform destroy', 'terraform-destroy'],
+    ['doppler run -- terraform apply -destroy', 'terraform-destroy'],
+    ['op run --env-file=.env -- gh pr merge 1', 'pr-merge'],
+    ['mise exec -- kubectl delete ns shop', 'kubectl-delete-namespace'],
+    ['npx -- gh pr merge 1', 'pr-merge'],
+    ['aws-vault exec prod -- timeout 600 terraform destroy', 'terraform-destroy'],
+  ]) {
+    assertHeld(box, repo, command, gate)
+  }
+  assertRefused(box, onMain, 'timeout 30 git push origin main', 'push-default-branch')
+  assertRefused(box, onMain, 'aws-vault exec prod -- git push', 'push-default-branch')
+
+  // The same programs in front of a command no gate is about, and `--` in front of file names, say nothing.
+  for (const command of ['timeout 60 npm test', 'nice -n 5 make build', 'caffeinate -i npm run build', 'timeout 5 gh pr view 1', 'git checkout -- note.txt', "grep -rn -- 'gh pr merge' .", 'npm run build -- --prod', 'git log --oneline -- plugins', 'aws-vault exec prod -- terraform plan']) {
+    assertFree(box, repo, command)
+  }
+})
