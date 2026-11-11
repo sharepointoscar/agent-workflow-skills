@@ -15,7 +15,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
@@ -94,6 +94,12 @@ function fail(box, call, times, error) {
 const countsPath = (box, sessionId = SESSION) => join(box.harnessHome, 'retry', `${sessionId}.json`)
 const counts = (box, sessionId) => JSON.parse(readFileSync(countsPath(box, sessionId), 'utf8'))
 
+/** Every line of the harness error log, parsed; empty when nothing was logged. */
+const logged = (box) => {
+  const log = join(box.harnessHome, 'logs', 'errors.log')
+  return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+}
+
 test('a session and its subagent count into one record, and failures reported at the same moment take turns so that none is lost', async (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
@@ -169,4 +175,44 @@ test("a session's counts are kept under the harness home, for their owner alone,
   assert.equal(files.length, 2)
   assert.ok(files.every((file) => /^retry\/[A-Za-z0-9._-]+\.json$/.test(file)), `both files sit in the folder of counts: ${files}`)
   assert.equal(existsSync(join(box.root, 'escape.json')), false, 'and nothing was written where the id pointed')
+})
+
+test('a record that is damaged is started again: the command runs, the damage is logged, and three new failures stop it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const entry = { cwd: repo, command: 'ls /nonexistent', typed_as: [], failures: 3, last_error: 'Exit code 1', last_failed: '2026-11-11T10:00:00.000Z' }
+  const damaged = {
+    'text that is not JSON': '{ "version": 1, "commands": {',
+    'an empty file': '',
+    'JSON that is not a record': '[]',
+    'a record from another version of the harness': JSON.stringify({ version: 99, session_id: 's', commands: {}, attempts: {} }),
+    'a record with its lists missing': JSON.stringify({ version: 1, session_id: 's' }),
+    'a count that is not a number': JSON.stringify({ version: 1, session_id: 's', commands: { abc: { ...entry, failures: 'many' } }, attempts: {} }),
+    'a count with no list of typed lines': JSON.stringify({ version: 1, session_id: 's', commands: { abc: { ...entry, typed_as: undefined } }, attempts: {} }),
+    'a call that is not a call': JSON.stringify({ version: 1, session_id: 's', commands: {}, attempts: { toolu_1: 'ls' } }),
+  }
+
+  Object.entries(damaged).forEach(([what, content], n) => {
+    const sessionId = `dddddddd-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const call = { cwd: repo, command: 'ls /nonexistent', id: `toolu_damaged_${n}`, sessionId }
+    fail(box, call, 3)
+    assert.match(tell(box, asked({ ...call, id: `${call.id}_stopped` })), /3 identical attempts/, `${what}: stopped before the damage`)
+
+    writeFileSync(countsPath(box, sessionId), content)
+    const before = logged(box).length
+    assert.equal(tell(box, asked({ ...call, id: `${call.id}_after` })), null, `${what}: a record that cannot be read stops nothing`)
+    const said = logged(box).slice(before)
+    assert.equal(said.length, 1, `${what}: the damage is logged once`)
+    assert.equal(said[0].hook, 'retry')
+    assert.equal(said[0].file, countsPath(box, sessionId), 'the log names the file')
+    assert.match(said[0].note, /started again/)
+
+    assert.equal(tell(box, failure({ ...call, id: `${call.id}_after` })), null)
+    const [counted] = Object.values(counts(box, sessionId).commands)
+    assert.equal(counted.failures, 1, `${what}: counting starts again at one`)
+    assert.equal(logged(box).length, before + 1, `${what}: the record is whole again, so nothing more is logged`)
+
+    fail(box, { ...call, id: `${call.id}_again` }, 2)
+    assert.match(tell(box, asked({ ...call, id: `${call.id}_last` })), /3 identical attempts/, `${what}: and three new failures stop the command`)
+  })
 })
