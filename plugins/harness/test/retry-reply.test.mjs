@@ -60,6 +60,10 @@ const WRITTEN_AS = {
   'system, with a human origin': (promptId, text) => [{ type: 'user', promptId, promptSource: 'system', origin: { kind: 'human' }, message: { role: 'user', content: text } }],
   'an origin of a kind not known': (promptId, text) => [{ type: 'user', promptId, promptSource: 'typed', origin: { kind: 'channel' }, message: { role: 'user', content: text } }],
   'an origin that is not an object': (promptId, text) => [{ type: 'user', promptId, promptSource: 'sdk', origin: 'human', message: { role: 'user', content: text } }],
+  // A prompt written in more than one line.
+  'typed, beside a line that says nothing': (promptId, text) => [{ type: 'user', promptId, promptSource: null, origin: null, isMeta: true, message: { role: 'user', content: '<system-reminder>\n</system-reminder>' } }, ...WRITTEN_AS.typed(promptId, text)],
+  'typed, beside a line of the system': (promptId, text) => [...WRITTEN_AS.typed(promptId, text), ...WRITTEN_AS['scheduled prompt'](promptId, text)],
+  'typed, beside a line not recognised': (promptId, text) => [...WRITTEN_AS.typed(promptId, text), ...WRITTEN_AS['an origin of a kind not known'](promptId, text)],
 }
 
 /** Every line of the harness error log, parsed; empty when nothing was logged. */
@@ -357,4 +361,27 @@ test('a prompt whose line says something not recognised is not taken for a reply
     session.turn('typed', 'Try again.')
     session.fail('npm test')
   })
+})
+
+test("when a prompt is written in several lines, a line that says nothing does not stand in a person's way, and a line of the system or one not recognised does", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = conversation(box, repo)
+
+  session.turn('typed', 'Run the checks and fix what fails.')
+  session.failed('npm test', 3)
+
+  session.turn('typed, beside a line of the system', 'Try again.')
+  session.refused('npm test', 'one line says the system started the turn, so it is not a reply')
+  assert.deepEqual(counts(box).replies, [], 'and it is known for what it is')
+  assert.deepEqual(logged(box), [], 'without being an error')
+
+  session.turn('typed, beside a line not recognised', 'Try again.')
+  session.refused('npm test', 'one line says something not recognised, so it is not taken for a reply')
+  session.refused('npm test')
+  assert.equal(logged(box).length, 1, 'and the error log says so once')
+
+  session.turn('typed, beside a line that says nothing', 'Try again.')
+  session.fail('npm test')
+  assert.equal(countOf(box, 'npm test').failures, 1, 'a line with nothing to say about who sent the prompt leaves the reply a reply')
 })
