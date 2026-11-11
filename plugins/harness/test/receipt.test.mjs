@@ -1974,3 +1974,34 @@ test('a session whose subagents found two hosts for its task is filed without a 
   }
   assert.deepEqual(logged(box), [])
 })
+
+test('a subagent whose HARNESS-TASK line names a branch no repository can have does not cost its session its receipt: the line is logged and ignored, and the work is filed by its directory', async (t) => {
+  // The branch of a line is filed under its name. A name git lets no branch
+  // have cannot be the branch of any work: a lone surrogate is not text at
+  // all, and filing under it stopped every receipt of the session from being
+  // written; an escape character went to the terminal of whoever printed the
+  // receipt.
+  const { parseTaskLine } = await import('../lib/task.mjs')
+  for (const branch of ['x\ud800y', 'x\u001b[2Jy', '..']) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief: `HARNESS-TASK acme/tools@${branch}\nBuild the fix.`, calls: (sub) => sub.bash('echo thinking', { result: 'thinking' }) })
+
+    ended(session.subagentStop())
+    ended(session.stop())
+
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/3.json'], `${JSON.stringify(branch)}: the session still has its receipt, and nothing is filed under such a name`)
+    assert.deepEqual(rolesIn(box, 'receipts/shop/3.json').sort(), ['main', 'subagent'], `${JSON.stringify(branch)}: the subagent is filed as if the line were not there`)
+    const log = logged(box)
+    assert.equal(log.length, 2, 'one line for the stop of the subagent and one for the stop of the session')
+    for (const entry of log) assert.match(entry.error, /starts with HARNESS-TASK and is not in the form/, 'the log says the line was ignored, and why')
+  }
+
+  const notABranch = ['x\ud800y', 'x\u001b[2Jy', 'x\u007fy', '..', 'a..b', '/abs', 'a//b', 'a/', 'x.lock', 'a/x.lock/b', '.hidden', 'a/.b', 'x.', 'x~1', 'x^', 'x:y', 'x?', 'x*y', 'x[1]', 'x\\y', 'x@{1}', '@', 'HEAD']
+  for (const branch of notABranch) {
+    const line = `HARNESS-TASK acme/tools@${branch}`
+    assert.deepEqual(Object.keys(parseTaskLine(line)), ['malformed'], `${JSON.stringify(branch)} is the name of no branch, so the line is not in the form`)
+  }
+  for (const branch of ['chore/tidy-docs', 'fix/12-flaky', 'feat/F013-x', 'release/2026-11', 'v1.2', 'a.b/c-d_e', 'me@work', 'größe', '$(x)', 'x{1}']) {
+    assert.deepEqual(parseTaskLine(`HARNESS-TASK acme/tools@${branch}`), { repo: 'acme/tools', branch }, `${branch} is a name a branch can have`)
+  }
+})
