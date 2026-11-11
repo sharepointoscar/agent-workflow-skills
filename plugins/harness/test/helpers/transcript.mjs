@@ -123,6 +123,20 @@ export class Transcript {
     return this.noise(text)
   }
 
+  /**
+   * A slash command a person typed, as seen live for `/harness:receipt`: one
+   * line naming the command and its arguments, then a meta line carrying the
+   * command's body, both under one prompt id.
+   */
+  slashCommand(name, args = '', body = 'Run this command with the Bash tool.') {
+    this.promptId = id('prompt')
+    this.turn += 1
+    const text = `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>\n<command-args>${args}</command-args>`
+    this.#push({ ...this.#common(), type: 'user', promptId: this.promptId, message: { role: 'user', content: text }, turnOrigin: 'sdk', turnPosition: { promptIndex: 0, turnIndex: this.turn } })
+    this.#push({ ...this.#common(), type: 'user', promptId: this.promptId, isMeta: true, turnCompanion: true, message: { role: 'user', content: [{ type: 'text', text: body }] } })
+    return this.noise(text)
+  }
+
   #assistant(content, stopReason) {
     const line = {
       ...this.#common(),

@@ -341,3 +341,55 @@ test('a last line Claude Code is still writing is not counted as malformed, and 
   assert.equal(after.counts.malformed_lines, 0)
   assert.deepEqual(after.tools, { Bash: 2 })
 })
+
+const LOOKER = '99999999-8888-4777-8666-555555555555'
+const SHOW = 'node "/plugins/harness/scripts/show-receipt.mjs" --offline'
+
+test('looking at a receipt with /harness:receipt does not change it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const session = shortSession(box, repo, 'feat/7-receipt-probe')
+  ended(session.subagentStop())
+  session.finish()
+  ended(session.stop())
+  const before = readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8')
+
+  // A second session on the same branch, whose only turn prints the receipt.
+  const paths = transcriptPaths(join(box.projects, 'project'), LOOKER)
+  new Transcript({ sessionId: LOOKER, cwd: repo, branch: 'feat/7-receipt-probe' }).slashCommand('harness:receipt', '--offline').bash(SHOW, { result: 'Change receipt for #7' }).write(paths.main)
+  ended(box.hook(stopPayload({ sessionId: LOOKER, transcriptPath: paths.main, cwd: repo, lastMessage: 'Change receipt for #7' })))
+
+  assert.equal(readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8'), before, 'the file is byte for byte what it was')
+  assert.deepEqual(box.files(), ['receipts/shop/7.json'], 'and nothing else was written, no error included')
+})
+
+test('a session that looks at the receipt and then does work is recorded for the work, not for the look', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), LOOKER)
+  const main = new Transcript({ sessionId: LOOKER, cwd: repo, branch: 'feat/7-receipt-probe' })
+  main.slashCommand('harness:receipt', '--offline').bash(SHOW, { ok: false, result: 'No receipt yet for #7' }).say('No receipt yet.')
+  main.prompt('now fix the total').bash('npm test', { result: 'all passing' }).read(join(repo, 'note.txt'))
+  main.write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: LOOKER, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  assert.equal(receipt.counts.user_prompts, 1)
+  assert.deepEqual(receipt.tools, { Bash: 1, Read: 1 })
+  assert.deepEqual(receipt.agents[0].test_commands.map((run) => run.command), ['npm test'])
+  assert.equal(receipt.counts.retries, 0)
+})
+
+test('a session whose only turn is some other slash command is still recorded', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), LOOKER)
+  new Transcript({ sessionId: LOOKER, cwd: repo, branch: 'feat/7-receipt-probe' }).slashCommand('devopsoscar:ship', '').bash('npm test', { result: 'all passing' }).write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: LOOKER, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  assert.equal(receipt.counts.user_prompts, 1)
+  assert.deepEqual(receipt.tools, { Bash: 1 })
+})
