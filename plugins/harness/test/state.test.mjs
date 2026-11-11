@@ -8,12 +8,20 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { fileSafe } from '../lib/task.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+
+const ISSUE = {
+  title: '[Task] A new session inherits the state of the task, not a retelling',
+  body: 'Parent: #6\n\n## Use case\n\nA person who opens a new session on a task in progress finds the agent already knows the state of the work.\n\n## Scope\n\n- One JSON file per task.\n',
+}
 
 /** Run the state command in `cwd`, the way an agent's Bash call does. */
 const state = (box, cwd, ...args) => spawnSync(process.execPath, [STATE_COMMAND, ...args], { cwd, env: box.env, encoding: 'utf8' })
@@ -52,4 +60,42 @@ test('an agent that records the same decision twice finds it stored once, and th
   const stored = readState(box, 'shop', '10')
   assert.equal(stored.decisions.length, 2)
   assert.equal(stored.failures.length, 1)
+})
+
+test('an agent can record a failure, an artifact and something waiting for approval, and read all of them back', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.fakeGh({ issue: null }) // the tests may not talk to GitHub
+
+  assert.match(record(box, repo, 'failure', 'The suite hung on the lock test until the stale lock was removed').stdout, /^Failure recorded for issue #10 in shop\.\n$/)
+  assert.match(record(box, repo, 'artifact', 'plugins/harness/lib/state.mjs, the record and its rules').stdout, /^Artifact recorded for issue #10 in shop\.\n$/)
+  assert.match(record(box, repo, 'approval', 'Merging the branch into main').stdout, /^Pending approval recorded for issue #10 in shop\.\n$/)
+  assert.match(record(box, repo, 'step', 'Waiting for the merge to be approved').stdout, /^Step set for issue #10 in shop\.\n$/)
+
+  const stored = readState(box, 'shop', '10')
+  assert.deepEqual(Object.keys(stored), ['schema', 'task', 'issue', 'repo', 'branch', 'updated_at', 'current_step', 'pending_approvals', 'decisions', 'failures', 'artifacts'])
+  assert.equal(stored.schema, 'harness-state/1')
+  assert.equal(stored.task, '10')
+  assert.equal(stored.issue, 10)
+  assert.equal(stored.repo, 'shop')
+  assert.equal(stored.branch, 'feat/10-state-probe')
+  assert.deepEqual(texts(stored.failures), ['The suite hung on the lock test until the stale lock was removed'])
+  assert.deepEqual(texts(stored.artifacts), ['plugins/harness/lib/state.mjs, the record and its rules'])
+  assert.deepEqual(texts(stored.pending_approvals), ['Merging the branch into main'])
+  assert.deepEqual(stored.decisions, [])
+  assert.equal(stored.current_step.text, 'Waiting for the merge to be approved')
+  assert.equal(stored.updated_at, stored.current_step.set_at, 'the updated time is the time of the last change')
+  for (const entry of [...stored.failures, ...stored.artifacts, ...stored.pending_approvals]) assert.match(entry.recorded_at, ISO_TIME)
+  assert.ok(!JSON.stringify(stored).match(/cost|price|usage|budget/i), 'a state record holds no cost or usage figure')
+
+  // Read back by the command: as the file itself, and as text a person reads.
+  assert.deepEqual(JSON.parse(record(box, repo, '--json').stdout), stored)
+  const shown = record(box, repo, 'show', '--offline').stdout
+  assert.match(shown, /^State of #10\nThe issue's title was not looked up \(--offline\)\.\n/)
+  assert.match(shown, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
+  assert.match(shown, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
+  assert.match(shown, /- Decisions: none recorded\n/)
+  assert.match(shown, /- Failures: 1\n {4}1\. The suite hung on the lock test until the stale lock was removed \(\d{4}-/)
+  assert.match(shown, /- Artifacts: 1\n {4}1\. plugins\/harness\/lib\/state\.mjs, the record and its rules \(\d{4}-/)
+  assert.equal(record(box, repo).stdout.split('\n')[0], 'State of #10', 'with nothing after the command, the state is shown')
 })
