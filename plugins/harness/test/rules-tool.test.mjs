@@ -568,6 +568,50 @@ test('a commit after `git checkout -` or `git switch -` is judged by the branch 
   assert.equal(box.git(blog, 'symbolic-ref', '--short', 'HEAD'), 'feat/3-posts', 'nothing of the refused line ran')
 })
 
+test('a commit after a move git will refuse, because another work tree holds that branch, is judged by the branch the repository stays on', (t) => {
+  // A person who keeps a work tree per task: an agent on `main` that asks to move onto a branch another work tree
+  // holds is not moved by git, so the commit on its next line would land on `main`, and is refused.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  const task = join(box.root, 'shop-task')
+  box.git(repo, 'worktree', 'add', '-q', '-b', 'feat/8-task', task)
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  // Git does refuse the move, and the repository stays on `main`.
+  const move = spawnSync('git', ['checkout', 'feat/8-task'], { cwd: repo, env: box.env, encoding: 'utf8' })
+  assert.notEqual(move.status, 0, 'git refuses to check out a branch another work tree holds')
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'main')
+
+  const landsOnMain = [
+    'git checkout feat/8-task; git commit -m x',
+    'git switch feat/8-task\ngit add note.txt\ngit commit -m x',
+    'git checkout -B feat/8-task; git commit -m x',
+    'git checkout feat/8-task && git commit -m x', // the commit would not run, and the refusal is still true: the repository is on main
+  ]
+  for (const command of landsOnMain) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`commit-on-main`/, command)
+    assert.ok(decision.reason.includes(`(in ${repo}, which is on \`main\`)`), `${command}: ${decision.reason}`)
+  }
+  const held = attempt(box, repo, 'git checkout -q feat/8-task; git commit -q --allow-empty -m "feat: would land on main"')
+  assert.equal(held.refused, true)
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
+
+  // The other way round: in the task's work tree, `main` is the branch held elsewhere. The move is refused by git,
+  // the work tree stays on its own branch, and the commit belongs there.
+  const stays = attempt(box, task, 'git checkout -q main; git commit -q --allow-empty -m "feat: on the task branch"')
+  assert.equal(stays.refused, false, 'the work tree stays on feat/8-task, so the commit is not one on main')
+  assert.equal(box.git(task, 'log', '--format=%s', '-1', 'feat/8-task'), 'feat: on the task branch')
+  assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'and main has not moved')
+
+  // A branch no work tree holds is moved to as before, and so is one a person tells git to share.
+  box.git(repo, 'branch', 'feat/9-free')
+  assert.equal(decide(box, repo, 'git checkout feat/9-free; git commit -m x').refused, false)
+  assert.equal(decide(box, repo, 'git checkout --ignore-other-worktrees feat/8-task; git commit -m x').refused, false)
+  assert.equal(decide(box, task, 'git commit -m x').refused, false, 'a commit in the work tree that holds the branch runs')
+})
+
 test('a refused commit says whether the repository is on `main` already or the line itself moves it there', (t) => {
   // An agent on a feature branch that reads "which is on `main`" has been told something that is not so,
   // and is not told that the word to change is the move earlier on its own line.
