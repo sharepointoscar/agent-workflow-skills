@@ -217,7 +217,7 @@ test('a banned command inside a shell function is refused whichever way the func
     [feature, 'function f { git add .; }; f', 'git-add-all'],
     [feature, 'function f() { git add .; }; f', 'git-add-all'],
     [feature, 'function stage_all {\n  git add -A\n}\nstage_all', 'git-add-all'],
-    [main, 'function save { git commit -m x; }; save', 'commit-on-main'],
+    [main, 'function save { git commit -m x; }; save', 'commit-on-default-branch'],
     [feature, 'function land { gh pr merge 12 --squash; }; land', 'pr-squash-or-rebase'],
   ]
   for (const [repo, command, rule] of refused) {
@@ -243,7 +243,7 @@ test("an option git takes ahead of its command does not hide the command, when t
     assert.match(add.reason, /`git-add-all`/)
     const commit = decide(box, main, `git ${option} commit -m x`)
     assert.equal(commit.refused, true, `git ${option} commit -m x`)
-    assert.match(commit.reason, /`commit-on-main`/)
+    assert.match(commit.reason, /`commit-on-default-branch`/)
   }
   assert.equal(decide(box, feature, 'git --attr-source HEAD add note.txt').refused, false, 'a named file is still let through')
   assert.equal(decide(box, feature, 'git --attr-source add status').refused, false, 'the word after the option is its value, even when it spells a command')
@@ -301,9 +301,9 @@ test('one line that breaks a blocking rule and a warning rule is refused, and th
 
   const decision = decide(box, repo, 'git add . && git commit -m "everything"')
   assert.equal(decision.refused, true)
-  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /`commit-on-default-branch`/)
   assert.match(decision.reason, /`git-add-all`/)
-  assert.ok(decision.reason.indexOf('`commit-on-main`') < decision.reason.indexOf('`git-add-all`'), 'what stopped the command comes first')
+  assert.ok(decision.reason.indexOf('`commit-on-default-branch`') < decision.reason.indexOf('`git-add-all`'), 'what stopped the command comes first')
   assert.match(decision.reason, /set to warn/)
 })
 
@@ -359,7 +359,7 @@ test('when git does not answer, a rule that needs no git still refuses, and one 
 
   const commit = decide(box, repo, 'git commit -m x', {}, impatient)
   assert.equal(commit.refused, true, 'the branch could not be read, so the commit is refused rather than let through')
-  assert.match(commit.reason, /`commit-on-main`/)
+  assert.match(commit.reason, /`commit-on-default-branch`/)
   assert.match(commit.reason, /Found: git commit -m x \(git could not be asked/, commit.reason)
   assert.match(commit.reason, /did not answer/, 'the reason says what git did')
   assert.match(commit.reason, /ask again once git answers/i, 'and what to do')
@@ -486,8 +486,9 @@ test('an agent on `main` that asks for a commit is refused and nothing is commit
 
   const onMain = attempt(box, repo, command)
   assert.equal(onMain.refused, true)
-  assert.match(onMain.reason, /`commit-on-main`/, 'the reason names the rule')
-  assert.ok(onMain.reason.includes('"No commit is made on `main`. Work is committed on a branch of its own."'), `the reason quotes the rule: ${onMain.reason}`)
+  assert.match(onMain.reason, /`commit-on-default-branch`/, 'the reason names the rule')
+  // Ruling 2 renamed the rule and ruling 15 made it about the default branch, so the name and the words quoted change.
+  assert.ok(onMain.reason.includes('"No work lands on the default branch of a repository. Work is committed on a branch of its own."'), `the reason quotes the rule: ${onMain.reason}`)
   assert.ok(onMain.reason.includes(command), 'the reason shows the command that was refused')
   assert.ok(onMain.reason.includes(repo), 'the reason says which repository is on main')
   assert.match(onMain.reason, /git switch -c/, 'the reason says what to do instead')
@@ -514,7 +515,7 @@ test('a commit is judged by the branch it would land on: after cd, with git -C, 
   box.git(shop, 'worktree', 'add', '-q', '-b', 'feat/5-worktree', worktree)
   const refusedFor = (cwd, command) => {
     const decision = decide(box, cwd, command)
-    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-default-branch`/, command)
     return decision.refused
   }
 
@@ -574,7 +575,7 @@ test('a commit after `git checkout -` or `git switch -` is judged by the branch 
   box.git(docs, 'checkout', '-q', 'main')
   const refusedFor = (cwd, command) => {
     const decision = decide(box, cwd, command)
-    if (decision.refused) assert.match(decision.reason, /`commit-on-main`/, command)
+    if (decision.refused) assert.match(decision.reason, /`commit-on-default-branch`/, command)
     return decision.refused
   }
 
@@ -636,7 +637,7 @@ test('a commit after a move git will refuse, because another work tree holds tha
   for (const command of landsOnMain) {
     const decision = decide(box, repo, command)
     assert.equal(decision.refused, true, command)
-    assert.match(decision.reason, /`commit-on-main`/, command)
+    assert.match(decision.reason, /`commit-on-default-branch`/, command)
     assert.ok(decision.reason.includes(`(in ${repo}, which is on \`main\`)`), `${command}: ${decision.reason}`)
   }
   const held = attempt(box, repo, 'git checkout -q feat/8-task; git commit -q --allow-empty -m "feat: would land on main"')
@@ -682,7 +683,7 @@ test('a commit in a directory the line does not spell out is judged where the li
 
   const decision = decide(box, repo, 'cd "$WORKTREE" && git commit -m x')
   assert.equal(decision.refused, true)
-  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /`commit-on-default-branch`/)
   assert.match(decision.reason, /does not spell out/, 'the agent is told the directory was not read, so it can name it and ask again')
   assert.ok(decision.reason.includes(repo))
 
@@ -783,8 +784,8 @@ test('a banned command is refused with `sudo`, `nice`, `timeout`, `xargs` or `fi
     [feature, 'arch -arm64 git add .', 'git-add-all'],
     [feature, 'git ls-files -m | xargs git add -A', 'git-add-all'],
     [feature, 'find . -name "*.md" -exec git add . \\;', 'git-add-all'],
-    [main, 'sudo git commit -m x', 'commit-on-main'],
-    [main, 'timeout 60 git commit -m x', 'commit-on-main'],
+    [main, 'sudo git commit -m x', 'commit-on-default-branch'],
+    [main, 'timeout 60 git commit -m x', 'commit-on-default-branch'],
     [feature, 'nice gh pr merge 12 --squash', 'pr-squash-or-rebase'],
   ]
   for (const [repo, command, rule] of refused) {
@@ -818,8 +819,8 @@ test('a banned command in a script handed to a shell on the same line is refused
     [feature, 'bash <<< "git add ."', 'git-add-all'],
     [feature, 'echo "git add ." | sh', 'git-add-all'],
     [feature, "cat <<'EOF' | bash -s\ngit add --all\nEOF", 'git-add-all'],
-    [main, 'bash <<< "git commit -m x"', 'commit-on-main'],
-    [main, "sh <<'EOF'\ngit add note.txt\ngit commit -m x\nEOF", 'commit-on-main'],
+    [main, 'bash <<< "git commit -m x"', 'commit-on-default-branch'],
+    [main, "sh <<'EOF'\ngit add note.txt\ngit commit -m x\nEOF", 'commit-on-default-branch'],
     [feature, 'echo "gh pr merge 12 --squash" | bash', 'pr-squash-or-rebase'],
   ]
   for (const [repo, command, rule] of refused) {
@@ -886,4 +887,202 @@ test('staging every tracked change is refused too: `git add -u`, a bare `git add
   const directory = attempt(box, repo, 'git add src/')
   assert.equal(directory.ran.status, 0, directory.ran.stderr)
   assert.deepEqual(staged(box, repo), ['src/a.txt'], 'the named directory was staged and nothing else')
+})
+
+test('the branch work may not land on is the default branch the repository names: the one origin/HEAD points to, else init.defaultBranch, else main', (t) => {
+  // Ruling 2 and ruling 15: the protected branch is the repository's default branch, not the literal `main`.
+  const box = sandbox(t)
+  const upstream = box.repo('upstream', 'main')
+  box.git(upstream, 'branch', '-m', 'main', 'trunk')
+  const clone = join(box.root, 'clone')
+  box.git(box.root, 'clone', '-q', upstream, clone)
+  assert.equal(box.git(clone, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'), 'origin/trunk', 'the clone knows its default branch from origin')
+  box.git(clone, 'config', 'init.defaultBranch', 'develop') // origin/HEAD comes first
+  const trunk = box.git(clone, 'rev-parse', 'trunk')
+
+  const onTrunk = attempt(box, clone, 'git commit --allow-empty -m "feat: on trunk"')
+  assert.equal(onTrunk.refused, true, 'trunk is the default branch, so a commit on it is refused')
+  assert.match(onTrunk.reason, /`commit-on-default-branch`/)
+  assert.ok(onTrunk.reason.includes('"No work lands on the default branch of a repository. Work is committed on a branch of its own."'), `the reason quotes the rule: ${onTrunk.reason}`)
+  assert.ok(onTrunk.reason.includes(`(in ${clone}, which is on \`trunk\`)`), onTrunk.reason)
+  assert.match(onTrunk.reason, /`trunk` is the default branch there: `origin\/HEAD` points to it/, 'the reason says where the default branch was read')
+  assert.equal(box.git(clone, 'rev-parse', 'trunk'), trunk, 'trunk has not moved')
+
+  for (const command of ['git switch -c main && git commit -q --allow-empty -m "feat: on a branch named main"', 'git switch -c develop && git commit -q --allow-empty -m x']) {
+    box.git(clone, 'switch', '-q', 'trunk')
+    const asked = attempt(box, clone, command)
+    assert.equal(asked.refused, false, `${command}: in this repository main is a branch like any other`)
+    assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  }
+  const back = decide(box, clone, 'git switch trunk && git commit -m x')
+  assert.equal(back.refused, true, 'a line that moves back to trunk and commits is refused')
+  assert.ok(back.reason.includes(`(in ${clone}, which an earlier command on this line moves to \`trunk\`)`), back.reason)
+
+  // No origin: the repository's init.defaultBranch names it.
+  const local = box.repo('local', 'main')
+  box.git(local, 'branch', '-m', 'main', 'trunk')
+  box.git(local, 'config', 'init.defaultBranch', 'trunk')
+  const named = decide(box, local, 'git commit -m x')
+  assert.equal(named.refused, true)
+  assert.match(named.reason, /`trunk` is the default branch there: `init\.defaultBranch` names it/, named.reason)
+  box.git(local, 'switch', '-q', '-c', 'main')
+  assert.equal(decide(box, local, 'git commit -m x').refused, false, 'a branch called main that is not the default branch takes commits')
+
+  // Neither: git's own default, main.
+  const plain = box.repo('plain', 'main')
+  const fallback = decide(box, plain, 'git commit -m x')
+  assert.equal(fallback.refused, true)
+  assert.match(fallback.reason, /`main` is the default branch there: neither `origin\/HEAD` nor `init\.defaultBranch` names one/, fallback.reason)
+})
+
+test('on the default branch every command that lands work on it is refused: merge, cherry-pick, revert, rebase, am, and a commit made with commit-tree and update-ref; pull still runs', (t) => {
+  // Ruling 2: not only `git commit` lands work.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/2-work')
+  const work = box.commit(repo, 'work.txt')
+  const patches = join(box.root, 'patches')
+  box.git(repo, 'format-patch', '-q', '-1', '-o', patches)
+  box.git(repo, 'switch', '-q', 'main')
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const refused = [
+    'git merge feat/2-work',
+    'git merge --ff-only feat/2-work',
+    'git merge --no-ff -m "merge the work" feat/2-work',
+    'git merge --continue',
+    `git cherry-pick ${work}`,
+    'git cherry-pick feat/2-work',
+    'git revert --no-edit HEAD',
+    'git rebase feat/2-work',
+    'git rebase -i feat/2-work',
+    `git am ${patches}/*.patch`,
+    'git update-ref HEAD $(git commit-tree HEAD^{tree} -p HEAD -m x)',
+    'git update-ref -m "land it" HEAD feat/2-work',
+    'rtk git merge feat/2-work',
+  ]
+  for (const command of refused) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`commit-on-default-branch`/, command)
+    assert.ok(asked.reason.includes(`(in ${repo}, which is on \`main\`)`), `${command}: ${asked.reason}`)
+    assert.equal(box.git(repo, 'rev-parse', 'main'), main, `${command}: main has not moved`)
+  }
+
+  const allowed = [
+    'git pull',
+    'git pull --rebase origin main',
+    'git merge --abort',
+    'git rebase --abort',
+    'git cherry-pick --quit',
+    'git revert --quit',
+    'git am --abort',
+    'git merge -h',
+    'git rebase --help',
+    'git commit-tree HEAD^{tree} -m x', // makes a commit object and moves no branch
+    'git update-ref --no-deref HEAD feat/2-work', // moves HEAD off main, and main stays where it is
+    'git merge-base main feat/2-work',
+    'git log --merges',
+  ]
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+
+  // From the feature branch, a line that moves to main first is judged by where it lands.
+  box.git(repo, 'switch', '-q', 'feat/2-work')
+  for (const command of ['git switch main && git merge feat/2-work', 'git checkout main && git cherry-pick feat/2-work']) {
+    const moved = decide(box, repo, command)
+    assert.equal(moved.refused, true, command)
+    assert.ok(moved.reason.includes(`(in ${repo}, which an earlier command on this line moves to \`main\`)`), `${command}: ${moved.reason}`)
+  }
+  // On the feature branch the same commands land there, and run.
+  for (const command of ['git merge main', 'git rebase main', 'git cherry-pick main', 'git revert --no-edit HEAD', 'git update-ref HEAD $(git commit-tree HEAD^{tree} -p HEAD -m x)']) {
+    assert.equal(decide(box, repo, command).refused, false, command)
+  }
+  const merged = attempt(box, repo, 'git merge -q main')
+  assert.equal(merged.ran.status, 0, merged.ran.stderr)
+})
+
+test('from any branch, moving the default branch itself is refused: update-ref of it, branch -f onto it, and fetch . into it', (t) => {
+  // Ruling 2: these move the default branch without being on it.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/2-work')
+  box.commit(repo, 'work.txt')
+  box.git(repo, 'branch', 'feat/old', 'main')
+  const main = box.git(repo, 'rev-parse', 'main')
+
+  const refused = [
+    'git update-ref refs/heads/main HEAD',
+    'git update-ref refs/heads/main $(git commit-tree HEAD^{tree} -p main -m x)',
+    'git update-ref -m "land it" refs/heads/main feat/2-work',
+    'git update-ref --create-reflog refs/heads/main HEAD',
+    "printf 'update refs/heads/main HEAD\\n' | git update-ref --stdin",
+    'git update-ref --stdin <<EOF\nupdate refs/heads/main HEAD\nEOF',
+    'git branch -f main HEAD',
+    'git branch -f main',
+    'git branch --force main feat/2-work',
+    'git branch --forc main feat/2-work',
+    'git branch -M feat/2-work main',
+    'git branch -f -m feat/2-work main',
+    'git branch -C feat/2-work main',
+    'git fetch . feat/2-work:main',
+    'git fetch . +HEAD:main',
+    'git fetch . HEAD:refs/heads/main',
+    'git fetch -q ./ feat/2-work:main',
+  ]
+  for (const command of refused) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`commit-on-default-branch`/, command)
+    assert.ok(asked.reason.includes(`which moves \`main\`, the default branch of ${repo}`), `${command}: ${asked.reason}`)
+    assert.equal(box.git(repo, 'rev-parse', 'main'), main, `${command}: main has not moved`)
+    assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'feat/2-work', `${command}: nothing of it ran`)
+  }
+
+  // A ref the line makes at run time, or reads from a file it does not show, may be the default branch.
+  for (const command of ['git update-ref "$TARGET" HEAD', 'git update-ref --stdin < moves.txt', 'git update-ref -z --stdin']) {
+    const asked = decide(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`commit-on-default-branch`/, command)
+    assert.match(asked.reason, /cannot tell which ref/, `${command}: ${asked.reason}`)
+    assert.match(asked.reason, /name the ref/i, command)
+  }
+
+  const allowed = [
+    'git update-ref refs/heads/feat/3-next HEAD',
+    'git update-ref refs/heads/main-backup HEAD',
+    'git update-ref -d refs/heads/feat/old',
+    'git update-ref HEAD $(git commit-tree HEAD^{tree} -p HEAD -m x)', // HEAD is feat/2-work here
+    "printf 'update refs/heads/feat/3-next HEAD\\n' | git update-ref --stdin",
+    'git branch -f feat/3-next HEAD',
+    'git branch main-copy main',
+    'git branch -m feat/old feat/renamed',
+    'git fetch . main:feat/3-next',
+    'git fetch origin main:main', // from another repository, which is what a pull does
+    'git fetch',
+  ]
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+  const moved = attempt(box, repo, 'git branch -f feat/old HEAD')
+  assert.equal(moved.ran.status, 0, moved.ran.stderr)
+  assert.equal(box.git(repo, 'rev-parse', 'feat/old'), box.git(repo, 'rev-parse', 'HEAD'), 'another branch is moved as asked')
+})
+
+test("the rule is named `commit-on-default-branch`, and a person's setting under its old name `commit-on-main` still works", (t) => {
+  // Ruling 2: the rule is renamed only because the old name keeps working in settings.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+
+  set(personSettings(box), { rules: { 'commit-on-main': 'warn' } })
+  const warned = decide(box, repo, 'git commit -m x')
+  assert.equal(warned.refused, false, 'the old name sets the mode')
+  assert.match(warned.toldAgent, /`commit-on-default-branch`/, 'the warning names the rule by its name')
+  assert.doesNotMatch(warned.toldAgent, /does not exist/, 'the old name is not a mistake')
+
+  set(personSettings(box), { rules: { 'commit-on-main': 'off' } })
+  assert.equal(decide(box, repo, 'git commit -m x').silent, true)
+  set(personSettings(box), { rules: { 'commit-on-default-branch': 'off' } })
+  assert.equal(decide(box, repo, 'git commit -m x').silent, true)
+
+  set(personSettings(box), { rules: { 'commit-on-main': 'off', 'commit-on-default-branch': 'warn' } })
+  const both = decide(box, repo, 'git commit -m x')
+  assert.equal(both.refused, false)
+  assert.match(both.toldAgent, /`commit-on-default-branch`/, 'given two modes for one rule, the stricter one holds')
+  assert.match(both.toldAgent, /"commit-on-main".*"commit-on-default-branch"/s, 'and the person is told the settings name the rule twice')
 })
