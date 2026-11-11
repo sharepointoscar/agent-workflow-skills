@@ -200,7 +200,7 @@ test('a turn whose last message says "fixed #12" is sent back once with that tex
   const bare = endTurn(box, repo, { message: 'fixed #12' })
   assert.equal(bare.sentBack, true, 'the turn does not end')
   assert.match(bare.reason, /`bare-issue-number`/, 'the reason names the rule')
-  assert.ok(bare.reason.includes('"An issue is not named by its number alone. Its title follows the number, as in `#12 · Title`."'), `the reason quotes the rule: ${bare.reason}`)
+  assert.ok(bare.reason.includes('"An issue or a pull request is not named by its number alone. Its title follows the number, as in `#12 · Title`, and a status such as `Done` is not a title."'), `the reason quotes the rule: ${bare.reason}`)
   assert.ok(bare.reason.includes('#12 in "fixed #12"'), 'the reason shows the offending text')
 
   assert.equal(endTurn(box, repo, { message: 'fixed #12', again: true }).silent, true, 'the agent is sent back once: the next stop of the same turn ends it')
