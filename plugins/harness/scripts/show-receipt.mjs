@@ -29,10 +29,10 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { repoContext } from '../lib/git.mjs'
 import { issueInfo, postIssueComment } from '../lib/github.mjs'
-import { harnessHome } from '../lib/home.mjs'
+import { foldersHolding, harnessHome } from '../lib/home.mjs'
 import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
 import { renderComparison, renderSummary } from '../lib/summary.mjs'
@@ -161,13 +161,33 @@ function readReceipt(file, missing) {
   return receipt
 }
 
+/**
+ * Said after "no receipt" when work on the task is filed in `home` without a
+ * host: where it is, and the line that files such work with the checkout's.
+ *
+ * A `HARNESS-TASK` line that names no host, from an agent in no checkout, is
+ * filed by owner and name alone. Nothing says it is the repository on this
+ * host, so it is never shown as this receipt. It was recorded all the same,
+ * and a person told only that there is no receipt has no way to find it.
+ */
+function filedWithoutHost(home, file) {
+  if (!ctx.host) return ''
+  const line = `HARNESS-TASK ${ctx.name}${task.issue !== null ? `#${task.issue}` : `@${task.branch ?? '<branch>'}`}`
+  return foldersHolding(home, 'receipts', ctx.remote)
+    .filter((folder) => folder.host === null)
+    .map((folder) => join(folder.dir, basename(file)))
+    .filter((other) => isFile(other))
+    .map((other) => `\nWork on ${taskName()} of ${ctx.remote} is filed without a host at ${other}, by a HARNESS-TASK line that names no host, from an agent in no checkout. Nothing says it is the repository on ${ctx.host}, so it is not shown as this receipt. A line that names the host files such work here: ${line}`)
+    .join('')
+}
+
 /** What GitHub says of the receipt's issue, or `null` when it has none or GitHub is not to be asked. */
 const issueOf = (receipt) => (receipt.issue !== null && !flags.has('--offline') ? issueInfo(ctx?.root ?? process.cwd(), receipt.issue) : null)
 
 if (sides) {
   const [a, b] = sides.map((side) => {
     const file = side.isFile ? side.path : receiptPath(side.path, ctx.name, task.key)
-    return readReceipt(file, () => `No receipt for ${taskName()} in ${ctx.name} under ${side.path}. One is written when a session on that task stops with HARNESS_HOME set to that folder.\nLooked for ${file}`)
+    return readReceipt(file, () => `No receipt for ${taskName()} in ${ctx.name} under ${side.path}. One is written when a session on that task stops with HARNESS_HOME set to that folder.\nLooked for ${file}${filedWithoutHost(side.path, file)}`)
   })
   try {
     process.stdout.write(renderComparison(a, b, { labels: sides.map((side) => side.path), issue: issueOf(a) }))
@@ -179,7 +199,7 @@ if (sides) {
 }
 
 const file = receiptPath(harnessHome(), ctx.name, task.key)
-const receipt = readReceipt(file, () => `No receipt yet for ${task.issue !== null ? `#${task.issue}` : task.feature ? `feature ${task.feature}` : task.key} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}`)
+const receipt = readReceipt(file, () => `No receipt yet for ${task.issue !== null ? `#${task.issue}` : task.feature ? `feature ${task.feature}` : task.key} in ${ctx.name}. One is written when a session on that branch stops.\nLooked for ${file}${filedWithoutHost(harnessHome(), file)}`)
 
 if (post && receipt.issue === null) fail(`This receipt is filed under ${receipt.feature ? `the feature number ${receipt.feature}` : receipt.branch ? `the branch ${receipt.branch}` : receipt.task}, which has no issue number, so there is no issue to post it to.`)
 
