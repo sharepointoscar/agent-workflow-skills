@@ -311,3 +311,63 @@ test('the way out of the refusal works in one line: make the branch, add by path
   assert.equal(box.git(repo, 'log', '--format=%s', '-1'), 'feat: add a')
   assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'main has not moved')
 })
+
+test('a pull request merge that squashes or rebases is refused with the rule quoted; a merge commit is not this rule', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  // Only the hook is asked. No command here is ever run, so nothing reaches GitHub.
+
+  const squash = decide(box, repo, 'gh pr merge 12 --squash --delete-branch')
+  assert.equal(squash.refused, true)
+  assert.match(squash.reason, /`pr-squash-or-rebase`/, 'the reason names the rule')
+  assert.ok(squash.reason.includes('"A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused."'), `the reason quotes the rule: ${squash.reason}`)
+  assert.ok(squash.reason.includes('gh pr merge 12 --squash --delete-branch'), 'the reason shows the command that was refused')
+
+  const refused = [
+    'gh pr merge --squash',
+    'gh pr merge 12 --rebase',
+    'gh pr merge 12 -s',
+    'gh pr merge 12 -r',
+    'gh pr merge 12 -sd',
+    'gh pr merge 12 -ds',
+    'gh pr merge 12 --squash=true',
+    'gh pr merge https://github.com/example/shop/pull/12 --squash --admin',
+    'gh pr merge 12 --repo example/shop --rebase',
+    'gh pr merge 12 -R example/shop -s',
+    'gh pr -R example/shop merge 12 --squash',
+    'gh pr merge 12 --squash --subject "feat: all of it"',
+    'gh pr merge 12 -t "feat: all of it" -s',
+    'GH_HOST=github.example.com gh pr merge 12 --squash',
+    'cd src && rtk gh pr merge 12 -s',
+    'gh pr checks 12 && gh pr merge 12 --squash',
+    'gh pr merge "$PR" --squash',
+  ]
+  for (const command of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.match(decision.reason, /`pr-squash-or-rebase`/, command)
+  }
+
+  const allowed = [
+    'gh pr merge 12 --merge',
+    'gh pr merge 12 -m',
+    'gh pr merge 12 -md',
+    'gh pr merge 12 --merge --delete-branch',
+    'gh pr merge 12', // no method named: gh asks, or uses what the repository allows
+    'gh pr merge 12 --merge --subject "squash and rebase were refused"',
+    'gh pr merge 12 --merge -t "-s"',
+    'gh pr merge 12 --merge --body "--squash"',
+    'gh pr merge 12 --merge --body=--squash',
+    'gh pr merge 12 --merge -b --rebase',
+    'gh pr merge 12 --squash=false --merge',
+    'gh pr view 12 --json title',
+    'gh pr list --search "squash"',
+    'gh pr create --title "rebase the series" --body "no --squash"',
+    'gh issue view 8',
+    'gh repo edit --enable-squash-merge',
+    'git merge --squash feat/8-rules', // git, not a pull request merge
+    'git rebase main',
+    'echo "gh pr merge 12 --squash"',
+  ]
+  for (const command of allowed) assert.equal(decide(box, repo, command).refused, false, command)
+})
