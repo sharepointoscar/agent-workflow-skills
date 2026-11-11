@@ -390,7 +390,7 @@ test('each command says which commands before it are sure to have succeeded when
   /** For each command of the line, by its words: the words of the commands sure to have succeeded when it runs. */
   const sure = (line) => {
     const commands = readCommands(line, '/work')
-    const named = (command) => [command.program, ...command.args.map((arg) => arg.text)].join(' ')
+    const named = (command) => [command.program, ...command.args.map((arg) => arg.text)].join(' ').trim() // a word made by a substitution has no text
     return Object.fromEntries(commands.map((command) => [named(command), [...command.after].map((id) => named(commands[id]))]))
   }
   assert.deepEqual(sure('a && b && c'), { a: [], b: ['a'], c: ['a', 'b'] })
