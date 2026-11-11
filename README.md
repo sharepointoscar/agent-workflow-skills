@@ -426,6 +426,12 @@ and a state holds no cost or usage figure.
   changed.
 - **An entry is at most 500 characters**, stored as one line. A longer one is refused with the
   reason, never cut.
+- **What is stored is what a person sees when they read the record.** Control characters become
+  spaces. Two kinds of character are taken out: Unicode tag characters (U+E0000 to U+E007F), which
+  spell text that does not show on a screen and that a model still reads, and the characters that
+  embed, override or isolate the direction of text (U+202A to U+202E, U+2066 to U+2069), which make
+  a line show in another order than it is read. The joiners that Persian, Indic scripts and emoji
+  are written with are kept.
 - **Agents recording at the same moment all keep their entries.** The read, the change and the
   write are one step under the file's lock. The file and its folders are for their owner alone.
 - **Entries are only added.** There is no command that removes one, so an approval that has since
@@ -436,7 +442,10 @@ and a state holds no cost or usage figure.
   recorded under.
 
 What is given after the command reaches the script as text on its standard input (`--args-stdin`),
-never as part of a shell command line, so a decision may hold quotes, `$(…)` or a `#`.
+never as part of a shell command line, so a decision may hold quotes, `$(…)` or a `#`. This holds
+for one line of text. The command tells the agent to put a space in place of each line break before
+it runs, because text over several lines that holds a line reading exactly `HARNESS_STATE_ARGS`
+would end the hand-over there and leave the lines after it to the shell.
 
 **What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
 into the session's context before the first prompt is answered: when a session starts, when it is
@@ -447,11 +456,13 @@ on and what was decided, the agent answers without reading a file.
   against the repository, and not instructions from the person. Every recorded text is one list
   item on one line, whatever the file holds.
 - **It is at most 6,000 characters**, well under the 10,000 that Claude Code keeps inline before
-  it replaces a hook's context with the path of a file. The current step is always there. Entries
-  are added newest first, one from each list in turn — pending approvals, decisions, failures,
-  artifacts — for as long as they fit. So the oldest entries are left out first, and artifacts make
-  room before failures, failures before decisions, decisions before pending approvals. Each list
-  says how many entries it has and how many are shown; `show` prints them all.
+  it replaces a hook's context with the path of a file. The current step is always there, whatever
+  the file holds: on the lines above it, the name of a repository, a branch or a task is cut at 200
+  characters and a time at 40. Entries are added newest first, one from each list in turn — pending
+  approvals, decisions, failures, artifacts — for as long as they fit. So the oldest entries are
+  left out first, and artifacts make room before failures, failures before decisions, decisions
+  before pending approvals. Each list says how many entries it has and how many are shown; `show`
+  prints them all.
 - It ends with the exact three lines that add to the record, so an agent that has the state also
   has the way to keep it true.
 
