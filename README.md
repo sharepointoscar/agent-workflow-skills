@@ -469,28 +469,63 @@ with a top-level key for each concern.
 
 ### The retry limit
 
-An agent that runs a failed command again, unchanged, is not trying anything new. The harness counts
-every failure of a Bash command, for the session and its subagents together, and once the same
-command has failed three times it refuses the next identical attempt before it runs. The agent reads
-this where the command's output would have been:
+An agent that runs a failed command again and gets the same failure is not trying anything new. The
+harness counts the failures of each Bash command, for the session and its subagents together, and
+once the same command has failed three times in a row with the same error it refuses the next
+identical attempt before it runs. The agent reads this where the command's output would have been:
 
 ```
 Refused by the harness: this command was not run.
 
-Retry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again.
+Retry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again. All of them failed with the same error.
 Command: ls /nonexistent
 Last error: Exit code 1 ls: /nonexistent: No such file or directory
-Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach.
+Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach. A reply from the person lets it be tried again.
 ```
 
 A refused attempt is not a failure, so every further identical attempt is refused the same way. A
-success of the command starts its count again. A new session starts at zero.
+success of the command starts its count again. So does a failure with a different error, which
+counts as the first of its kind. A new session starts at zero.
 
 **The same command** is the same line in the same directory, whatever its spacing outside quotes.
 `ls  x` and `ls x` are one command; `ls "a  b"` and `ls "a b"` are two; `npm test` in `api/` and
 `npm test` in `web/` are two. When another plugin's hook rewrites a command before it runs, as `rtk`
 turns `ls x` into `rtk ls x`, the command is counted as it ran and recognised whichever way it is
 typed next, and the refusal adds a `Ran as:` line under `Command:`.
+
+**The same error** is the same text once what changes from one run to the next is set aside. An
+agent that edits code between runs of `npm test` and gets a different failure each time is never
+stopped; one that gets the same failure three times in a row is. Before two errors are compared:
+
+- colour and other terminal escape codes are removed;
+- the rest of a path from `/tmp/`, `/var/tmp/` or `/var/folders/` on is read as one temporary path,
+  with or without `/private` in front;
+- a number written `0x…` is read as an address;
+- a date (`2026-11-11`, with or without a time after it), a clock time (`19:42:25`) and a number
+  followed by a unit of time (`12ms`, `1.5 s`, `0m1.920s`, `2 minutes`) are read as a time;
+- the number after `pid` or `process` is read as a process id;
+- every run of spaces and line breaks is read as one space.
+
+Everything else is the error: a count, a line number, an exit code, a port, a request id, a file
+name. Only the first 64,000 characters of an error are compared.
+
+**A person replying** is what lets a stopped command be tried again. The refusal sends the agent to
+a person; when that person sends the next message in the session, each command that was stopped
+before the message gets its attempts back the next time it is asked for, and three more failures
+with the same error stop it again. A command that was not yet stopped keeps its count. A reply
+releases only what failed before it, so the prompt that starts a run releases nothing that fails
+during the run: a headless session stays stopped until it is resumed with a new prompt,
+`claude -p --resume <session-id> "…"`.
+
+Nothing else that starts a turn is a reply. Claude Code runs the prompt hook for a message a person
+sends, and also when a background subagent reports back and when a wake-up the agent scheduled for
+itself fires, and it hands the hook the same fields each time. Who started the turn is in the
+session's transcript, in `promptSource` on the prompt's line: `"system"` for a turn Claude Code
+started itself, anything else for a person. The harness notes each prompt as it arrives and reads
+the transcript when a stopped command is next asked for. A prompt whose line is missing, or does
+not say who sent it, is not taken for a reply: the command stays stopped and
+`~/.claude/harness/logs/errors.log` says why. A prompt that arrives inside a subagent never counts,
+and a message a stop hook sends back to the agent starts no turn at all.
 
 **The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
 `"off"`:
@@ -506,21 +541,35 @@ used leaves the limit where it was: a repository asking for more, a value that i
 mistyped key, a file that is not JSON. The next refusal says what was not used and tells the agent to
 tell you.
 
-**To let a stopped command run again** in the same session, raise `retry.limit` in
-`~/.claude/harness/config.json`, or delete the session's record.
+**To let a stopped command run again** in the same session, reply in it. Without replying, raise
+`retry.limit` in `~/.claude/harness/config.json`, or delete the session's record.
 
 **The record** of a session is one file, `~/.claude/harness/retry/<session>.json`, readable by you
 alone; nothing is written in the repository. It keeps the first 240 characters of each command and
-the first 300 of its last error, for the hundred commands that failed most recently. Records of
-sessions that made no Bash call for more than a week are removed when a new session makes its first.
+the first 300 of its last error, for the hundred commands that failed most recently, and a mark of
+fixed length in place of the error that is compared. For up to eight prompts it has not yet told
+apart it keeps the id, the time and the path of the transcript, never the text. Records that have
+not changed for more than a week are removed when a new session makes its first Bash call.
 
 Things that look wrong and aren't, for the retry limit:
 
 - **"PreToolUse:Bash hook error:" in front of the refusal.** That is how Claude Code announces a
   hook that refused a call. The hook worked.
-- **A test command is refused although the code changed in between.** Only the command line is
-  compared, not what it runs against. `npm test` that failed three times in a row stays stopped
-  until a person lets it run again; the agent is meant to run something narrower, or to ask.
+- **A test command is refused although the code changed in between.** Its last three runs failed
+  with the same error, so the edits did not change the outcome. A run that fails differently starts
+  the count again at one.
+- **A command that fails every time is never refused.** Each failure differs from the one before in
+  something that is not set aside: a count, a line number, a port, a request id. Or two errors take
+  turns. The limit stops the same failure repeating; it does not stop a command that keeps failing
+  in new ways.
+- **Two errors that read differently count as the same.** They differ only in what is set aside:
+  `timeout after 5s` and `timeout after 30s` are one error, and so are two files in any folder named
+  `tmp`.
+- **A stopped command ran again and nobody changed a setting.** A person replied in the session. The
+  record says so: the command has `released_at`, and `failures` is 0 until it fails again.
+- **You replied and the command is still refused.** It was stopped after your reply, which releases
+  only what failed before it; or the transcript did not show that a person sent the prompt, and
+  `~/.claude/harness/logs/errors.log` says so. Reply again.
 - **A subagent is refused a command it never ran.** The count is the session's: three failures by
   the session and its subagents, in any mix, stop the command for all of them.
 - **A command with one more flag runs.** `npm test` and `npm test 2>&1` are two commands. The limit
