@@ -421,3 +421,27 @@ test('the same error is the same failure whatever its timings, dates, temporary 
     assert.equal(tell(box, asked({ ...here, id: `toolu_real_${n}_next` })), null, `${what}: so the next attempt is let through`)
   })
 })
+
+test('an error is compared on its first 64,000 characters, and what is kept of it is a mark of fixed length', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const long = `Exit code 1\n${'the same line of a very long stack trace\n'.repeat(2_500)}`
+  assert.ok(long.length > 100_000)
+  /** The long error with `mark` written over it from character `position` on (counted from zero). */
+  const marked = (position, mark) => long.slice(0, position) + mark + long.slice(position + mark.length)
+  const call = { cwd: repo, command: 'npm test', id: 'toolu_bounded' }
+
+  // Characters 64,000 and after are not compared.
+  ;['ONE', 'TWO', 'SIX'].forEach((mark, n) => fail(box, { ...call, id: `toolu_beyond_${n}` }, 1, marked(64_000, mark)))
+  const [entry] = Object.values(counts(box).commands)
+  assert.equal(entry.failures, 3, 'three errors that differ only after their first 64,000 characters are one failure three times')
+  assert.match(entry.error_id, /^[0-9a-f]{32}$/, 'what is kept to compare the next error with is 32 characters, however long the error')
+  assert.ok(statSync(countsPath(box)).size < 2_000, 'so the record stays small')
+  assert.match(tell(box, asked({ ...call, id: 'toolu_beyond_next' })), /3 identical attempts/)
+
+  // Characters up to 63,999 are.
+  const sessionId = 'bbbbbbbb-0000-4000-8000-000000000001'
+  ;['ONE', 'TWO', 'SIX'].forEach((mark, n) => fail(box, { ...call, sessionId, id: `toolu_within_${n}` }, 1, marked(63_997, mark)))
+  assert.equal(Object.values(counts(box, sessionId).commands)[0].failures, 1, 'three errors that differ in their last three compared characters are three failures')
+  assert.equal(tell(box, asked({ ...call, sessionId, id: 'toolu_within_next' })), null)
+})
