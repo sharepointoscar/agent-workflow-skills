@@ -173,3 +173,25 @@ test('a line that only mentions a banned command runs: an echo, a commit message
   }
   assert.equal(box.git(repo, 'log', '--format=%s', '-2'), 'docs: why git add . is refused\ngit add . was the mistake, see #12', 'both commits were made, with the messages as written')
 })
+
+test('the same command is refused the same way when a subagent asks for it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'a.txt'))
+
+  const fromSession = attempt(box, repo, 'git add .')
+  const fromSubagent = attempt(box, repo, 'git add .', { agent_id: 'a1b2c3d4e5f60718', agent_type: 'general-purpose' })
+  assert.equal(fromSubagent.refused, true)
+  assert.equal(fromSubagent.reason, fromSession.reason)
+  assert.deepEqual(staged(box, repo), [])
+})
+
+test('only a Bash command is read: the same words in a file an agent writes are not a command', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+
+  const written = decide(box, repo, null, { tool_name: 'Write', tool_input: { file_path: join(repo, 'notes.md'), content: 'git add .' } })
+  assert.equal(written.silent, true)
+  const empty = decide(box, repo, null, { tool_name: 'Bash', tool_input: {} })
+  assert.equal(empty.silent, true, 'a Bash call with no command is left to Claude Code')
+})
