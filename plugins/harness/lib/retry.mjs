@@ -66,8 +66,8 @@ const KEPT_TYPED = 8
  * to a session nobody is in. One that is resumed later starts at zero.
  */
 const IDLE_FOR_MS = 7 * 24 * 60 * 60 * 1000
-const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /** Text on one line, every run of whitespace one space, cut to `max` characters with a mark where it was cut. */
@@ -96,7 +96,7 @@ export function countsFile(sessionId) {
  * This is not a shell. It only has to give two spellings of one line the same
  * answer and never throw; a quote that is not closed runs to the end.
  */
-export function canonical(command) {
+function canonical(command) {
   let out = ''
   let quote = null // the quote character being read inside of, or null
   let gap = false // blanks were passed over and one space is owed before the next character
@@ -237,9 +237,17 @@ function dropOldest(list, keep) {
   for (const key of keys.slice(0, Math.max(0, keys.length - keep))) delete list[key]
 }
 
+/**
+ * Whether `id` can name a call in the list of calls still running. It is the
+ * key of a plain object, so it has to be an ordinary word: one that starts
+ * with a letter or a digit, as Claude Code's ids do.
+ */
+const isCallId = (id) => typeof id === 'string' && /^[A-Za-z0-9][\w-]{0,127}$/.test(id)
+
 /** Take a call that was asked for off the list of calls still running; `null` when it was never on it. */
 function settle(counts, toolUseId) {
-  const attempt = counts.attempts[toolUseId] ?? null
+  if (!isCallId(toolUseId) || !Object.hasOwn(counts.attempts, toolUseId)) return null
+  const attempt = counts.attempts[toolUseId]
   delete counts.attempts[toolUseId]
   return attempt
 }
@@ -259,7 +267,7 @@ export function failed({ sessionId, cwd, command }) {
  * turns the line into.
  */
 export function rememberAttempt({ sessionId, toolUseId, cwd, command }) {
-  if (typeof toolUseId !== 'string' || !toolUseId) return
+  if (!isCallId(toolUseId)) return
   change(sessionId, (counts) => {
     counts.attempts[toolUseId] = { typed: commandId(cwd, command), cwd, at: new Date().toISOString() }
   })
