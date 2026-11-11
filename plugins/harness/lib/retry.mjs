@@ -128,10 +128,48 @@ function canonical(command) {
 const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slice(0, 32)
 
 /**
- * What two failures have in common when they are the same failure: their
- * error text, with every run of whitespace read as one space.
+ * What changes from one run of a failing command to the next without the
+ * failure changing, each with what it is read as. In this order:
+ *
+ * - colour and cursor codes (ANSI escape sequences) are left out;
+ * - a path under a temporary folder, `/tmp`, `/var/tmp` or `/var/folders`,
+ *   with or without `/private` in front, is `<tmp>`, as far as the path goes;
+ * - a number written `0x…` is `<addr>`;
+ * - a date, a clock time, or one after the other, is `<time>`;
+ * - a duration, which is a number and a unit of time from `ns` to `hours`,
+ *   is `<time>`, and so is one written in several parts (`1 min 9 sec`,
+ *   `0m1.920s`); times that follow one another are one `<time>`;
+ * - the number after the word `pid` or `process` is `<pid>`;
+ * - every run of whitespace is one space.
+ *
+ * Everything else is the error: its words, the exit code, the names of files,
+ * line numbers, counts. This recognises a failure that came back. It does not
+ * understand one, and it is not meant to: an error that prints something new
+ * every time (a random port, a request id) is a new error every time.
  */
-const errorId = (error) => sha256(String(error ?? '').replace(/\s+/g, ' ').trim()).slice(0, 32)
+const UNIT_OF_TIME = '(?:ns|µs|μs|us|ms|secs?|seconds?|mins?|minutes?|hrs?|hours?|[smh])'
+const AMOUNT_OF_TIME = `\\d+(?:[.,]\\d+)?[ \\t]?${UNIT_OF_TIME}`
+const NOISE = [
+  [/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g, ''],
+  [/(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s"'`<>()[\]{},;:]*/g, '<tmp>'],
+  [/\b0x[0-9a-f]+\b/gi, '<addr>'],
+  [/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g, '<time>'],
+  [/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?/g, '<time>'],
+  [new RegExp(`\\b${AMOUNT_OF_TIME}(?:[ \\t]?${AMOUNT_OF_TIME})*(?![A-Za-z])`, 'g'), '<time>'],
+  [/<time>(?:\s*<time>)+/g, '<time>'],
+  [/\b(pid|process)(\s*[=:#]?\s*)\d+\b/gi, '$1$2<pid>'],
+  [/\s+/g, ' '],
+]
+
+/** An error as it is compared: its text with everything in `NOISE` read as the same wherever it appears. */
+function comparedError(error) {
+  let text = String(error ?? '')
+  for (const [noise, as] of NOISE) text = text.replace(noise, as)
+  return text.trim()
+}
+
+/** What two failures have in common when they are the same failure. */
+const errorId = (error) => sha256(comparedError(error)).slice(0, 32)
 
 const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {} })
 
