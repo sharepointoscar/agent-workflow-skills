@@ -439,6 +439,12 @@ export function recordSuccess({ sessionId, toolUseId, cwd, command }) {
  * is put on the list of prompts to ask the transcript about, with the time it
  * arrived. Nothing is written when nothing has failed in the session: there
  * is then nothing a reply could release.
+ *
+ * The time it arrived is not yet the time a person replied. Claude Code also
+ * runs the prompt hook when a background command reports back to a run that
+ * is still going, and hands it the id of the prompt that started the run
+ * (seen live on 2.1.311), which is a person's. When the person wrote is read
+ * from the transcript with the rest.
  */
 export function noteReply({ sessionId, promptId, transcript }) {
   const seen = look(countsFile(sessionId))
@@ -477,11 +483,17 @@ export function noteReply({ sessionId, promptId, transcript }) {
  * not an object, is not recognised. A prompt that is neither is not known,
  * and is nobody's reply.
  *
- * Returns `{ senders, unread }`; `unread` maps each transcript that could
- * not be read to the reason.
+ * A person's line also says when it was written (`timestamp`, which Claude
+ * Code puts on every line), and that is when the person replied.
+ *
+ * Returns `{ senders, written, unread }`; `written` maps each prompt a
+ * person sent to the time of the last line a person wrote under it, with
+ * nothing for a prompt whose lines do not say when, and `unread` maps each
+ * transcript that could not be read to the reason.
  */
 function whoSent(replies) {
   const said = new Map() // prompt id → what its lines say of who sent it
+  const written = new Map() // prompt id → when the last line a person wrote under it was written
   const unread = new Map()
   const wanted = new Map() // transcript path → the prompt ids to look for in it
   for (const reply of replies) wanted.set(reply.transcript, (wanted.get(reply.transcript) ?? new Set()).add(reply.prompt_id))
@@ -491,6 +503,8 @@ function whoSent(replies) {
         if (entry.type !== 'user' || entry.isSidechain === true || !ids.has(entry.promptId)) return
         const sender = senderOf(entry)
         if (sender) said.set(entry.promptId, (said.get(entry.promptId) ?? new Set()).add(sender))
+        const at = sender === 'person' ? writtenAt(entry) : null
+        if (at !== null && !(written.get(entry.promptId) >= at)) written.set(entry.promptId, at)
       })
     } catch (error) {
       unread.set(transcript, brief(error?.message ?? error, SHOWN_ERROR))
@@ -501,7 +515,13 @@ function whoSent(replies) {
     if (all.has('system')) senders.set(promptId, 'system')
     else if (all.has('person') && !all.has('unrecognised')) senders.set(promptId, 'person')
   }
-  return { senders, unread }
+  return { senders, written, unread }
+}
+
+/** When a line of a transcript says it was written, as the record writes a time, or `null` when it does not say. */
+function writtenAt(entry) {
+  const time = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN
+  return Number.isFinite(time) ? new Date(time).toISOString() : null
 }
 
 /**
@@ -518,16 +538,21 @@ function senderOf(entry) {
 
 /**
  * Ask the transcript about every prompt on the list. A person's moves the
- * time a person last replied forward and leaves the list; a turn Claude Code
- * started itself just leaves it; one the transcript does not speak of stays,
- * to be asked about again, and with `complain` is written in the error log,
- * once: an agent that was stopped may ask for its command any number of
- * times, and the log must not grow with each.
+ * time a person last replied forward and leaves the list. That time is the
+ * time of the person's line, and never later than the moment the prompt was
+ * noted: a prompt noted again, when a background command reports back under
+ * its id, is still a reply from when the person wrote it. A line that does
+ * not say when it was written leaves only the moment the prompt was noted.
+ *
+ * A turn Claude Code started itself just leaves the list; one the transcript
+ * does not speak of stays, to be asked about again, and with `complain` is
+ * written in the error log, once: an agent that was stopped may ask for its
+ * command any number of times, and the log must not grow with each.
  */
 function settleReplies(sessionId, complain = false) {
   const pending = look(countsFile(sessionId))?.replies ?? []
   if (!pending.length) return
-  const { senders, unread } = whoSent(pending)
+  const { senders, written, unread } = whoSent(pending)
   const unknown = []
   change(sessionId, (counts) => {
     let changed = false
@@ -541,7 +566,11 @@ function settleReplies(sessionId, complain = false) {
         }
         return true
       }
-      if (sender === 'person' && !(counts.person_replied_at >= reply.at)) counts.person_replied_at = reply.at
+      if (sender === 'person') {
+        const wrote = written.get(reply.prompt_id) // not there when the person's line does not say when it was written
+        const at = wrote !== undefined && wrote < reply.at ? wrote : reply.at
+        if (!(counts.person_replied_at >= at)) counts.person_replied_at = at
+      }
       changed = true
       return false
     })
