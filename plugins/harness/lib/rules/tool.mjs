@@ -12,6 +12,9 @@
  * @property {string} instead  what to do instead, as the end of the sentence "Instead: …"
  */
 
+import { existsSync } from 'node:fs'
+import { git } from '../git.mjs'
+
 /** Whether the words after `git add` stage everything: a bare dot, `-A` or `--all`. */
 function stagesEverything(args) {
   let onlyPaths = false // after `--` every word is a path, whatever it looks like
@@ -31,5 +34,79 @@ function addAll(calls) {
     .map((call) => ({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' }))
 }
 
+const PROTECTED_BRANCH = 'main'
+/** The options that make a branch and move to it, and those that do so even when it exists. */
+const MAKES_BRANCH = { checkout: ['-b', '--orphan'], switch: ['-c', '--create', '--orphan'] }
+const REMAKES_BRANCH = { checkout: ['-B'], switch: ['-C', '--force-create'] }
+/** What stands for "on no branch" where a branch name is expected. */
+const DETACHED = ''
+
+const isBranch = (root, name) => git(root, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`) !== null
+
+/**
+ * The branch a `git checkout` or `git switch` leaves its repository on, when
+ * the line says so plainly; `null` when the branch stays as it is or cannot be
+ * known, in which case a later commit is judged by the branch the repository
+ * is on now.
+ */
+function branchAfter(call, root) {
+  const args = call.args.slice(1)
+  const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
+  const before = dashes === -1 ? args : args.slice(0, dashes)
+
+  for (const [i, { text }] of before.entries()) {
+    const name = before[i + 1]
+    // Making a branch that already exists fails, and the commit after it stays where it was.
+    if (MAKES_BRANCH[call.subcommand].includes(text)) return name?.exact && !isBranch(root, name.text) ? name.text : null
+    if (REMAKES_BRANCH[call.subcommand].includes(text)) return name?.exact ? name.text : null
+  }
+  if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
+
+  // Moving to a branch that exists: the line names one thing, and it is a branch.
+  // Anything else (a file to restore, `-`, a name made at run time) changes nothing that can be known.
+  const named = before.filter((arg) => !arg.text.startsWith('-'))
+  if (named.length !== 1 || !named[0].exact || (dashes !== -1 && args.length > dashes + 1)) return null
+  return isBranch(root, named[0].text) ? named[0].text : null
+}
+
+/**
+ * `git commit` that would land on `main`.
+ *
+ * The whole line is judged before any of it runs, so the branch is the one an
+ * earlier `checkout` or `switch` on the same line leaves the repository on,
+ * and otherwise the one it is on now. A directory that is not in a repository,
+ * or does not exist yet, has no branch to be on.
+ */
+function commitOnMain(calls) {
+  if (!calls.some((call) => call.program === 'git' && call.subcommand === 'commit')) return []
+
+  const roots = new Map()
+  const rootOf = (dir) => {
+    if (!roots.has(dir)) roots.set(dir, existsSync(dir) ? git(dir, 'rev-parse', '--show-toplevel') : null)
+    return roots.get(dir)
+  }
+  const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
+  const findings = []
+
+  for (const call of calls) {
+    const root = call.program === 'git' && call.subcommand ? rootOf(call.dir) : null
+    if (!root) continue
+    if (call.subcommand === 'checkout' || call.subcommand === 'switch') {
+      const branch = branchAfter(call, root)
+      if (branch !== null) leftOn.set(root, branch)
+    } else if (call.subcommand === 'commit') {
+      const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+      if (branch !== PROTECTED_BRANCH) continue
+      const where = call.dirRead ? `in ${root}, which is on \`${PROTECTED_BRANCH}\`` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, which is on \`${PROTECTED_BRANCH}\``
+      findings.push({
+        rule: 'commit-on-main',
+        found: `${call.shown} (${where})`,
+        instead: 'move to the branch this work belongs on, then commit: `git switch <branch>`, or `git switch -c <new-branch>` to start one. Name the directory in the command if it was not read.',
+      })
+    }
+  }
+  return findings
+}
+
 /** Every check made on a Bash command line, in the order their findings are reported. */
-export const TOOL_CHECKS = [addAll]
+export const TOOL_CHECKS = [addAll, commitOnMain]

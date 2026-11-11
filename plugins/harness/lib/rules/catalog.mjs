@@ -11,4 +11,7 @@ export const RULES = {
   'git-add-all': {
     text: 'Files are added by explicit path. `git add .`, `git add -A` and `git add --all` are refused.',
   },
+  'commit-on-main': {
+    text: 'No commit is made on `main`. Work is committed on a branch of its own.',
+  },
 }
