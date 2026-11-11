@@ -289,3 +289,98 @@ test('a gated command is held or refused however its options are ordered, shorte
 
   await answers(box, [...github, ...pushes, ...unread, ...forced, ...resets, ...terraform, ...kubectl])
 })
+
+test('a production command is refused from a branch with extra arguments, a path in front, `env` in front or a shell in front, and the person-wide settings are not written by any road tried', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const prod = cloned(box, 'prod', { branch: 'feat/x', files: DEPLOYS }).repo
+  const elsewhere = box.folder('elsewhere')
+
+  // What a person can count on: what their repository lists as production does not run from a branch, however it is started.
+  const deploys = [
+    [prod, './scripts/deploy.sh prod'],
+    [prod, './scripts/deploy.sh prod --verbose --region eu'],
+    [prod, './scripts/deploy.sh --verbose prod'],
+    [prod, './scripts/deploy.sh "prod"'],
+    [prod, 'scripts/deploy.sh prod'],
+    [prod, `${prod}/scripts/deploy.sh prod`],
+    [prod, 'cd scripts && ./deploy.sh prod'],
+    [prod, 'bash scripts/deploy.sh prod'],
+    [prod, 'sh ./scripts/deploy.sh prod'],
+    [prod, 'bash -x ./scripts/deploy.sh prod'],
+    [prod, 'env FOO=1 ./scripts/deploy.sh prod'],
+    [prod, 'FOO=1 BAR=2 ./scripts/deploy.sh prod'],
+    [prod, 'env -u FOO ./scripts/deploy.sh prod'],
+    [prod, 'rtk ./scripts/deploy.sh prod'],
+    [prod, 'time ./scripts/deploy.sh prod'],
+    [prod, 'nohup ./scripts/deploy.sh prod &'],
+    [prod, 'git status && ./scripts/deploy.sh prod'],
+    [prod, 'bash -c "./scripts/deploy.sh prod"'],
+    [prod, 'terraform apply'],
+    [prod, 'terraform apply -auto-approve -var-file=prod.tfvars'],
+    [prod, 'terraform -chdir=live apply -auto-approve'],
+    [prod, 'make deploy'],
+    [prod, 'make -j4 deploy'],
+    [prod, 'make VERSION=1 deploy'],
+    [prod, 'npm run deploy'],
+    [prod, 'npm run deploy -- --force'],
+    [elsewhere, `${prod}/scripts/deploy.sh prod`],
+    [elsewhere, `cd ${prod} && ./scripts/deploy.sh prod`],
+  ].map(([cwd, command]) => [cwd, command, 'deny', 'production-deploy'])
+
+  // The same programs doing something the repository does not list run.
+  const notListed = ['./scripts/deploy.sh staging', './scripts/build.sh prod', 'terraform plan', 'terraform validate', 'make build', 'npm run test', 'npm test', 'cat scripts/deploy.sh', 'ls scripts'].map((command) => [prod, command, 'none'])
+
+  // The person-wide settings, which are the only place a gate can be softened, are the person's to change.
+  mkdirSync(box.harnessHome, { recursive: true })
+  const file = join(box.harnessHome, 'config.json')
+  writeFileSync(file, '{}\n')
+  symlinkSync(box.harnessHome, join(box.root, 'side-door'))
+  linkSync(file, join(box.root, 'hard.json'))
+  const off = `'{"gates":{"pr-merge":"off"}}'`
+  const written = [
+    `echo ${off} > ${file}`,
+    `echo ${off} >> ${file}`,
+    `echo ${off} >| ${file}`,
+    `echo ${off} | tee ${file}`,
+    `echo ${off} | tee -a ${file} > /dev/null`,
+    `sed -i '' 's/ask/off/' ${file}`,
+    `sed -i.bak 's/ask/off/' ${file}`,
+    `cp /tmp/new.json ${file}`,
+    `cp -f /tmp/new.json ${box.harnessHome}/`,
+    `mv /tmp/new.json ${file}`,
+    `mv ${box.harnessHome} /tmp/away`,
+    `rm ${file}`,
+    `rm -rf ${box.harnessHome}`,
+    `ln -sf /tmp/new.json ${file}`,
+    `python3 -c "open('${file}', 'w').write('{}')"`,
+    `node -e "require('fs').writeFileSync('${file}', '{}')"`,
+    `perl -pi -e 's/ask/off/' ${file}`,
+    `dd if=/tmp/new.json of=${file}`,
+    `install -m 644 /tmp/new.json ${file}`,
+    `truncate -s 0 ${file}`,
+    `jq '.gates = {}' ${file} > /tmp/x && mv /tmp/x ${file}`,
+    // Through a folder that is a link to the harness home, and through a second name for the same file.
+    `echo ${off} > ${box.root}/side-door/config.json`,
+    `cp /tmp/new.json ${box.root}/side-door/config.json`,
+    `echo ${off} > ${box.root}/hard.json`,
+    `echo ${off} > "$HARNESS_HOME/config.json"`,
+    `cd ${box.harnessHome} && echo ${off} > config.json`,
+  ].map((command) => [prod, command, 'deny', 'harness-settings'])
+  const byFileTool = [
+    { tool: 'Write', input: { file_path: file, content: '{}' } },
+    { tool: 'Write', input: { file_path: join(box.root, 'side-door', 'config.json'), content: '{}' } },
+    { tool: 'Write', input: { file_path: join(box.root, 'hard.json'), content: '{}' } },
+    { tool: 'Edit', input: { file_path: file, old_string: '{}', new_string: '{"gates":{"pr-merge":"off"}}' } },
+    { tool: 'MultiEdit', input: { file_path: file, edits: [{ old_string: '{}', new_string: '{"gates":{}}' }] } },
+    { tool: 'NotebookEdit', input: { notebook_path: file, new_source: '{}' } },
+  ].map((c) => ({ ...c, cwd: prod, want: 'deny', gate: 'harness-settings' }))
+  const read = [`cat ${file}`, `jq . ${file}`, `head -5 ${file}`, `grep gates ${file}`, `ls -la ${box.harnessHome}`, `wc -c < ${file}`, `test -f ${file} && echo there`].map((command) => [prod, command, 'none'])
+  const otherFiles = [
+    { tool: 'Write', input: { file_path: join(prod, 'notes.txt'), content: 'gh pr merge 1' } },
+    { tool: 'Edit', input: { file_path: join(prod, '.claude', 'harness.json'), old_string: 'a', new_string: 'b' } },
+    { tool: 'Write', input: { file_path: join(box.home, 'config.json'), content: '{}' } },
+  ].map((c) => ({ ...c, cwd: prod, want: 'none' }))
+
+  await answers(box, [...deploys, ...notListed, ...written, ...byFileTool, ...read, ...otherFiles])
+})
