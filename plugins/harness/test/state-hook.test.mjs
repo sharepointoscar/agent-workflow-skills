@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -101,4 +101,28 @@ test('a session on a branch that has no state yet starts with nothing added and 
 
   assert.equal(contextOf(startSession(box, repo)), null, "another task's state is not handed to this branch")
   assert.deepEqual(box.files(), ['state/shop/10.json'], 'still no error log')
+})
+
+test('a session whose state file is corrupt still starts, and the agent is told the file could not be read', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'A decision recorded before the file was damaged')
+  const file = stateFile(box, 'shop', '10')
+  const whole = readFileSync(file, 'utf8')
+
+  // Cut off before its end, valid JSON that is not a state record, and empty.
+  for (const damaged of [whole.slice(0, -4), '{"decisions": "A decision recorded before the file was damaged"}\n', '']) {
+    writeFileSync(file, damaged)
+
+    const context = contextOf(startSession(box, repo))
+
+    assert.ok(context, 'the agent is told, not left believing there is no state')
+    assert.match(context, /could not be read/)
+    assert.ok(context.includes(file), 'the file is named, so a person can look at it')
+    assert.match(context, /issue #10/)
+    assert.match(context, /Tell the person/, 'and the agent is told to say so')
+    assert.doesNotMatch(context, /A decision recorded before the file was damaged/, 'nothing from a file that could not be read is passed on')
+    assert.equal(readFileSync(file, 'utf8'), damaged, 'the hook leaves the damaged file exactly as it found it')
+  }
+  assert.ok(box.files().includes('logs/errors.log'), 'the failure is in the error log too')
 })
