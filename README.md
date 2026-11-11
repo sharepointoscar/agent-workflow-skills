@@ -616,6 +616,8 @@ Things that look wrong and aren't, for the retry limit:
 
 - **"PreToolUse:Bash hook error:" in front of the refusal.** That is how Claude Code announces a
   hook that refused a call. The hook worked.
+- **"PreToolUse:Bash says:" in front of a message about the harness home.** That is how Claude Code
+  shows you a hook's message. The command it came with ran.
 - **A test command is refused although the code changed in between.** Its last three runs failed
   with the same error, so the edits did not change the outcome. A run that fails differently starts
   the count again at one.
