@@ -1941,3 +1941,36 @@ test('a tool call a person refused never decides which checkout an agent worked 
   assert.equal(own.readReceipt('receipts/acme/tools/7.json').host, null)
   assert.deepEqual([...logged(own), ...logged(stays), ...logged(allowed)], [])
 })
+
+test('a session whose subagents found two hosts for its task is filed without a host, and the one host the harness home already holds is not guessed for it', (t) => {
+  // The check that the session's agents agree on a host comes before the
+  // harness home is looked at. Without it, a home that holds the repository
+  // under one host only would be taken as the answer although the session's
+  // own agents show two.
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  ended(shortSession(box, checkoutOf(box, 'tools-other', 'https://github.com/acme/tools.git', 'fix/9-other'), 'fix/9-other', { sessionId: OTHER_SESSION }).stop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/github.com/acme/tools/9.json'], 'the harness home holds the repository under one host, for another task')
+
+  const places = [[AGENT, checkoutOf(box, 'tools-checkout', 'https://github.com/acme/tools.git')], [SECOND_AGENT, checkoutOf(box, 'tools-enterprise', 'git@github.ibm.com:acme/tools.git')]]
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate' })
+  main.prompt('HARNESS-TASK acme/tools#7\nSend two builders.')
+  for (const [agentId, place] of places) {
+    main.agent({ agentId, agentType: 'general-purpose', prompt: 'Look at the worktree and report.' })
+    new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate', agentId, agentType: 'general-purpose' }).prompt('Look at the worktree and report.').read(join(place, 'note.txt')).say('built').write(paths.subagent(agentId))
+  }
+  main.write(paths.main)
+
+  // Only the session's stop is seen: its three agents are filed in one hook run, before any of them is on disk.
+  for (const stop of ['the first stop', 'the stop after that']) {
+    ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })))
+
+    const files = ['receipts/acme/tools/7.json', 'receipts/github.com/acme/tools/7.json', 'receipts/github.com/acme/tools/9.json', 'receipts/github.ibm.com/acme/tools/7.json']
+    assert.deepEqual(box.receiptFiles(), files, stop)
+    const agentsIn = (file) => box.readReceipt(file).agents.map((a) => a.agent_id)
+    assert.deepEqual([agentsIn(files[0]), agentsIn(files[1]), agentsIn(files[3])], [[null], [AGENT], [SECOND_AGENT]], `${stop}: the session's own agent is under no host, and each subagent under its own`)
+    assert.equal(box.readReceipt(files[0]).host, null, stop)
+  }
+  assert.deepEqual(logged(box), [])
+})
