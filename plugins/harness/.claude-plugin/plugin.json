@@ -6,5 +6,12 @@
   "author": {
     "name": "DevOpsOscar",
     "email": "me@devopsoscar.dev"
+  },
+  "commands": {
+    "receipt": {
+      "description": "Print the change receipt of the task on the current branch: how its result was produced.",
+      "argumentHint": "[issue number or branch] [--json] [--offline]",
+      "content": "Run this command with the Bash tool, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" $ARGUMENTS\n\nPass the arguments through exactly as the user typed them, and add none of your own. If the command exits with an error, show the error as printed and stop."
+    }
   }
 }
