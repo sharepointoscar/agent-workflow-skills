@@ -232,3 +232,14 @@ test('with --offline the summary says the title was not looked up, not that it c
 
   assert.equal(shown.stdout.split('\n')[1], "The issue's title was not looked up (--offline).")
 })
+
+test('a use case whose first sentence is long is still quoted whole', (t) => {
+  const { box, repo } = withReceipt(t)
+  const first = 'After a task finishes, a person can open one record that says how the result was produced: which issue it served, what context and rules were loaded, which model, agents and tools were used, the test counts, how many things QA fixed, how many review findings, the retries, the accepted commit and the commit to roll back to.'
+  assert.ok(first.length > 300)
+  box.fakeGh({ issue: { title: ISSUE.title, body: `## Use case\n\n${first} Two runs can then be compared.\n` } })
+
+  const shown = box.command(repo)
+
+  assert.equal(shown.stdout.split('\n')[1], first)
+})
