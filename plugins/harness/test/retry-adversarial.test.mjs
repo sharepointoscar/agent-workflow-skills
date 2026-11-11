@@ -44,16 +44,20 @@ const logged = (box) => {
  *   Code writes, it says when it was written, unless the line is given
  *   another `timestamp` or none.
  *
- * `tool` and `input` are for a call that is not a plain Bash one.
+ * - `said(name, command, more)` runs the hook for one event of a Bash call
+ *   and returns what it printed, parsed, or `null` when it printed nothing.
+ *
+ * `tool` and `input` are for a call that is not a plain Bash one. `env` is the
+ * environment the hook runs in, when it is not the sandbox's own.
  */
-function session(box, cwd, sessionId = SESSION) {
+function session(box, cwd, sessionId = SESSION, env = box.env) {
   const transcript = join(box.projects, 'project', `${sessionId}.jsonl`)
   let calls = 0
   let promptId = null
 
   const hook = (name, more) => {
     const payload = { session_id: sessionId, transcript_path: transcript, cwd, ...(promptId ? { prompt_id: promptId } : {}), permission_mode: 'bypassPermissions', hook_event_name: name, ...more }
-    const done = spawnSync(process.execPath, [RETRY_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+    const done = spawnSync(process.execPath, [RETRY_HOOK], { input: JSON.stringify(payload), env, encoding: 'utf8', cwd })
     assert.equal(done.status, 0, `the hook exits 0 whatever it decides; stderr: ${done.stderr}`)
     return done.stdout
   }
@@ -61,7 +65,8 @@ function session(box, cwd, sessionId = SESSION) {
   const asked = (command, options) => {
     const made = call(command, options)
     const out = hook('PreToolUse', made)
-    return { made, reason: out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null }
+    // Only a refusal carries a reason: a hook may also print something for the person and refuse nothing.
+    return { made, reason: out ? (JSON.parse(out).hookSpecificOutput?.permissionDecisionReason ?? null) : null }
   }
   const write = (line) => {
     mkdirSync(dirname(transcript), { recursive: true })
@@ -94,6 +99,10 @@ function session(box, cwd, sessionId = SESSION) {
       promptId = id
       assert.equal(hook('UserPromptSubmit', { prompt: text }), '', 'the prompt hook prints nothing')
       for (const line of lines) write(line)
+    },
+    said(name, command, more = {}) {
+      const out = hook(name, { ...call(command), ...more })
+      return out ? JSON.parse(out) : null
     },
     record: () => JSON.parse(readFileSync(join(box.harnessHome, 'retry', `${sessionId}.json`), 'utf8')),
   }
@@ -465,6 +474,138 @@ test('a record that has grown to several megabytes neither holds the hook up nor
   assert.equal(logged(box).length, 1, 'the damage is in the error log, once')
   agent.failed('ls /nonexistent', 3)
   agent.refused('ls /nonexistent', 'three new failures stop the command again')
+})
+
+/*
+ * The rulings on the two questions QA put to Bear (2026-11-11): a backstop on
+ * failures in a row whatever the error, and a command that runs out of time
+ * counted as a failure.
+ */
+
+/** A failure whose error is never the same twice: what an agent in a loop gets from a port picked at random. */
+const differently = (n) => `Exit code 1\nError: listen EADDRINUSE: address already in use 127.0.0.1:${49152 + n * 311}`
+
+/** A person's prompt, as a headless session writes its line. */
+const fromPerson = (promptId, text = 'Carry on.') => ({ type: 'user', promptId, promptSource: 'sdk', turnOrigin: 'sdk', message: { role: 'user', content: text } })
+
+test('an agent whose command has failed ten times in a row is stopped and sent to a person whatever the errors were: the eleventh attempt is refused and told that the backstop stopped it and that the errors differed, a success starts the ten again, and a reply from the person releases it as it releases the limit of three', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const agent = session(box, repo)
+  const count = () => Object.values(agent.record().commands).find((entry) => entry.command === 'make deploy')
+  /** Ten failures of the command, no two with the same error; each is let through, or `fail` says which was not. */
+  const tenDifferent = (from = 0) => {
+    for (let n = from; n < from + 10; n += 1) agent.fail('make deploy', { error: differently(n) })
+  }
+
+  agent.prompt('prompt-start', [fromPerson('prompt-start')])
+  tenDifferent()
+  const reason = agent.refused('make deploy', 'ten failures in a row stop the command, although no error came twice')
+  assert.equal(
+    reason,
+    [
+      'Refused by the harness: this command was not run.',
+      '',
+      'Retry backstop: this command has failed 10 times in a row in this session, and the backstop is 10, so it is not tried again. The errors were not all the same, which is why the limit of 3 identical attempts did not stop it.',
+      'Command: make deploy',
+      'Last error: Exit code 1 Error: listen EADDRINUSE: address already in use 127.0.0.1:51951',
+      'Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach. A reply from the person lets it be tried again.',
+    ].join('\n'),
+    'the refusal names the backstop, says the errors differed, and sends the agent to a person',
+  )
+  agent.refused('make deploy', 'a refused attempt is not a failure, and every further attempt is refused the same way')
+  assert.equal(count().in_a_row, 10, 'the record says how many times in a row the command has failed')
+  assert.equal(count().failures, 1, 'beside how many of them had the last error')
+  agent.fail('npm test') // another command is not held up by it
+
+  // The person replying is what it was sent for: the command gets its ten attempts back.
+  agent.prompt('prompt-reply', [fromPerson('prompt-reply')])
+  tenDifferent(10)
+  assert.match(agent.refused('make deploy', 'ten more failures stop it again'), /^Refused by the harness: this command was not run\.\n\nRetry backstop: this command has failed 10 times in a row/)
+  assert.equal(typeof count().released_at, 'string', 'and the record says a person released it in between')
+
+  // A success starts the ten again.
+  const other = session(box, repo, 'aaaaaaaa-0000-4000-8000-000000000001')
+  for (let n = 0; n < 9; n += 1) other.fail('make deploy', { error: differently(n) })
+  other.end('make deploy', { stdout: 'deployed', stderr: '', interrupted: false, isImage: false, noOutputExpected: false })
+  for (let n = 0; n < 9; n += 1) other.fail('make deploy', { error: differently(n) })
+  assert.equal(other.ask('make deploy'), null, 'nine failures, a success, nine failures: the next attempt is let through')
+
+  // When the same error does come back three times, the limit of three is what stops the command, and says so.
+  const third = session(box, repo, 'aaaaaaaa-0000-4000-8000-000000000002')
+  third.prompt('prompt-start', [fromPerson('prompt-start')])
+  for (let n = 0; n < 4; n += 1) third.fail('make deploy', { error: differently(n) })
+  third.failed('make deploy', 3, { error: differently(4) })
+  assert.match(third.refused('make deploy', 'seven failures in a row, the last three of them the same'), /\n\nRetry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again\. All of them failed with the same error\.\n/)
+  // A reply gives the command all its attempts back: the three, and the ten.
+  third.prompt('prompt-reply', [fromPerson('prompt-reply')])
+  for (let n = 10; n < 19; n += 1) third.fail('make deploy', { error: differently(n) })
+  assert.equal(third.ask('make deploy'), null, 'after the reply, nine failures with nine errors do not stop it: the seven before the reply no longer count')
+
+  // A record written before the backstop existed keeps working: it kept only the identical failures, and those are failures in a row too.
+  const older = 'aaaaaaaa-0000-4000-8000-000000000003'
+  const before = session(box, repo, older)
+  before.failed('make deploy', 2)
+  before.failed('npm test', 3)
+  const file = join(box.harnessHome, 'retry', `${older}.json`)
+  const record = JSON.parse(readFileSync(file, 'utf8'))
+  for (const entry of Object.values(record.commands)) delete entry.in_a_row
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
+  before.refused('npm test', 'a command an older record holds as stopped is still refused')
+  for (let n = 0; n < 8; n += 1) before.fail('make deploy', { error: differently(n) })
+  assert.match(before.refused('make deploy', 'two failures from the older record and eight new ones are ten in a row'), /\n\nRetry backstop: this command has failed 10 times in a row/)
+  assert.deepEqual(logged(box), [], 'none of it was an error, and the older record was not started again')
+})
+
+test('a person sets the backstop in one line of their settings or switches it off, and a repository can lower it for itself and never raise it or switch it off: a backstop that cannot be used never loosens anything, and the refusal says what is wrong', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const person = join(box.harnessHome, 'config.json')
+  const repoFile = join(repo, '.claude', 'harness.json')
+  const settings = (path, value) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, `${JSON.stringify(value)}\n`)
+  }
+  let sessions = 0
+  /** A fresh session in `repo` whose command fails `times` times, never the same way twice, and the reason its next attempt is refused with, or `null`. */
+  const afterDifferent = (times, cwd = repo) => {
+    const agent = session(box, cwd, `bbbbbbbb-0000-4000-8000-${String(++sessions).padStart(12, '0')}`)
+    for (let n = 0; n < times; n += 1) agent.fail('make deploy', { error: differently(n) })
+    return agent.ask('make deploy')
+  }
+
+  settings(person, { retry: { backstop: 4 } })
+  assert.equal(afterDifferent(3), null, 'the person set four: three failures are let through')
+  assert.match(afterDifferent(4) ?? 'let through', /failed 4 times in a row in this session, and the backstop is 4, so it is not tried again\. The errors were not all the same, which is why the limit of 3 identical attempts did not stop it\./)
+
+  settings(person, { retry: { backstop: 'off' } })
+  assert.equal(afterDifferent(25), null, 'switched off, it stops nothing')
+  settings(person, { retry: { limit: 'off', backstop: 'off' } })
+  assert.equal(afterDifferent(25), null, 'with both switched off nothing is stopped')
+
+  // A repository can lower it, and can never raise it or switch it off.
+  settings(person, { retry: { limit: 'off' } })
+  settings(repoFile, { retry: { backstop: 2 } })
+  assert.match(afterDifferent(2) ?? 'let through', /failed 2 times in a row in this session, and the backstop is 2, so it is not tried again\. The errors were not all the same\.\n/, 'lowered to two; with the limit switched off the refusal does not name one')
+  for (const asked of [20, 'off']) {
+    settings(repoFile, { retry: { backstop: asked } })
+    const reason = afterDifferent(10) ?? 'let through'
+    assert.match(reason, /failed 10 times in a row in this session, and the backstop is 10/, `the repository asked for ${JSON.stringify(asked)} and gets ten`)
+    assert.ok(reason.includes(`${repoFile} sets "retry.backstop" to ${JSON.stringify(asked)}. A repository's settings can lower the backstop, and never raise it or switch it off, so the backstop stays at 10.`), reason)
+    assert.match(reason, /Tell the person\./)
+  }
+
+  // A value that is not a backstop leaves the one that held before.
+  settings(repoFile, {})
+  for (const value of [0, -1, 2.5, 'ten', '5', null, true, [4]]) {
+    settings(person, { retry: { backstop: value } })
+    const reason = afterDifferent(10) ?? 'let through'
+    assert.match(reason, /and the backstop is 10, so it is not tried again/, `${JSON.stringify(value)} is not a backstop, so ten holds`)
+    assert.ok(reason.includes(`${person} sets "retry.backstop" to ${JSON.stringify(value)}, which is neither a whole number of 1 or more nor "off", so it was ignored.`), reason)
+  }
+  settings(person, { retry: { backstp: 99 } })
+  assert.ok((afterDifferent(10) ?? 'let through').includes(`${person} has "retry.backstp", which is not a setting, so it does nothing. The settings are "retry.limit" and "retry.backstop".`), 'a mistyped key sets nothing, and the refusal names both settings')
+  assert.ok(logged(box).some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.backstp"')), 'what was wrong is in the error log as well')
 })
 
 test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {

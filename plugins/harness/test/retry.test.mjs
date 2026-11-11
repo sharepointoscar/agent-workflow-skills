@@ -345,7 +345,7 @@ test('a limit that cannot be used never loosens anything: the limit that held be
   settings(person, { retry: { limt: 9 } })
   const mistyped = session.bash('ls /nonexistent')
   assert.equal(mistyped.refused, true, 'a mistyped key sets nothing')
-  assert.ok(mistyped.reason.includes(`${person} has "retry.limt", which is not a setting, so it does nothing. The only one is "retry.limit".`), mistyped.reason)
+  assert.ok(mistyped.reason.includes(`${person} has "retry.limt", which is not a setting, so it does nothing. The settings are "retry.limit" and "retry.backstop".`), mistyped.reason)
 
   settings(person, '{ "retry": { "limit": "off" }')
   const broken = session.bash('ls /nonexistent')
