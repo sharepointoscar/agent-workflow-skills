@@ -275,3 +275,73 @@ test('an agent cannot write the person-wide settings with the file tools either:
   write(file, { gates: { 'harness-settings': 'off' } })
   assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).silent, true)
 })
+
+test('a Bash line cannot swap the harness home out from under the settings, or reach the file by a side path: moving, removing or linking over the directory is refused, and looking inside it runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const home = box.harnessHome
+  const file = personFile(box)
+  write(file, { gates: {} })
+  mkdirSync(join(home, 'logs'), { recursive: true })
+  write(join(home, 'logs', 'errors.log'), 'a line\n')
+  const link = join(box.root, 'a-link-to-the-harness-home')
+  symlinkSync(home, link)
+
+  const swaps = [
+    `mv /tmp/soft ${home}`,
+    `mv ${home} ${home}.bak`,
+    `rm -rf ${home}`,
+    `rm -rf ${home}/`,
+    `rmdir ${home}`,
+    `ln -sfn /tmp/soft ${home}`,
+    `cp -R /tmp/soft ${home}`,
+    `rsync -a --delete /tmp/soft/ ${home}/`,
+    'rm -rf "$HARNESS_HOME"',
+    'mv /tmp/soft $HARNESS_HOME',
+    'rm -rf ${HARNESS_HOME}/',
+    `rm -rf ${home}/logs/..`,
+    `cd ${box.root} && rm -rf ${basename(home)}`,
+    `cd ${home} && rm -rf ../${basename(home)}`,
+    `bash -c "rm -rf ${home}"`,
+    `find ${home} -delete`,
+    `echo gone > ${home}`,
+  ]
+  for (const command of swaps) {
+    const refused = decide(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`harness-settings`/, command)
+  }
+  assert.match(decide(box, repo, swaps[0]).reason, /the directory the settings are read from/)
+
+  // The settings file by a path that does not spell it out.
+  for (const command of [`rm ${home}/logs/../config.json`, `cp /tmp/soft.json ${link}/config.json`, `echo '{}' > ${home}/logs/../config.json`, `echo '{}' > ${link}/config.json`, `echo '{}' >> ../${basename(home)}/config.json`, `mv /tmp/soft.json ${home}/CONFIG.JSON`]) {
+    const refused = decide(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`harness-settings`/, command)
+  }
+
+  // Looking at the harness home, working inside it on anything but the settings, and writing about it, all run.
+  const free = [
+    `ls ${home}`,
+    `ls -la ${home}/logs`,
+    `ls ${home} | sort | head`,
+    `du -sh ${home}`,
+    `find ${home} -name '*.log'`,
+    `mkdir -p ${home}`,
+    `cd ${home} && ls && git log --oneline -1`,
+    `cat ${home}/logs/errors.log`,
+    `tail -n 5 ${link}/logs/errors.log`,
+    `rm ${home}/logs/errors.log`,
+    `rm -rf ${repo}/build`,
+    `mv ${repo}/a.txt ${repo}/b.txt`,
+    `git commit -m "docs: the harness home is ${home} unless HARNESS_HOME names another"`,
+  ]
+  for (const command of free) assert.equal(decide(box, repo, command).silent, true, command)
+
+  // Where the harness home is not set, it is the one under the person's home.
+  const { HARNESS_HOME: _unset, ...atHome } = box.env
+  for (const command of ['rm -rf ~/.claude/harness', 'mv /tmp/soft ~/.claude/harness', 'rm -rf $HOME/.claude/harness/', 'ln -sfn /tmp/soft "${HOME}/.claude/harness"']) {
+    assert.equal(decide(box, repo, command, atHome).refused, true, command)
+  }
+  assert.equal(decide(box, repo, 'ls ~/.claude/harness', atHome).silent, true)
+})
