@@ -97,7 +97,8 @@ test('an argument a state tool cannot use is refused with what to send instead, 
 
   const unknown = callTool(box, repo, 'forget', {})
   assert.equal(unknown.error.code, -32602, 'a tool the server does not have is a protocol error')
-  assert.match(unknown.error.message, /^There is no tool called "forget"\. The tools are: record, show/)
+  // Ruling of 2026-11-11 on resolving adds the resolve tool.
+  assert.match(unknown.error.message, /^There is no tool called "forget"\. The tools are: record, resolve, show\./)
   assert.deepEqual(box.files().filter((file) => file.startsWith('state/')), [], 'nothing was recorded')
 })
 
