@@ -13,7 +13,9 @@
  *   `update-ref refs/heads/<default>`, `branch -f <default>` (and `-M` and
  *   `-C` onto it, which force it too), and `fetch . <src>:<default>`.
  *
- * `git pull` brings the default branch level with its remote, and runs.
+ * `git pull` brings the default branch level with its remote, and runs. So
+ * does the first commit of a repository that has no commits yet: every branch
+ * starts from it, so there is no other branch to make it on.
  *
  * The whole line is judged before any of it runs, so the branch is the one an
  * earlier `checkout` or `switch` on the same line leaves the repository on,
@@ -224,6 +226,7 @@ export function landsOnDefaultBranch(calls) {
   const defaultOf = (root) => remember(defaults, root, () => readDefaultBranch(root))
   const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
   const moves = new Map() // work tree → every branch this line has left it on so far, in order, which is what `-` goes back through
+  const landedIn = new Set() // work trees an earlier command of this line has already added to
   const findings = []
 
   for (const { call, lands } of judged) {
@@ -259,7 +262,10 @@ export function landsOnDefaultBranch(calls) {
       findings.push({ rule: RULE, found: `${call.shown} (which moves \`${name}\`, the default branch of ${root}: ${source})`, instead: LEAVE_IT })
     } else if (lands.onCurrent) {
       const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+      const first = !landedIn.has(root)
+      landedIn.add(root)
       if (branch !== name) return
+      if (call.subcommand === 'commit' && first && git(root, 'rev-list', '--all', '--max-count=1') === '') return // the repository's first commit
       // What is true of the repository: on the default branch now, or moved there by this line while it is still on another branch.
       const state = leftOn.has(root) ? `which an earlier command on this line moves to \`${name}\`` : `which is on \`${name}\``
       const where = call.dirRead ? `in ${root}, ${state}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, ${state}`
