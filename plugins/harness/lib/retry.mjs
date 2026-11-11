@@ -161,6 +161,14 @@ const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slic
  * - colour and cursor codes (ANSI escape sequences) are left out;
  * - a path under a temporary folder, `/tmp`, `/var/tmp` or `/var/folders`,
  *   with or without `/private` in front, is `<tmp>`, as far as the path goes;
+ * - a UUID is `<id>`, and so is a run of 12 or more hexadecimal digits that
+ *   has both a digit and a letter in it: a request id, a digest, a container
+ *   id. A tool makes these up for each run, and an agent that gets the same
+ *   refusal from a service with a new request id each time is failing the
+ *   same way. Twelve, because that is the shortest id tools print that is
+ *   new each run (a container's); a commit's short id is 7 and does not
+ *   change from run to run. Both a digit and a letter, so that a count of
+ *   many digits and a word of the letters a to f stay what they are;
  * - a number written `0x…` is `<addr>`;
  * - a date, a clock time, or one after the other, is `<time>`;
  * - a duration, which is a number and a unit of time from `ns` to `hours`,
@@ -171,14 +179,17 @@ const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slic
  *
  * Everything else is the error: its words, the exit code, the names of files,
  * line numbers, counts. This recognises a failure that came back. It does not
- * understand one, and it is not meant to: an error that prints something new
- * every time (a random port, a request id) is a new error every time.
+ * understand one, and it is not meant to: an error that prints something else
+ * new every time (a random port, an id in another form, a time with no unit)
+ * is a new error every time.
  */
 const UNIT_OF_TIME = '(?:ns|µs|μs|us|ms|secs?|seconds?|mins?|minutes?|hrs?|hours?|[smh])'
 const AMOUNT_OF_TIME = `\\d+(?:[.,]\\d+)?[ \\t]?${UNIT_OF_TIME}`
 const NOISE = [
   [/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g, ''],
   [/(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s"'`<>()[\]{},;:]*/g, '<tmp>'],
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>'],
+  [/\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{12,}\b/gi, '<id>'],
   [/\b0x[0-9a-f]+\b/gi, '<addr>'],
   [/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g, '<time>'],
   [/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?/g, '<time>'],
