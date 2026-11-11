@@ -521,3 +521,25 @@ test('a person who asks for a task\'s receipt from its checkout is told where wo
   assert.ok(compared.stderr.startsWith(`No receipt for #7 in github.com/acme/tools under ${box.harnessHome}`), compared.stderr)
   assert.ok(compared.stderr.includes(`filed without a host at ${filed}`), compared.stderr)
 })
+
+test('the README tells a person which branch a task line may name, what "no receipt" says of work filed without a host, that a file holding no receipt is called damaged, what a lock that cannot be removed says, and what a refused test command counts as', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
+  for (const needle of [
+    // A HARNESS-TASK line.
+    'The branch of a line is a name git lets a branch have',
+    // Work filed without a host, asked for from the checkout.
+    '`/harness:receipt` in a checkout does not show it as that repository\'s receipt, and says where it is',
+    // A file that is there and is not a receipt.
+    'A file that is there and holds no receipt, `null` for one, is called damaged, by its path',
+    // A lock that is over and cannot be removed.
+    'A lock that is over and cannot be removed is not waited for either',
+    // A refused command is no test run and no attempt, and who refuses in a headless session.
+    'A test command the person refused at the permission prompt never ran, so it is no test run of any result',
+    'A refused call is no attempt, so the same call made once it is allowed is no retry',
+    'In a headless session nobody is asked',
+  ]) {
+    assert.ok(section.includes(needle), `the section says: ${needle}`)
+  }
+})
