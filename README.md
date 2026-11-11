@@ -675,8 +675,12 @@ given. Put the state in a subagent's brief when it needs it.
 
 Four things here look wrong and aren't:
 
-**A branch with no state adds nothing to the session.** No state file means nothing is put into the
-context and nothing is logged, because nothing went wrong.
+**A task with no state yet gets one line, and `main` gets nothing.** A session on a branch named
+for an issue or a feature number, or on a task a `HARNESS-TASK` line names, that has no state file
+yet is given one line: no state is recorded yet for the task, and the
+`mcp__plugin_harness_state__record` tool records it. Nothing is written and nothing is logged,
+because nothing went wrong. A branch named for neither, `main` or `chore/tidy-docs`, adds nothing,
+so a session on `main` is not reminded every time it starts.
 
 **A detached HEAD is said in one sentence, not logged.** A session that starts on a detached HEAD
 with no `HARNESS-TASK` line is told that no branch names the task and that the state of the work is

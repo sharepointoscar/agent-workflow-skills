@@ -497,6 +497,14 @@ export function renderUnreadable({ ctx, task, file, reason }) {
 }
 
 /**
+ * The one line a session on a task with no state yet is given: the tool to
+ * record with, so the record is started as the work goes on.
+ */
+export function renderReminder({ ctx, task }) {
+  return `No state is recorded yet for ${taskLabel({ task: oneLine(task.key), issue: task.issue, branch: task.branch ? oneLine(task.branch) : null })} in ${oneLine(ctx.name)}: record the step, the decisions, the failures and what waits for a person's approval with the \`${RECORD_TOOL}\` tool as the work goes on, and the next session on this task is handed them.`
+}
+
+/**
  * The first lines of the record as it is read: the task by number, title and
  * use case. `issue` is what GitHub said now, or `null` when it was not
  * asked; the title the record holds is shown when GitHub was not asked or

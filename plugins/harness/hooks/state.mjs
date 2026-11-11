@@ -20,8 +20,10 @@
  * a call may go ahead.
  *
  * It can never keep a session from starting or a call from being made.
- * Whatever happens it exits 0. A branch with no state file adds nothing and
- * logs nothing. A state file that cannot be read is not passed over in
+ * Whatever happens it exits 0. A task with no state file yet is given one
+ * line naming the tool to record with, when it is an issue, a feature or a
+ * task a `HARNESS-TASK` line names; any other branch adds nothing. Neither
+ * logs anything. A state file that cannot be read is not passed over in
  * silence, which would look like no state at all: the agent is told the file
  * could not be read. Any other failure is one line in
  * `<harness home>/logs/errors.log`.
@@ -33,7 +35,7 @@
 
 import { harnessHome, logError } from '../lib/home.mjs'
 import { readHookInput } from '../lib/hook.mjs'
-import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderUnreadable, statePath } from '../lib/state.mjs'
+import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
 import { NoPlace, placeOf } from '../lib/state-place.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
 
@@ -50,11 +52,13 @@ function stateContext(cwd, transcriptPath) {
     // Outside any repository there is no task to have state; a detached HEAD is said, not logged: nothing went wrong.
     return error.reason === 'detached' ? DETACHED_AT_START : null
   }
-  const { ctx, task } = place
+  const { ctx, task, line } = place
   const file = statePath(harnessHome(), ctx.name, task.key)
   try {
     const state = readState(file)
-    return state ? renderContext(state) : null
+    if (state) return renderContext(state)
+    // A task with no state yet: one line naming the tool, on a branch named for an issue or a feature, or for a task a line names. Not on main.
+    return line || task.issue !== null || task.feature !== null ? renderReminder({ ctx, task }) : null
   } catch (error) {
     if (!(error instanceof UnreadableState)) throw error
     logError('state', error, { event: 'SessionStart', file })
