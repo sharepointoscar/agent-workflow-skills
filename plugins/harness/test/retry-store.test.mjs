@@ -373,3 +373,51 @@ test('a failure counts toward the limit only when its error is the same as the o
   for (let n = 1; n <= 6; n += 1) fail(box, { ...lint, id: `toolu_lint_${n}` }, 1, n % 2 ? total : tax)
   assert.equal(tell(box, asked({ ...lint, id: 'toolu_lint_next' })), null, 'six failures that alternate between two errors stop nothing')
 })
+
+test('the same error is the same failure whatever its timings, dates, temporary paths, process ids, addresses and colours, and anything else that differs makes it another error', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const ESC = '\u001b'
+  /** One failing test run as a runner prints it. Everything passed in here changes from run to run without the failure changing. */
+  const run = ({ red = '', plain = '', took, folder, address, date, clock, pid, total, real }, change = (text) => text) =>
+    change(
+      [
+        'Exit code 1',
+        `${red}FAIL${plain} cart.test.js (${took})`,
+        '  expected total 12, received 10',
+        `    at ${folder}/cart.test.js:14:7`,
+        `    at Object.<anonymous> (${address})`,
+        `[${date}T${clock}.123Z] worker pid ${pid} exited, process ${pid + 1} killed`,
+        'Tests: 1 failed, 3 passed',
+        `Time: ${total}, started ${clock}`,
+        `real ${real}`,
+      ].join('\n'),
+    )
+  const first = { red: `${ESC}[31m`, plain: `${ESC}[0m`, took: '12 ms', folder: '/tmp/jest_a1b2', address: '0x7ffee4a1b2c0', date: '2026-11-11', clock: '10:00:01', pid: 4242, total: '1.92 s', real: '0m1.920s' }
+  const second = { red: `${ESC}[1;31m`, plain: `${ESC}[0m`, took: '15ms', folder: '/private/var/folders/x9/abc123/T/jest_zz', address: '0x10fe22c40', date: '2026-11-12', clock: '23:59:59', pid: 977, total: '2.07 seconds', real: '0m2.070s' }
+  const third = { took: '1 min 9 sec', folder: '/var/tmp/run-77', address: '0X0', date: '2027-01-02', clock: '00:00:00', pid: 31337, total: '69.3s', real: '1m9.300s' }
+
+  const call = { cwd: repo, command: 'npm test', id: 'toolu_noise' }
+  ;[first, second, third].forEach((noise, n) => fail(box, { ...call, id: `toolu_noise_${n}` }, 1, run(noise)))
+  assert.equal(Object.values(counts(box).commands)[0].failures, 3, 'three runs that differ only in when, where and how fast they ran are one failure three times')
+  assert.match(tell(box, asked({ ...call, id: 'toolu_noise_next' })), /3 identical attempts at this command have failed/, 'so the fourth attempt is refused')
+
+  const real = {
+    'the line the error is on': (text) => text.replace('cart.test.js:14:7', 'cart.test.js:15:7'),
+    'how many tests failed': (text) => text.replace('1 failed, 3 passed', '2 failed, 2 passed'),
+    'the exit code': (text) => text.replace('Exit code 1', 'Exit code 2'),
+    'what was expected': (text) => text.replace('expected total 12', 'expected total 13'),
+    'which file failed': (text) => text.replaceAll('cart.test.js', 'tax.test.js'),
+  }
+  Object.entries(real).forEach(([what, change], n) => {
+    const sessionId = `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const here = { ...call, sessionId }
+    fail(box, { ...here, id: `toolu_real_${n}_a` }, 1, run(first))
+    fail(box, { ...here, id: `toolu_real_${n}_b` }, 1, run(second))
+    const changed = run(third, change)
+    assert.notEqual(changed, run(third), `${what}: the run under test differs from the others in that`)
+    fail(box, { ...here, id: `toolu_real_${n}_c` }, 1, changed)
+    assert.equal(Object.values(counts(box, sessionId).commands)[0].failures, 1, `${what}: a failure that differs in it is another failure, the first of its kind`)
+    assert.equal(tell(box, asked({ ...here, id: `toolu_real_${n}_next` })), null, `${what}: so the next attempt is let through`)
+  })
+})
