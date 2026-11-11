@@ -467,6 +467,73 @@ which lets the action proceed and logs if the handler breaks, and the answers a 
 `pass()`. `lib/config.mjs` has `loadConfig(cwd)`, the two settings files merged into one object,
 with a top-level key for each concern.
 
+### The retry limit
+
+An agent that runs a failed command again, unchanged, is not trying anything new. The harness counts
+every failure of a Bash command, for the session and its subagents together, and once the same
+command has failed three times it refuses the next identical attempt before it runs. The agent reads
+this where the command's output would have been:
+
+```
+Refused by the harness: this command was not run.
+
+Retry limit: 3 identical attempts at this command have failed in this session, and the limit is 3, so it is not tried again.
+Command: ls /nonexistent
+Last error: Exit code 1 ls: /nonexistent: No such file or directory
+Instead: change approach, or stop and escalate to a person with the command, the error and what you have tried. The same command reworded is not a change of approach.
+```
+
+A refused attempt is not a failure, so every further identical attempt is refused the same way. A
+success of the command starts its count again. A new session starts at zero.
+
+**The same command** is the same line in the same directory, whatever its spacing outside quotes.
+`ls  x` and `ls x` are one command; `ls "a  b"` and `ls "a b"` are two; `npm test` in `api/` and
+`npm test` in `web/` are two. When another plugin's hook rewrites a command before it runs, as `rtk`
+turns `ls x` into `rtk ls x`, the command is counted as it ran and recognised whichever way it is
+typed next, and the refusal adds a `Ran as:` line under `Command:`.
+
+**The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
+`"off"`:
+
+```json
+{ "retry": { "limit": 3 } }
+```
+
+It is read each time a command that has failed before is asked for again, so a change holds at once.
+A repository's `.claude/harness.json` can lower the limit for that repository and can never raise it
+or switch it off, because it is a file an agent working there can write. A setting that cannot be
+used leaves the limit where it was: a repository asking for more, a value that is not a limit, a
+mistyped key, a file that is not JSON. The next refusal says what was not used and tells the agent to
+tell you.
+
+**To let a stopped command run again** in the same session, raise `retry.limit` in
+`~/.claude/harness/config.json`, or delete the session's record.
+
+**The record** of a session is one file, `~/.claude/harness/retry/<session>.json`, readable by you
+alone; nothing is written in the repository. It keeps the first 240 characters of each command and
+the first 300 of its last error, for the hundred commands that failed most recently. Records of
+sessions that made no Bash call for more than a week are removed when a new session makes its first.
+
+Things that look wrong and aren't, for the retry limit:
+
+- **"PreToolUse:Bash hook error:" in front of the refusal.** That is how Claude Code announces a
+  hook that refused a call. The hook worked.
+- **A test command is refused although the code changed in between.** Only the command line is
+  compared, not what it runs against. `npm test` that failed three times in a row stays stopped
+  until a person lets it run again; the agent is meant to run something narrower, or to ask.
+- **A subagent is refused a command it never ran.** The count is the session's: three failures by
+  the session and its subagents, in any mix, stop the command for all of them.
+- **A command with one more flag runs.** `npm test` and `npm test 2>&1` are two commands. The limit
+  stops a loop; it does not stop an agent that rewords on purpose, which the refusal tells it not to
+  do.
+- **A read or an edit that fails the same way again and again is not stopped.** Only Bash commands
+  are counted.
+- **A session resumed after more than a week can start at zero.** Its record is removed as soon as
+  a new session makes a Bash call.
+- **Nothing was refused when the hook broke, or when the record was damaged.** A retry hook that
+  cannot count lets the command run and writes why to `~/.claude/harness/logs/errors.log`. A record
+  it cannot read is started again from zero.
+
 ### Settings
 
 | Environment variable | Does | Default |
