@@ -14,7 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -28,10 +28,11 @@ let calls = 0
  * the agent reads, or `ran` with the real process result. `rewrite` stands in
  * for another plugin's hook that changes the command before it runs: the hook
  * under test is asked about the command as typed and told about it as it ran,
- * which is what Claude Code does.
+ * which is what Claude Code does. `tell(event, fields)` hands the hook one
+ * event as it is and returns what the hook printed.
  */
 function claude(box, cwd, { sessionId = SESSION, agentId = null, rewrite = (command) => command } = {}) {
-  const tell = (event, command, toolUseId, at, more = {}) => {
+  const tell = (event, fields, at = cwd) => {
     const payload = {
       session_id: sessionId,
       transcript_path: join(box.projects, 'project', `${sessionId}.jsonl`),
@@ -41,20 +42,20 @@ function claude(box, cwd, { sessionId = SESSION, agentId = null, rewrite = (comm
       effort: { level: 'medium' },
       ...(agentId ? { agent_id: agentId, agent_type: 'general-purpose' } : {}),
       hook_event_name: event,
-      tool_name: 'Bash',
-      tool_input: { command, description: 'under test' },
-      tool_use_id: toolUseId,
-      ...more,
+      ...fields,
     }
     const hook = spawnSync(process.execPath, [RETRY_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: at })
     assert.equal(hook.status, 0, `the hook exits 0 whatever it decides; stderr: ${hook.stderr}`)
     return hook.stdout
   }
 
+  const call = (command, toolUseId) => ({ tool_name: 'Bash', tool_input: { command, description: 'under test' }, tool_use_id: toolUseId })
+
   return {
+    tell,
     bash(command, { in: at = cwd } = {}) {
       const toolUseId = `toolu_under_test_${++calls}`
-      const answer = tell('PreToolUse', command, toolUseId, at)
+      const answer = tell('PreToolUse', call(command, toolUseId), at)
       const decision = answer ? JSON.parse(answer).hookSpecificOutput : null
       if (decision?.permissionDecision === 'deny') return { refused: true, reason: decision.permissionDecisionReason, ran: null }
       assert.equal(answer, '', 'a command that is let through gets no answer at all from the hook')
@@ -65,8 +66,8 @@ function claude(box, cwd, { sessionId = SESSION, agentId = null, rewrite = (comm
       const duration_ms = Date.now() - started
       const said =
         ran.status === 0
-          ? tell('PostToolUse', line, toolUseId, at, { tool_response: { stdout: ran.stdout, stderr: ran.stderr, interrupted: false, isImage: false, noOutputExpected: false }, duration_ms })
-          : tell('PostToolUseFailure', line, toolUseId, at, { error: `Exit code ${ran.status}\n${ran.stderr.trim()}`, is_interrupt: false, duration_ms })
+          ? tell('PostToolUse', { ...call(line, toolUseId), tool_response: { stdout: ran.stdout, stderr: ran.stderr, interrupted: false, isImage: false, noOutputExpected: false }, duration_ms }, at)
+          : tell('PostToolUseFailure', { ...call(line, toolUseId), error: `Exit code ${ran.status}\n${ran.stderr.trim()}`, is_interrupt: false, duration_ms }, at)
       assert.equal(said, '', 'the hook only records how a command ended: it prints nothing')
       return { refused: false, reason: null, ran }
     },
@@ -80,6 +81,12 @@ const settings = (path, content) => {
 }
 const personFile = (box) => join(box.harnessHome, 'config.json')
 const repoFile = (repo) => join(repo, '.claude', 'harness.json')
+
+/** Every line of the harness error log, parsed; empty when nothing was logged. */
+const logged = (box) => {
+  const log = join(box.harnessHome, 'logs', 'errors.log')
+  return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+}
 
 /** Ask for `command` `times` times and require that each attempt ran and failed. */
 function failing(session, command, times, options) {
@@ -353,6 +360,65 @@ test('a limit that cannot be used never loosens anything: the limit that held be
   assert.match(fifth.reason, /4 identical attempts .* the limit is 4/)
   assert.ok(fifth.reason.includes(`${repoFile(repo)} sets "retry.limit" to 0, which is neither a whole number of 1 or more nor "off", so it was ignored.`), fifth.reason)
 
-  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-  assert.ok(log.some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.limt"')), 'what was wrong is in the error log as well')
+  assert.ok(logged(box).some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.limt"')), 'what was wrong is in the error log as well')
+})
+
+test('a tool that is not Bash is left alone: a read that fails the same way three times is not counted, and the fourth is not refused', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  const read = (n) => ({ tool_name: 'Read', tool_input: { file_path: '/nonexistent/file.txt' }, tool_use_id: `toolu_read_${n}` })
+
+  for (const n of [1, 2, 3, 4]) {
+    assert.equal(session.tell('PreToolUse', read(n)), '', `read ${n} is not refused`)
+    assert.equal(session.tell('PostToolUseFailure', { ...read(n), error: 'File does not exist.', is_interrupt: false, duration_ms: 4 }), '')
+  }
+  assert.deepEqual(box.files(), [], 'nothing was counted: the harness home holds no file at all')
+})
+
+test('a command that was interrupted did not fail: an interruption is not counted', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  // `is_interrupt` is the field the hooks reference gives for a failure that
+  // reached Claude Code as an abort; it was not provoked live.
+  const call = (n) => ({ tool_name: 'Bash', tool_input: { command: 'ls /nonexistent' }, tool_use_id: `toolu_interrupted_${n}` })
+
+  for (const n of [1, 2, 3]) {
+    assert.equal(session.tell('PreToolUse', call(n)), '')
+    assert.equal(session.tell('PostToolUseFailure', { ...call(n), error: 'The command was interrupted.', is_interrupt: true, duration_ms: 900 }), '')
+  }
+
+  failing(session, 'ls /nonexistent', 3)
+  const next = session.bash('ls /nonexistent')
+  assert.equal(next.refused, true)
+  assert.match(next.reason, /3 identical attempts at this command have failed/, 'only the three real failures were counted')
+})
+
+test('a retry hook that cannot do its work lets the command run, and says why in the error log', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  mkdirSync(box.harnessHome, { recursive: true })
+  writeFileSync(join(box.harnessHome, 'retry'), 'a file where the folder of counts should be\n')
+
+  // `bash` requires of every hook run that it exits 0 and, unless it refuses, prints nothing.
+  failing(session, 'ls /nonexistent', 5)
+  const log = logged(box)
+  assert.ok(log.length >= 5, 'each time it could not count, it said so')
+  assert.ok(log.every((entry) => entry.hook === 'retry'), JSON.stringify(log[0]))
+
+  const before = log.length
+  const inputs = ['this is not JSON', '[]', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls /nonexistent' }, cwd: repo })]
+  for (const input of inputs) {
+    const hook = spawnSync(process.execPath, [RETRY_HOOK], { input, env: box.env, encoding: 'utf8', cwd: repo })
+    assert.equal(hook.status, 0, input)
+    assert.equal(hook.stdout, '', input)
+  }
+  assert.equal(logged(box).length, before + inputs.length, 'input that is not an event, or names no session, is logged and let through')
+
+  for (const tool_input of [{}, { command: '' }, { command: '   ' }, { command: 42 }]) {
+    assert.equal(session.tell('PreToolUse', { tool_name: 'Bash', tool_input, tool_use_id: 'toolu_no_command' }), '', JSON.stringify(tool_input))
+  }
+  assert.equal(logged(box).length, before + inputs.length, 'a Bash call with no command line is nothing to count and nothing to log')
 })
