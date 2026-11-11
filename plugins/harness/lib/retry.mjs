@@ -2,11 +2,17 @@
  * How often a session has failed the same command, and what an agent is told
  * when that is too often.
  *
- * An agent that runs a failed command again, unchanged, is not trying anything
- * new. Each failure of a Bash command is counted, and once a command has
- * failed as often as the limit allows, the next identical attempt is refused
- * before it runs: the agent is told to change approach or to escalate to a
- * person.
+ * An agent that runs a failed command again, unchanged, and gets the same
+ * error, is not trying anything new. Each failure of a Bash command is
+ * counted, and once a command has failed with the same error as often as the
+ * limit allows, the next identical attempt is refused before it runs: the
+ * agent is told to change approach or to escalate to a person.
+ *
+ * Failing the same way is the same command and the same error. A failure
+ * whose error differs from the one before it starts that command's count
+ * again at one: an agent that runs its tests after every edit runs one
+ * command line many times, and as long as the error keeps changing it is
+ * getting somewhere.
  *
  * The counts of one session are one file, `<harness home>/retry/<session>.json`.
  * The session's own agent and its subagents count into the same file, because
@@ -121,6 +127,12 @@ function canonical(command) {
 /** What a command is counted under: the directory it is started in and its compared form. */
 const commandId = (cwd, command) => sha256(`${cwd}\0${canonical(command)}`).slice(0, 32)
 
+/**
+ * What two failures have in common when they are the same failure: their
+ * error text, with every run of whitespace read as one space.
+ */
+const errorId = (error) => sha256(String(error ?? '').replace(/\s+/g, ' ').trim()).slice(0, 32)
+
 const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {} })
 
 const isCount = (entry) =>
@@ -131,6 +143,7 @@ const isCount = (entry) =>
   entry.typed_as.every((typed) => typeof typed === 'string') &&
   Number.isSafeInteger(entry.failures) &&
   entry.failures >= 1 &&
+  typeof entry.error_id === 'string' &&
   typeof entry.last_error === 'string'
 const isAttempt = (attempt) => isPlainObject(attempt) && typeof attempt.typed === 'string' && typeof attempt.cwd === 'string'
 
@@ -255,8 +268,9 @@ function settle(counts, toolUseId) {
 
 /**
  * What is on record for the command an agent is asking for: `{ cwd, command,
- * typed_as, failures, last_error, last_failed }`, or `null` when it has not
- * failed in this session.
+ * typed_as, failures, error_id, last_error, last_failed }`, or `null` when it
+ * has not failed in this session. `failures` is how many times in a row it
+ * has failed with its last error.
  */
 export function failed({ sessionId, cwd, command }) {
   return find(look(countsFile(sessionId)), commandId(cwd, command))
@@ -275,17 +289,21 @@ export function rememberAttempt({ sessionId, toolUseId, cwd, command }) {
 }
 
 /**
- * Count one failure of `command`, the line as it ran. Hooks of one session
- * run as separate processes and several may report a failure at the same
- * moment, so the count is read, raised and written back under the file's lock.
+ * Count one failure of `command`, the line as it ran: one more when its
+ * error is the same as that of the failure before it, and the first of a new
+ * count when it is not. Hooks of one session run as separate processes and
+ * several may report a failure at the same moment, so the count is read,
+ * raised and written back under the file's lock.
  */
 export function recordFailure({ sessionId, toolUseId, cwd, command, error }) {
   change(sessionId, (counts) => {
     const attempt = settle(counts, toolUseId)
     const place = attempt?.cwd ?? cwd
     const ran = commandId(place, command)
-    const entry = counts.commands[ran] ?? { cwd: place, command: brief(command, SHOWN_COMMAND), typed_as: [], failures: 0, last_error: '', last_failed: null }
-    entry.failures += 1
+    const same = errorId(error)
+    const entry = counts.commands[ran] ?? { cwd: place, command: brief(command, SHOWN_COMMAND), typed_as: [], failures: 0, error_id: same, last_error: '', last_failed: null }
+    entry.failures = entry.error_id === same ? entry.failures + 1 : 1
+    entry.error_id = same
     entry.last_error = brief(error, SHOWN_ERROR)
     entry.last_failed = new Date().toISOString()
     if (attempt && attempt.typed !== ran && !entry.typed_as.includes(attempt.typed)) entry.typed_as = [...entry.typed_as, attempt.typed].slice(-KEPT_TYPED)
