@@ -163,3 +163,37 @@ test('on a detached HEAD no state is recorded for a task and none is handed to a
   assert.equal(entry.hook, 'state')
   assert.match(entry.error, /HEAD is on no branch/, 'the reason is in the log')
 })
+
+test('the HARNESS-TASK line is read from the first line of a prompt or brief, in two forms: an issue, or a branch for work with no issue', async () => {
+  const { parseTaskLine } = await import('../lib/task.mjs')
+  assert.equal(typeof parseTaskLine, 'function')
+  const rows = [
+    ['HARNESS-TASK acme/tools#7', { repo: 'acme/tools', issue: 7 }],
+    ['HARNESS-TASK acme/tools#7\n\nThe brief goes on.', { repo: 'acme/tools', issue: 7 }],
+    ['\n  HARNESS-TASK acme/tools#7  \nmore', { repo: 'acme/tools', issue: 7 }],
+    ['`HARNESS-TASK acme/tools#7`', { repo: 'acme/tools', issue: 7 }],
+    ['**HARNESS-TASK acme/tools#7**', { repo: 'acme/tools', issue: 7 }],
+    ['HARNESS-TASK tools#7', { repo: 'tools', issue: 7 }],
+    ['HARNESS-TASK my.org/my_repo-2#123456', { repo: 'my.org/my_repo-2', issue: 123456 }],
+    ['HARNESS-TASK acme/tools@chore/tidy-docs', { repo: 'acme/tools', branch: 'chore/tidy-docs' }],
+    ['HARNESS-TASK tools@release/2026-11', { repo: 'tools', branch: 'release/2026-11' }],
+    // Not a task line at all.
+    ['Build the fix.', null],
+    ['Build it.\nHARNESS-TASK acme/tools#7', null],
+    ['The line is HARNESS-TASK acme/tools#7', null],
+    ['HARNESS-TASKS acme/tools#7', null],
+    ['', null],
+    [null, null],
+    // A task line that is not in either form.
+    ['HARNESS-TASK', { malformed: 'HARNESS-TASK' }],
+    ['HARNESS-TASK tools 7', { malformed: 'HARNESS-TASK tools 7' }],
+    ['HARNESS-TASK acme/tools#0', { malformed: 'HARNESS-TASK acme/tools#0' }],
+    ['HARNESS-TASK acme/tools#7 and more', { malformed: 'HARNESS-TASK acme/tools#7 and more' }],
+    ['HARNESS-TASK acme/tools/extra#7', { malformed: 'HARNESS-TASK acme/tools/extra#7' }],
+    ['HARNESS-TASK ../..#7', { malformed: 'HARNESS-TASK ../..#7' }],
+    ['HARNESS-TASK acme/tools@', { malformed: 'HARNESS-TASK acme/tools@' }],
+    ['HARNESS-TASK acme/tools@-x', { malformed: 'HARNESS-TASK acme/tools@-x' }],
+  ]
+  for (const [text, expected] of rows) assert.deepEqual(parseTaskLine(text), expected, JSON.stringify(text))
+  assert.equal(parseTaskLine(`HARNESS-TASK ${'x'.repeat(5000)}`).malformed.length <= 201, true, 'a line that is not in the form is quoted in the log at a length a person can read')
+})

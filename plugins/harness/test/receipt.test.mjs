@@ -878,3 +878,192 @@ test('a subagent that worked on a branch is still filed when the session that se
   assert.deepEqual(rolesIn(box, 'receipts/shop/8.json'), ['subagent'])
   assert.equal(logged(box).length, 1, 'the one thing that was not filed is logged once')
 })
+
+/**
+ * Bear's ruling of 2026-11-11 on where a subagent is filed: by the
+ * HARNESS-TASK line that opens its brief, else by the repository and branch
+ * its commits landed in, else by its directory as before.
+ *
+ * `orchestrated()` is the session seen live on 2.1.311: it runs in the
+ * repository `shop` and sends one subagent whose every transcript line still
+ * carries the session's directory and branch, though the subagent works in a
+ * worktree of another repository by absolute path.
+ */
+function orchestrated(box, { brief, calls = (sub) => sub, sessionPrompt = 'send a builder to the tools repository', sessionBranch = 'feat/3-orchestrate' }) {
+  const shop = box.repo('shop', sessionBranch)
+  const tools = box.repo('tools-checkout', 'main')
+  box.git(tools, 'remote', 'add', 'origin', 'https://github.com/acme/tools.git')
+  const worktree = join(box.root, 'tools.worktrees', '7-fix')
+  box.git(tools, 'worktree', 'add', '-q', '-b', 'wt/7-fix', worktree)
+
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: shop, branch: sessionBranch })
+  main.prompt(sessionPrompt).agent({ agentId: AGENT, agentType: 'general-purpose', prompt: brief }).write(paths.main)
+  const sub = new Transcript({ sessionId: SESSION, cwd: shop, branch: sessionBranch, agentId: AGENT, agentType: 'general-purpose' })
+  calls(sub.prompt(brief), { shop, tools, worktree }).say('built').write(paths.subagent(AGENT))
+
+  return {
+    shop,
+    tools,
+    worktree,
+    paths,
+    subagentStop: () => box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: shop, agentId: AGENT, agentType: 'general-purpose' })),
+    stop: () => box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })),
+  }
+}
+
+test('a subagent whose brief opens with a HARNESS-TASK line is filed under the repository and issue the line names, not under the session that sent it', (t) => {
+  const box = sandbox(t)
+  const session = orchestrated(box, {
+    brief: 'HARNESS-TASK acme/tools#7\n\nBuild the fix in the worktree, test first.',
+    calls: (sub, { worktree }) => sub.bash(`cd ${worktree} && npm test`, { result: 'all passing' }).read(join(worktree, 'note.txt')),
+  })
+
+  ended(session.subagentStop())
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'filed when the subagent stops, in the repository the line names')
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json', 'receipts/shop/3.json'])
+  const filed = box.readReceipt('receipts/acme/tools/7.json')
+  assert.deepEqual([filed.task, filed.issue, filed.repo, filed.remote], ['7', 7, 'acme/tools', 'acme/tools'])
+  assert.equal(filed.branch, 'wt/7-fix', 'the branch and commit are those of the checkout the subagent worked in')
+  assert.equal(filed.accepted_commit, box.git(session.worktree, 'rev-parse', 'HEAD'))
+  assert.deepEqual(filed.agents.map((a) => [a.role, a.agent_id]), [['subagent', AGENT]])
+  assert.deepEqual(filed.agents[0].files_read, { 'note.txt': 1 }, 'files are named from the root of that checkout')
+  assert.equal(filed.counts.tests_passed, 1)
+  assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'], 'the session keeps its own receipt, without the subagent')
+  assert.deepEqual(logged(box), [])
+
+  // The same stops again add nothing twice.
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json'), ['subagent'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'])
+})
+
+test('a HARNESS-TASK line can name a branch for work that has no issue, and a repository with no remote by its folder name', (t) => {
+  const cases = [
+    ['HARNESS-TASK acme/tools@chore/tidy-docs', 'receipts/acme/tools/chore%2Ftidy-docs.json', { task: 'chore/tidy-docs', issue: null }],
+    ['HARNESS-TASK acme/tools@fix/12-flaky', 'receipts/acme/tools/12.json', { task: '12', issue: 12 }],
+    ['HARNESS-TASK Acme/Tools#7', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['`HARNESS-TASK acme/tools#7`', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['\n\n  HARNESS-TASK acme/tools#7  ', 'receipts/acme/tools/7.json', { task: '7', issue: 7 }],
+    ['HARNESS-TASK shop#9', 'receipts/shop/9.json', { task: '9', issue: 9 }],
+  ]
+  for (const [line, file, { task, issue }] of cases) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief: `${line}\nDo the work.`, calls: (sub, { worktree }) => sub.bash(`git -C ${worktree} status --short`, { result: '' }) })
+    ended(session.subagentStop())
+    assert.deepEqual(box.receiptFiles(), [file], line)
+    const filed = box.readReceipt(file)
+    assert.deepEqual([filed.task, filed.issue], [task, issue], line)
+  }
+})
+
+test('work filed by a HARNESS-TASK line for a repository the agent never touched is still filed, saying the checkout was not found', (t) => {
+  const box = sandbox(t)
+  const session = orchestrated(box, { brief: 'HARNESS-TASK globex/elsewhere#21\nThink about it and report.', calls: (sub) => sub.bash('echo thinking', { result: 'thinking' }) })
+
+  ended(session.subagentStop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/globex/elsewhere/21.json'])
+  const filed = box.readReceipt('receipts/globex/elsewhere/21.json')
+  assert.deepEqual([filed.issue, filed.repo, filed.remote, filed.branch, filed.accepted_commit, filed.rollback_commit, filed.uncommitted_files], [21, 'globex/elsewhere', 'globex/elsewhere', null, null, null, null])
+  assert.match(filed.rollback_basis, /HARNESS-TASK/)
+  assert.equal(filed.counts.tool_calls, 1)
+  assert.match(box.command(session.shop, ['--offline', '--json']).stderr, /^No receipt yet for #3 in shop/, 'and nothing was filed under the session')
+})
+
+test('a subagent with no HARNESS-TASK line is filed by the repository and branch its commits landed in', (t) => {
+  const committed = {
+    'git -C': (worktree) => `git -C ${worktree} commit -q -m "fix: the total"`,
+    'cd, add and commit': (worktree) => `cd "${worktree}" && git add -A && git commit -q -F - <<'EOF'\nfix: the total\n\nnpm test passes now\nEOF`,
+  }
+  for (const [how, command] of Object.entries(committed)) {
+    const box = sandbox(t)
+    const session = orchestrated(box, {
+      brief: 'Build the fix in the tools worktree, test first.',
+      calls: (sub, { worktree }) => sub.bash(`cd ${worktree} && npm test`, { result: 'all passing' }).bash(command(worktree), { result: '' }),
+    })
+
+    ended(session.subagentStop())
+    ended(session.stop())
+
+    assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/wt%2F7-fix.json', 'receipts/shop/3.json'], `${how}: filed under the branch the commit landed on, in its repository`)
+    const filed = box.readReceipt('receipts/acme/tools/wt%2F7-fix.json')
+    assert.deepEqual([filed.task, filed.issue, filed.repo, filed.branch], ['wt/7-fix', null, 'acme/tools', 'wt/7-fix'], how)
+    assert.deepEqual(rolesIn(box, 'receipts/acme/tools/wt%2F7-fix.json'), ['subagent'], how)
+    assert.deepEqual(rolesIn(box, 'receipts/shop/3.json'), ['main'], how)
+  }
+})
+
+test('a commit that failed, or one made where the session is, does not move a subagent: with neither a line nor a commit elsewhere it stays under its directory', (t) => {
+  const stays = {
+    'a commit that failed': (sub, { worktree }) => sub.bash(`git -C ${worktree} commit -q -m "fix"`, { ok: false, result: 'nothing to commit, working tree clean' }),
+    'a commit in the session\'s own repository': (sub, { shop }) => sub.bash(`git -C ${shop} commit -q -m "fix"`, { result: '' }),
+    'a commit in a directory the command line does not spell out': (sub) => sub.bash('cd "$WORKTREE" && git commit -q -m "fix"', { result: '' }),
+    'no commit at all': (sub, { worktree }) => sub.bash(`git -C ${worktree} log --oneline -1`, { result: 'abc1234 chore: first commit' }),
+  }
+  for (const [what, calls] of Object.entries(stays)) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief: 'Build the fix.', calls })
+    ended(session.subagentStop())
+    ended(session.stop())
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/3.json'], what)
+    assert.deepEqual(rolesIn(box, 'receipts/shop/3.json').sort(), ['main', 'subagent'], what)
+  }
+})
+
+test('a HARNESS-TASK line that opens a session\'s first prompt files the session, and the subagents that worked in its directory, under the task it names', (t) => {
+  const box = sandbox(t)
+  const session = orchestrated(box, {
+    sessionPrompt: 'HARNESS-TASK acme/tools#7\nBuild the fix from here.',
+    brief: 'Look at the worktree and report.',
+    calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')),
+  })
+
+  ended(session.subagentStop())
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], 'nothing is filed under the branch the session happened to be on')
+  assert.deepEqual(rolesIn(box, 'receipts/acme/tools/7.json').sort(), ['main', 'subagent'])
+  assert.equal(box.readReceipt('receipts/acme/tools/7.json').counts.user_prompts, 1)
+})
+
+test('a HARNESS-TASK line files work done on a detached HEAD, which nothing else does', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  box.git(repo, 'checkout', '-q', '--detach')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'HEAD' }).prompt('HARNESS-TASK shop#7\nBisect the failure.').bash('git bisect start', { result: '' }).write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+  const filed = box.readReceipt('receipts/shop/7.json')
+  assert.deepEqual([filed.issue, filed.repo, filed.branch], [7, 'shop', null], 'the receipt says the checkout was on no branch')
+  assert.equal(filed.accepted_commit, box.git(repo, 'rev-parse', 'HEAD'))
+  assert.deepEqual(logged(box), [], 'and nothing is logged, since the work was filed')
+})
+
+test('a first line that starts with HARNESS-TASK but is not in the form is logged and the work is filed as if it were not there, and a line further down is never read', (t) => {
+  const briefs = {
+    'HARNESS-TASK tools 7\nBuild it.': true,
+    'HARNESS-TASK acme/tools#0\nBuild it.': true,
+    'HARNESS-TASK acme/tools/extra#7\nBuild it.': true,
+    'Build it.\nHARNESS-TASK acme/tools#7': false,
+    'The form is HARNESS-TASK <owner>/<repo>#<issue>.\nBuild it.': false,
+  }
+  for (const [brief, isLogged] of Object.entries(briefs)) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief, calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+    ended(session.subagentStop())
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/3.json'], brief)
+    const log = logged(box)
+    assert.equal(log.length, isLogged ? 1 : 0, brief)
+    if (isLogged) {
+      assert.match(log[0].error, /HARNESS-TASK <owner>\/<repo>#<issue>/, 'the log gives the form')
+      assert.ok(log[0].error.includes(brief.split('\n')[0]), 'and the line as it was written')
+    }
+  }
+})
