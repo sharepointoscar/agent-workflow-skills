@@ -14,8 +14,10 @@
  * - `PostToolUseFailure`: the command failed, and that is counted. A command
  *   that was interrupted did not fail, and is not.
  * - `PostToolUse`: the command ran and did not fail, so its count starts
- *   again. A command that was moved to the background has not ended, so it
- *   has neither failed nor succeeded, and its count stays where it was.
+ *   again. A command that ran out of time has failed, with "timed out" as
+ *   its error, and is counted. A command the agent started in the background
+ *   has not ended, so it has neither failed nor succeeded, and its count stays
+ *   where it was.
  * - `UserPromptSubmit`: a prompt arrived in the session's own conversation.
  *   It may be the person replying, which is what lets a stopped command be
  *   tried again, so it is noted. Whether a person sent it is asked of the
@@ -33,16 +35,31 @@
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit, stoppedBy } from '../lib/retry.mjs'
 
+/** The error a command that ran out of time is counted with. */
+const TIMED_OUT = 'timed out'
+
+const isResult = (response) => response !== null && typeof response === 'object'
+
 /**
- * Whether a call Claude Code reports as done has in fact not ended. Claude
- * Code runs `PostToolUse` as soon as a command is in the background, whether
- * the agent started it there (`run_in_background`) or it ran out of time and
- * was moved there; both carry `backgroundTaskId` in the result (seen live on
- * 2.1.311, the second with `timedOutAfterMs` as well). What becomes of the
- * command after that reaches no hook. `interrupted` is the result's own word
- * for a command that was cut short; it was not seen set live.
+ * Whether a call Claude Code reports as done ran out of time. Claude Code
+ * moves such a command to the background and runs `PostToolUse` for it with
+ * `timedOutAfterMs` in the result (seen live on 2.1.311). Bear ruled on
+ * 2026-11-11 that this is a failure: the agent asked for a result and got
+ * none in the time it allowed.
  */
-const unfinished = (response) => response !== null && typeof response === 'object' && (Boolean(response.backgroundTaskId) || response.interrupted === true)
+const ranOutOfTime = (response) => isResult(response) && typeof response.timedOutAfterMs === 'number'
+
+/**
+ * Whether a call Claude Code reports as done has in fact not ended, and has
+ * not failed either. Claude Code runs `PostToolUse` as soon as a command the
+ * agent started in the background (`run_in_background`) is running, with
+ * `backgroundTaskId` in the result (seen live on 2.1.311); what becomes of
+ * the command after that reaches no hook. `interrupted` is the result's own
+ * word for a command that was cut short, which is never counted, even when it
+ * had run out of time as well; it was not seen set live.
+ */
+const interrupted = (response) => isResult(response) && response.interrupted === true
+const unfinished = (response) => isResult(response) && Boolean(response.backgroundTaskId)
 
 guard('retry', (input) => {
   if (input.hook_event_name === 'UserPromptSubmit') {
@@ -67,7 +84,11 @@ guard('retry', (input) => {
     if (input.is_interrupt === true) forgetAttempt(call)
     else recordFailure({ ...call, error: input.error })
   } else if (input.hook_event_name === 'PostToolUse') {
-    if (unfinished(input.tool_response)) forgetAttempt(call)
+    const response = input.tool_response
+    // In this order: an interrupt is never counted, even of a command that ran out of time.
+    if (interrupted(response)) forgetAttempt(call)
+    else if (ranOutOfTime(response)) recordFailure({ ...call, error: TIMED_OUT })
+    else if (unfinished(response)) forgetAttempt(call)
     else recordSuccess(call)
   }
   return pass()
