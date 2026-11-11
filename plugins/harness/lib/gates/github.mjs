@@ -38,7 +38,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mayBe, standsAlone, typedStart } from './commands.mjs'
+import { mayBe, oneWord, standsAlone, typedStart } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 
 /** The flags that may stand ahead of gh's command words and take the next word as their value. */
@@ -72,8 +72,6 @@ const gatesOf = (...groups) => [...new Set(groups.flatMap((actions) => Object.va
 /** Every way gh reads "true" and "false" in `--flag=<value>`. */
 const TRUE = ['1', 't', 'T', 'true', 'TRUE', 'True']
 const FALSE = ['0', 'f', 'F', 'false', 'FALSE', 'False']
-/** Whether a word made when the line runs is one word for certain: all of it inside one pair of double quotes. Unquoted, the shell may split it into several. */
-const oneWord = (word) => /^"(?:[^"\\]|\\[\s\S])*"$/.test(word.raw)
 
 /**
  * `gh pr ready`: held unless `--undo` takes the pull request back to a draft.

@@ -43,7 +43,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { git } from '../git.mjs'
-import { mayBe } from './commands.mjs'
+import { mayBe, oneWord } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
 
@@ -74,19 +74,37 @@ function isEntry(entry, command, root) {
       : command.program === basename(program)
   if (!sameProgram) return 'no'
 
+  const { args } = command
+  // Typed in full: the entry's words, in order.
   let from = 0
-  let maybe = null
-  for (const word of rest) {
-    const at = command.args.findIndex((arg, i) => i >= from && arg.exact && arg.text === word)
-    if (at !== -1) {
-      from = at + 1
-      continue
+  const typedOut = rest.every((word) => {
+    const at = args.findIndex((arg, i) => i >= from && arg.exact && arg.text === word)
+    from = at + 1
+    return at !== -1
+  })
+  if (typedOut) return 'yes'
+
+  // Or with words made when the line runs standing for some of them, tried in every place they could stand.
+  // A word in double quotes stands for one word and no more; any other may be split into several, of which
+  // only the first is held to what is typed of it.
+  const tried = new Map()
+  const stands = (w, start, inside) => {
+    if (w === rest.length) return {}
+    const key = `${w} ${start} ${inside}`
+    if (tried.has(key)) return tried.get(key)
+    let match = null
+    for (let i = start; i < args.length && match === null; i += 1) {
+      const arg = args[i]
+      const goesOn = inside && i === start // the word that stood for the entry's last word, and may hold this one too
+      if (!(arg.exact ? arg.text === rest[w] : goesOn || mayBe(arg, [rest[w]]))) continue
+      const split = !arg.exact && !oneWord(arg)
+      const after = stands(w + 1, split ? i : i + 1, split)
+      if (after) match = arg.exact ? after : { arg, word: rest[w] }
     }
-    const open = command.args.find((arg, i) => i >= from && !arg.exact && mayBe(arg, [word]))
-    if (!open) return 'no'
-    maybe ??= { arg: open, word }
+    tried.set(key, match)
+    return match
   }
-  return maybe ?? 'yes'
+  return stands(0, 0, false) ?? 'no'
 }
 
 /**

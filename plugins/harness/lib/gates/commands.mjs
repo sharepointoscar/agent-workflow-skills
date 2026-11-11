@@ -379,6 +379,9 @@ export function typedStart(word) {
  * known only as far as it is typed, and may be any candidate that begins that
  * way. An unquoted variable that holds several words is not accounted for.
  */
+/** A word in double quotes from end to end is one word when the line runs, whatever it holds: the shell does not split it. Any other word with a variable in it may become several. */
+export const oneWord = (word) => /^"(?:[^"\\]|\\[\s\S])*"$/.test(word.raw)
+
 export function mayBe(word, candidates) {
   if (word.exact) return candidates.includes(word.text)
   const typed = typedStart(word)
