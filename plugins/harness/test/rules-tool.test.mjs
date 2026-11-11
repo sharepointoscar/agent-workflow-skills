@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -181,6 +181,84 @@ test('a rule a person set to `off` lets the command run; one set to `warn` lets 
   assert.equal(warned.toldPerson, warned.toldAgent, 'the person is shown what the agent is told')
   assert.equal(warned.ran.status, 0, warned.ran.stderr)
   assert.deepEqual(staged(box, repo), ['a.txt'], 'warn: the command ran')
+})
+
+test("a repository's own setting wins over the person-wide one, and a mode set for one rule leaves the other rules blocking", (t) => {
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'main')
+  const blog = box.repo('blog', 'main')
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-main': 'off' } })
+  set(repoSettings(shop), { rules: { 'git-add-all': 'block' } })
+
+  assert.equal(decide(box, shop, 'git add .').refused, true, 'shop switches the rule back on for itself')
+  assert.equal(decide(box, blog, 'git add .').refused, false, 'blog has no file of its own, so the person-wide off holds')
+  assert.equal(decide(box, shop, 'git commit -m x').refused, false, "shop's file says nothing about commits, so the person-wide off holds there too")
+  for (const repo of [shop, blog]) assert.equal(decide(box, repo, 'gh pr merge 12 --squash').refused, true, 'a rule nobody set stays at block')
+})
+
+test('one line that breaks a blocking rule and a warning rule is refused, and the reason carries both', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+
+  const decision = decide(box, repo, 'git add . && git commit -m "everything"')
+  assert.equal(decision.refused, true)
+  assert.match(decision.reason, /`commit-on-main`/)
+  assert.match(decision.reason, /`git-add-all`/)
+  assert.ok(decision.reason.indexOf('`commit-on-main`') < decision.reason.indexOf('`git-add-all`'), 'what stopped the command comes first')
+  assert.match(decision.reason, /set to warn/)
+})
+
+test('a settings file that is wrong does not switch a rule off: the command is still refused, and the refusal says what is wrong', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  const wrong = [
+    ['{ "rules": { "git-add-all": "off" }', /is not valid JSON/], // a brace short
+    [{ rules: { 'git-add-all': 'of' } }, /"git-add-all".*"of".*"block", "warn" or "off"/s],
+    [{ rules: { 'git-add-all': 'OFF' } }, /"git-add-all".*"OFF"/s],
+    [{ rules: { 'git-add-all': false } }, /"git-add-all".*false/s],
+    [{ rules: { 'git-add-al': 'off' } }, /"git-add-al".*does not exist/s],
+    [{ rules: 'off' }, /"rules".*must be an object/s],
+    [{ rules: ['git-add-all'] }, /"rules".*must be an object/s],
+  ]
+  for (const [content, said] of wrong) {
+    set(personSettings(box), content)
+    const decision = decide(box, repo, 'git add .')
+    assert.equal(decision.refused, true, JSON.stringify(content))
+    assert.match(decision.reason, /`git-add-all`/)
+    assert.match(decision.reason, said, `the refusal says what is wrong: ${decision.reason}`)
+    assert.match(decision.reason, /tell the person/i)
+  }
+  assert.ok(decide(box, repo, 'git add .').reason.includes(personSettings(box)), 'the refusal names the files the settings were read from')
+
+  set(personSettings(box), { rules: { 'git-add-all': 'warn', 'commit-on-mian': 'off' } })
+  const warned = decide(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /"commit-on-mian".*does not exist/s, 'a warning carries what is wrong with the settings too')
+
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'config' && /is not valid JSON/.test(entry.error)), 'a file that cannot be read is in the error log')
+  assert.ok(log.some((entry) => entry.hook === 'rules' && /"git-add-al"/.test(entry.error)), 'so is a setting that names no rule')
+
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-mian': 'off' } })
+  assert.equal(decide(box, repo, 'git add .').silent, true, 'a rule that is off stays silent, whatever else is wrong with the file')
+})
+
+test('when git does not answer, nothing is refused and the reason is written down', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'main')
+  box.slowGit(400)
+  const impatient = { HARNESS_GIT_TIMEOUT_MS: '50' }
+
+  const commit = decide(box, repo, 'git commit -m x', {}, impatient)
+  assert.equal(commit.refused, false, 'the branch could not be read, so the commit is not refused')
+  assert.equal(commit.silent, true)
+  const log = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(log.some((entry) => entry.hook === 'rules-tool' && /did not answer/.test(entry.error)), 'the log says git did not answer')
+
+  const add = decide(box, repo, 'git add .', {}, impatient)
+  assert.equal(add.refused, false, "the repository's settings could not be found, so the hook fails open rather than guess")
+  assert.equal(add.silent, true)
 })
 
 test('a line that only mentions a banned command runs: an echo, a commit message, a here-document, a comment', (t) => {
