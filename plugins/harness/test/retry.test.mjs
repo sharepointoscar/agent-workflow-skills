@@ -103,3 +103,21 @@ test('an agent whose `ls /nonexistent` failed three times is refused a fourth id
   assert.equal(fifth.refused, true, 'and every identical attempt after it')
   assert.equal(fifth.reason, fourth.reason, 'a refused attempt is not a failure: the count stays at three')
 })
+
+test('a different failing command still runs after the first is stopped, and is counted on its own', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+
+  failing(session, 'ls /nonexistent', 3)
+  assert.equal(session.bash('ls /nonexistent').refused, true, 'the first command is stopped')
+
+  failing(session, 'cat /nonexistent', 3)
+  const fourth = session.bash('cat /nonexistent')
+  assert.equal(fourth.refused, true, 'the other command is stopped after three failures of its own')
+  assert.ok(fourth.reason.includes('Command: cat /nonexistent'), `the reason quotes the command it is about: ${fourth.reason}`)
+  assert.match(fourth.reason, /3 identical attempts at this command have failed/, 'its count is its own three, not six')
+  assert.ok(!fourth.reason.includes('ls /nonexistent'), 'and says nothing of the other command')
+
+  assert.equal(session.bash('ls /nonexistent').refused, true, 'the first command is still stopped')
+})
