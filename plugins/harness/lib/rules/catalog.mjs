@@ -20,7 +20,7 @@ export const RULES = {
     text: 'No work lands on the default branch of a repository. Work is committed on a branch of its own.',
   },
   'pr-squash-or-rebase': {
-    text: 'A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused.',
+    text: 'A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase`, and `gh api` asking GitHub for a squash or rebase merge, are refused.',
   },
   'uncommitted-files': {
     text: 'A turn does not end with uncommitted files in the repository.',
