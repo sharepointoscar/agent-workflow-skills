@@ -406,3 +406,24 @@ test('when the comments on the issue cannot be read, or the earlier comment cann
   assert.match(second.stderr, /HTTP 404/, "with gh's own reason")
   assert.deepEqual(unedited.box.ghComments(), [earlier], 'and no second comment is added in its place')
 })
+
+test('the README tells a person where a receipt is kept, the line that names a task, the mark on a posted receipt and how to compare two runs', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('## The harness plugin')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 1))
+  for (const needle of [
+    '~/.claude/harness/receipts/<owner>/<repo>/<task>.json',
+    'HARNESS-TASK <owner>/<repo>#<issue>',
+    'HARNESS-TASK <owner>/<repo>@<branch>',
+    'HARNESS-TASK <repo>#<issue>',
+    '<!-- harness:receipt -->',
+    '/harness:receipt --compare',
+    'tests_unknown',
+    'release/2026-11',
+    'detached HEAD',
+  ]) {
+    assert.ok(section.includes(needle), `the section mentions ${needle}`)
+  }
+  assert.ok(!section.includes('detached-<'), 'and no longer says a detached HEAD is filed under its commit')
+  assert.ok(!section.includes('asking twice posts twice'), 'or that posting twice leaves two comments')
+})

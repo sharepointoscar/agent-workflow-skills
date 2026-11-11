@@ -96,7 +96,7 @@ test('the README says where the state is kept, how an agent adds to it, and how 
 
   const number = (n) => n.toLocaleString('en-US')
   for (const needle of [
-    '~/.claude/harness/state/<repo>/<task>.json',
+    '~/.claude/harness/state/<owner>/<repo>/<task>.json',
     '/harness:state',
     'SessionStart',
     'HARNESS_HOME',
