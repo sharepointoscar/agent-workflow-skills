@@ -81,3 +81,16 @@ test('an agent that asks for `git add .`, `git add -A` or `git add --all` is ref
   }
   assert.equal(box.git(repo, 'status', '--porcelain'), '?? a.txt\n?? src/', 'the files are as the agent left them')
 })
+
+test('an agent that names the file it is adding is let through without a word, and the file is staged', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'path', 'to', 'file'))
+  write(join(repo, 'other.txt'))
+
+  const asked = attempt(box, repo, 'git add path/to/file')
+  assert.equal(asked.refused, false)
+  assert.equal(asked.silent, true, 'a command no rule is about gets no answer at all from the hook')
+  assert.equal(asked.ran.status, 0, asked.ran.stderr)
+  assert.deepEqual(staged(box, repo), ['path/to/file'], 'the named file is staged and the other is not')
+})
