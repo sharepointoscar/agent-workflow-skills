@@ -15,8 +15,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
@@ -271,4 +271,41 @@ test('a session keeps its hundred most recent failing commands and its hundred m
   const calls = Object.keys(record.attempts)
   assert.equal(calls.length, 100, 'one hundred calls are kept')
   assert.deepEqual([calls[0], calls.at(-1)], ['toolu_31', 'toolu_130'], 'the most recent hundred')
+})
+
+test('the counts of sessions idle for more than a week are removed when a new session starts counting, and nothing else is', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const retry = join(box.harnessHome, 'retry')
+  const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000)
+  /** A file under the harness home that was last written `days` ago. */
+  const aged = (relative, days, content = '{}\n') => {
+    const path = join(box.harnessHome, relative)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, content)
+    utimesSync(path, daysAgo(days), daysAgo(days))
+    return path
+  }
+
+  aged('retry/idle-eight-days.json', 8)
+  aged('retry/idle-eight-days.json.4242.tmp', 8) // a write that never finished
+  const oldLock = join(retry, 'idle-eight-days.json.lock') // a lock nobody holds any more
+  mkdirSync(oldLock)
+  utimesSync(oldLock, daysAgo(8), daysAgo(8))
+  aged('retry/idle-six-days.json', 6)
+  aged('receipts/shop/7.json', 30)
+  aged('logs/errors.log', 30, '')
+  aged('config.json', 30)
+
+  assert.equal(tell(box, asked({ cwd: repo, command: 'ls /nonexistent', id: 'toolu_first' })), null, "a new session's first Bash call")
+  assert.deepEqual(box.files(), ['config.json', 'logs/errors.log', 'receipts/shop/7.json', `retry/${SESSION}.json`, 'retry/idle-six-days.json'], 'what was idle for eight days is gone; six days, and everything outside the folder of counts, is kept')
+  assert.equal(existsSync(oldLock), false, 'the old lock went with it')
+  assert.equal(readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8'), '', 'and removing them is not an error')
+
+  // Old sessions are looked for once per session, when its record is first written, so no later call pays for it.
+  const later = aged('retry/idle-nine-days.json', 9)
+  assert.equal(tell(box, asked({ cwd: repo, command: 'ls /nonexistent', id: 'toolu_second' })), null)
+  assert.equal(existsSync(later), true, "the same session's next call does not look again")
+  assert.equal(tell(box, asked({ cwd: repo, command: 'ls /nonexistent', id: 'toolu_other', sessionId: 'eeeeeeee-0000-4000-8000-000000000005' })), null)
+  assert.equal(existsSync(later), false, 'the next new session does')
 })
