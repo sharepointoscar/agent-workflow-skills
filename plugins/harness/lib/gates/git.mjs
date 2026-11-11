@@ -1,5 +1,6 @@
 /**
- * The gates about git: what a `git push` would land on.
+ * The gates about git: a push that would land on the default branch, a push
+ * that overwrites what a remote has, and a hard reset of the default branch.
  *
  * A push is judged where it would land, before any of the line runs. That
  * takes three things the words alone do not give: the repository's default

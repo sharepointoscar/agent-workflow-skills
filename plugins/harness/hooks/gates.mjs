@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The gates hook. Runs on `PreToolUse` for Bash, in the session and in every
- * subagent, and holds a command whose cost falls on the person when it was a
+ * subagent, and holds a command the person has to live with when it was a
  * mistake. A gate set to `ask` makes Claude Code prompt the person, in any
  * permission mode, bypass included; with nobody there to answer, the command
  * does not run. A gate set to `block` refuses the command, and there is

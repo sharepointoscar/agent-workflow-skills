@@ -1,7 +1,7 @@
 /**
  * The gates the harness holds an agent at, by name.
  *
- * A gate is about an action whose cost falls on the person when it was a
+ * A gate is about an action the person has to live with when it was a
  * mistake: merging, closing, destroying, opening a pull request, pushing to
  * the default branch, deploying to production, and changing the settings
  * that could switch any of those off. Each has a name, which is what
