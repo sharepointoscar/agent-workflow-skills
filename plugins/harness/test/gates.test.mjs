@@ -17,7 +17,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -863,4 +863,175 @@ test('the GraphQL mutation that moves a card to Done waits for a person too, and
     assert.match(held.reason, /`card-done`/, command)
     assert.match(held.reason, /Could not be judged: /, command)
   }
+})
+
+/**
+ * A repository with a deploy script that writes one line to `deploys.log`
+ * each time it really runs, and a list of production commands in its own
+ * settings file. Both are committed on the default branch and on origin, so
+ * the clone starts on `main`, level with `origin/main`.
+ */
+function deployable(box, name, productionCommands) {
+  const { repo, origin } = cloned(box, name)
+  write(join(repo, 'scripts', 'deploy.sh'), '#!/bin/sh\necho "deployed $*" >> "$(dirname "$0")/../deploys.log"\n')
+  chmodSync(join(repo, 'scripts', 'deploy.sh'), 0o755)
+  write(join(repo, '.gitignore'), 'deploys.log\n')
+  if (productionCommands) write(join(repo, '.claude', 'harness.json'), JSON.stringify({ gates: { production_commands: productionCommands } }, null, 2))
+  box.git(repo, 'add', '.')
+  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: add the deploy script')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  return { repo, origin }
+}
+
+const deploys = (repo) => (existsSync(join(repo, 'deploys.log')) ? readFileSync(join(repo, 'deploys.log'), 'utf8').trim().split('\n') : [])
+
+test('a production deploy is refused from a feature branch and from a default branch that is behind its upstream, and runs from a default branch level with it', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = deployable(box, 'shop', ['./scripts/deploy.sh prod', 'terraform apply', 'make deploy'])
+  standIns(box)
+  const deploy = './scripts/deploy.sh prod'
+
+  // On the default branch, level with its upstream: it runs, and the hook says nothing.
+  const level = attempt(box, repo, deploy)
+  assert.equal(level.silent, true, `level -> ${level.reason}`)
+  assert.equal(level.ran.status, 0, level.ran.stderr)
+  assert.deepEqual(deploys(repo), ['deployed prod'])
+
+  // On a feature branch: refused, with no prompt.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+  const onBranch = attempt(box, repo, deploy)
+  assert.equal(onBranch.refused, true, 'the hook answers `deny`')
+  assert.equal(onBranch.held, false, 'refused, not asked about')
+  assert.match(onBranch.reason, /`production-deploy`/, 'the refusal names the gate')
+  assert.ok(onBranch.reason.includes('"Production is built and deployed only from the default branch, level with its upstream."'), `the refusal quotes the gate: ${onBranch.reason}`)
+  assert.ok(onBranch.reason.includes(deploy), 'the refusal shows the command')
+  assert.match(onBranch.reason, /listed as a production command: `\.\/scripts\/deploy\.sh prod`/, 'says which entry of the list it is')
+  assert.match(onBranch.reason, /the repository is on `feat\/x`, not on its default branch `main`/, 'and what is wrong')
+  assert.match(onBranch.reason, /Instead: .*pull request.*default branch/s, 'and what to do instead')
+  assert.equal(onBranch.ran, null)
+
+  const spellings = [
+    'bash scripts/deploy.sh prod',
+    'sh -x ./scripts/deploy.sh prod',
+    'cd scripts && ./deploy.sh prod',
+    `${repo}/scripts/deploy.sh prod`,
+    'ENVIRONMENT=prod ./scripts/deploy.sh prod',
+    'rtk ./scripts/deploy.sh prod',
+    './scripts/deploy.sh --verbose prod',
+    './scripts/deploy.sh prod 2>&1 | tee deploy.out',
+    'git status && ./scripts/deploy.sh prod',
+    'terraform apply',
+    'terraform -chdir=live/prod apply -auto-approve',
+    'make deploy',
+    'make -C infra deploy ENVIRONMENT=prod',
+  ]
+  for (const command of spellings) {
+    const refused = attempt(box, repo, command)
+    assert.equal(refused.refused, true, command)
+    assert.match(refused.reason, /`production-deploy`/, command)
+    assert.equal(refused.ran, null, command)
+  }
+  assert.deepEqual(deploys(repo), ['deployed prod'], 'nothing was deployed from the feature branch')
+  assert.deepEqual(asked(box, 'terraform'), [])
+
+  // The list names commands, not programs: what is not on it runs from any branch.
+  for (const command of ['./scripts/deploy.sh staging', 'terraform plan', 'make test', 'cat scripts/deploy.sh', 'echo "./scripts/deploy.sh prod"', 'bash -n scripts/deploy.sh']) {
+    const free = attempt(box, repo, command)
+    assert.equal(free.silent, true, `${command} -> ${free.reason}`)
+  }
+  assert.deepEqual(deploys(repo), ['deployed prod', 'deployed staging'])
+
+  // A word made when the line runs may be the one that makes it production: held, not waved through.
+  const maybe = decide(box, repo, './scripts/deploy.sh "$TARGET"')
+  assert.equal(maybe.held, true)
+  assert.match(maybe.reason, /`production-deploy`/)
+  assert.match(maybe.reason, /Could not be judged: /)
+
+  // On no branch at all: refused.
+  box.git(repo, 'checkout', '-q', '--detach', 'main')
+  assert.match(decide(box, repo, deploy).reason, /the repository is on no branch, not on its default branch `main`/)
+
+  // On the default branch, one commit behind its upstream: refused.
+  box.git(repo, 'checkout', '-q', 'main')
+  const colleague = join(box.root, 'colleague')
+  box.git(box.root, 'clone', '-q', origin, colleague)
+  box.commit(colleague, 'hotfix.txt')
+  box.git(colleague, 'push', '-q', 'origin', 'main')
+  box.git(repo, 'fetch', '-q', 'origin')
+  const behind = attempt(box, repo, deploy)
+  assert.equal(behind.refused, true, 'behind its upstream')
+  assert.match(behind.reason, /`main` is not level with `origin\/main`: 1 behind, 0 ahead/)
+  assert.equal(behind.ran, null)
+
+  // A pull on the same line would fix that, and cannot be known beforehand: a person is asked.
+  const afterPull = decide(box, repo, `git pull -q && ${deploy}`)
+  assert.equal(afterPull.held, true, 'held, neither refused nor let through')
+  assert.match(afterPull.reason, /Could not be judged: an earlier command on the line changes the repository/)
+
+  // Pulled, as a command of its own: level again, and it runs.
+  box.git(repo, 'merge', '-q', '--ff-only', 'origin/main')
+  const again = attempt(box, repo, deploy)
+  assert.equal(again.silent, true, `level again -> ${again.reason}`)
+  assert.equal(again.ran.status, 0)
+  assert.deepEqual(deploys(repo), ['deployed prod', 'deployed staging', 'deployed prod'])
+
+  // From the feature branch, a line that first moves to the level default branch is judged where it will run.
+  box.git(repo, 'checkout', '-q', 'feat/x')
+  assert.equal(decide(box, repo, `git checkout -q main && ${deploy}`).silent, true)
+  box.git(repo, 'checkout', '-q', 'main')
+  assert.equal(decide(box, repo, `git checkout -q feat/x && ${deploy}`).refused, true)
+
+  // On the default branch with a commit that is not on its upstream: refused.
+  box.commit(repo, 'unpushed.txt')
+  const ahead = attempt(box, repo, deploy)
+  assert.equal(ahead.refused, true, 'ahead of its upstream')
+  assert.match(ahead.reason, /`main` is not level with `origin\/main`: 0 behind, 1 ahead/)
+  assert.deepEqual(deploys(repo), ['deployed prod', 'deployed staging', 'deployed prod'], 'three real runs in all: two from a level default branch, one that is not production')
+})
+
+test('with no list of production commands nothing is treated as a deploy, and a list that cannot be used is said the next time a gate speaks', (t) => {
+  const box = sandbox(t)
+  const { repo } = deployable(box, 'plain', null)
+  standIns(box)
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+
+  for (const command of ['./scripts/deploy.sh prod', 'terraform apply -auto-approve', 'make deploy']) {
+    const free = attempt(box, repo, command)
+    assert.equal(free.silent, true, `${command} -> ${free.reason}`)
+  }
+  assert.deepEqual(deploys(repo), ['deployed prod'], 'the script ran from the feature branch: this repository lists no production commands')
+
+  // The person-wide file does not list production commands: they differ by repository.
+  write(join(box.harnessHome, 'config.json'), JSON.stringify({ gates: { production_commands: ['./scripts/deploy.sh prod'] } }))
+  assert.equal(decide(box, repo, './scripts/deploy.sh prod').silent, true)
+  assert.match(decide(box, repo, 'gh pr merge 1').reason, /`gates\.production_commands` in .*config\.json is not used: production commands are listed per repository, in `\.claude\/harness\.json`/)
+
+  write(join(box.harnessHome, 'config.json'), '{}')
+  write(join(repo, '.claude', 'harness.json'), JSON.stringify({ gates: { production_commands: './scripts/deploy.sh prod' } }))
+  assert.equal(decide(box, repo, './scripts/deploy.sh prod').silent, true)
+  assert.match(decide(box, repo, 'gh pr merge 1').reason, /`gates\.production_commands` in .*harness\.json is not a list of commands, so it was ignored/)
+
+  write(join(repo, '.claude', 'harness.json'), JSON.stringify({ gates: { production_commands: ['./scripts/deploy.sh prod', '', 7, '"$DEPLOY" prod'] } }))
+  assert.equal(decide(box, repo, './scripts/deploy.sh prod').refused, true, 'the entries that can be used are used')
+  assert.match(decide(box, repo, './scripts/deploy.sh prod').reason, /3 entries of `gates\.production_commands` in .*harness\.json are not a command typed in full, so they were ignored/)
+})
+
+test('the person-wide settings can soften the production gate to a prompt, and a repository cannot', (t) => {
+  const box = sandbox(t)
+  const { repo } = deployable(box, 'shop', ['./scripts/deploy.sh prod'])
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+
+  write(join(repo, '.claude', 'harness.json'), JSON.stringify({ gates: { production_commands: ['./scripts/deploy.sh prod'], 'production-deploy': 'off' } }))
+  const stillRefused = attempt(box, repo, './scripts/deploy.sh prod')
+  assert.equal(stillRefused.refused, true, 'the repository switching its own production gate off changes nothing')
+  assert.match(stillRefused.reason, /`gates\.production-deploy` is `off` in .*, which is softer than `block`/)
+
+  write(join(box.harnessHome, 'config.json'), JSON.stringify({ gates: { 'production-deploy': 'ask' } }))
+  const held = attempt(box, repo, './scripts/deploy.sh prod')
+  assert.equal(held.held, true, 'the person chose to be asked')
+  assert.equal(held.ran, null)
+  assert.deepEqual(deploys(repo), [])
+  const approved = attempt(box, repo, './scripts/deploy.sh prod', { approve: true })
+  assert.equal(approved.ran.status, 0, approved.ran.stderr)
+  assert.deepEqual(deploys(repo), ['deployed prod'])
 })
