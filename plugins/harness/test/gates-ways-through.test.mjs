@@ -602,3 +602,29 @@ test('the record of which branch is the default is not rewritten from the comman
     assertFree(box, repo, command)
   }
 })
+
+test('a listed production script is still one when a shell reads it from its input: `bash -s prod < scripts/deploy.sh` and `cat scripts/deploy.sh | sh -s prod` are refused from a branch', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS })
+
+  // What a person can count on: handing the script to a shell on its input, not by name, does not get a deploy past them.
+  for (const command of [
+    'bash -s prod < scripts/deploy.sh',
+    'bash -s -- prod < ./scripts/deploy.sh',
+    'sh -s prod <scripts/deploy.sh',
+    'bash -s prod < "scripts/deploy.sh"',
+    `bash -s prod < ${repo}/scripts/deploy.sh`,
+    '< scripts/deploy.sh bash -s prod',
+    'cd scripts && bash -s prod < deploy.sh',
+    'cat scripts/deploy.sh | sh -s prod',
+    'cat ./scripts/deploy.sh | bash -s -- prod',
+    `cat ${repo}/scripts/deploy.sh | bash -eu -s prod`,
+  ]) {
+    assertRefused(box, repo, command, 'production-deploy')
+  }
+
+  // The same shapes with a script, or words, the repository does not list run.
+  for (const command of ['bash -s staging < scripts/deploy.sh', 'bash -s prod < scripts/build.sh', 'bash < scripts/build.sh', 'cat scripts/deploy.sh', 'cat scripts/deploy.sh | grep prod', 'wc -l < scripts/deploy.sh', 'cat note.txt | sh -c "wc -l"', 'sort < note.txt']) {
+    assertFree(box, repo, command)
+  }
+})
