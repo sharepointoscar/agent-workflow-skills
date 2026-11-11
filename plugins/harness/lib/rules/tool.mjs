@@ -14,6 +14,7 @@
 
 import { existsSync } from 'node:fs'
 import { ask as git, GitSilent } from './ask.mjs'
+import { commitOptions, meansUpdate } from './git-options.mjs'
 
 /**
  * Whether git reads a long option of `git add` as `--all`. Git takes a long
@@ -26,23 +27,51 @@ function meansAll(option) {
   return option.startsWith('--') && ((name.length >= 1 && 'all'.startsWith(name)) || (name.length >= 'no-ignore-r'.length && 'no-ignore-removal'.startsWith(name)))
 }
 
-/** Whether the words after `git add` stage everything: a bare dot, `-A` or `--all` under any name git gives it. */
+/**
+ * A path that names every file below the directory it is given in: a dot (and
+ * the same place written `./` or `./.`), or a bare `*` or `**`, which the
+ * shell or git expands to everything there. Quoted or not, the files staged
+ * are the same. `*.md` and `src/*` name some files, and are not this.
+ */
+const NAMES_EVERYTHING = /^\.(?:\/\.?)*$|^(?:\.\/)*\*\*?$/
+
+/**
+ * Whether the words after `git add` stage files nobody named: a path that
+ * names everything, `-A` or `--all`, or `-u` or `--update` (every tracked
+ * change), under any name git gives them. `git add` has no short option that
+ * takes a value, so every letter of a cluster is an option of its own.
+ */
 function stagesEverything(args) {
   let onlyPaths = false // after `--` every word is a path, whatever it looks like
   for (const { text, exact } of args) {
-    if (!exact) continue // made at run time: not known to be a dot
+    if (!exact) continue // made at run time: not known to be any of these
     if (!onlyPaths && text === '--') onlyPaths = true
-    else if (!onlyPaths && (meansAll(text) || /^-[A-Za-z]*A[A-Za-z]*$/.test(text))) return true
-    else if (/^\.(?:\/\.?)*$/.test(text)) return true // `.`, and the same place written `./` or `./.`
+    else if (!onlyPaths && (meansAll(text) || meansUpdate(text) || /^-[A-Za-z]*[Au][A-Za-z]*$/.test(text))) return true
+    else if (NAMES_EVERYTHING.test(text)) return true
   }
   return false
 }
 
-/** `git add .`, `git add -A`, `git add --all`, and `git stage`, which is the same command. */
+/**
+ * `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *`, the
+ * same through `git stage`, which is the same command, and `git commit -a`,
+ * which stages every tracked change before it commits. A `git commit` that
+ * only shows what it would do (`--dry-run`, `-h`, `--help`) stages nothing.
+ */
 function addAll(calls) {
-  return calls
-    .filter((call) => call.program === 'git' && (call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1)))
-    .map((call) => ({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' }))
+  const findings = []
+  for (const call of calls) {
+    if (call.program !== 'git') continue
+    if ((call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1))) {
+      findings.push({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' })
+    } else if (call.subcommand === 'commit') {
+      const asked = commitOptions(call.args.slice(1))
+      if (asked.all && !asked.dryRun && !asked.help) {
+        findings.push({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, then commit without `-a`: `git add path/to/file && git commit -m "…"`.' })
+      }
+    }
+  }
+  return findings
 }
 
 const PROTECTED_BRANCH = 'main'
