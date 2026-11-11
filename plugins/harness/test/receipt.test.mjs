@@ -1887,3 +1887,57 @@ test('a file a person refused to let the agent read is not listed among the file
   assert.equal(receipt.counts.user_corrections, 1)
   assert.ok(!JSON.stringify(receipt).includes('secrets.env'), 'the refused path is nowhere in the receipt')
 })
+
+test('a tool call a person refused never decides which checkout an agent worked in: a file it was not let open there, or a commit it was not let make there, does not file its work in that checkout', (t) => {
+  const edit = (worktree) => ({ file_path: join(worktree, 'note.txt'), old_string: 'first', new_string: 'second' })
+
+  // A subagent named for acme/tools, with no host. All it did in the checkout was refused.
+  for (const [what, refusedCall] of [
+    ['a refused Read', (sub, worktree) => sub.rejectedTool('Read', { file_path: join(worktree, 'note.txt') })],
+    ['a refused Edit', (sub, worktree) => sub.rejectedTool('Edit', edit(worktree))],
+    ['a refused NotebookEdit', (sub, worktree) => sub.rejectedTool('NotebookEdit', { notebook_path: join(worktree, 'probe.ipynb'), new_source: 'x' })],
+    ['a refused Grep', (sub, worktree) => sub.rejectedTool('Grep', { pattern: 'first', path: worktree })],
+    ['a refused cd', (sub, worktree) => sub.rejectedTool('Bash', { command: `cd ${worktree} && git status --short`, description: 'look' })],
+  ]) {
+    const box = sandbox(t)
+    const session = orchestrated(box, { brief: 'HARNESS-TASK acme/tools#7\nBuild the fix.', calls: (sub, { worktree }) => refusedCall(sub.bash('echo thinking', { result: 'thinking' }), worktree) })
+    ended(session.subagentStop())
+
+    assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'], `${what}: no checkout was worked in, so nothing tells the host`)
+    const filed = box.readReceipt('receipts/acme/tools/7.json')
+    assert.deepEqual([filed.host, filed.branch, filed.accepted_commit], [null, null, null], what)
+    assert.match(filed.rollback_basis, /no checkout of the repository named by the HARNESS-TASK line was found/, what)
+    assert.deepEqual([filed.counts.tool_calls, filed.counts.user_corrections, filed.counts.files_read], [2, 1, 0], `${what}: the refused call is still a tool call and a correction`)
+  }
+
+  // The same call, let through, does say where the agent worked.
+  const allowed = sandbox(t)
+  const let_ = orchestrated(allowed, { brief: 'HARNESS-TASK acme/tools#7\nBuild the fix.', calls: (sub, { worktree }) => sub.bash('echo thinking', { result: 'thinking' }).read(join(worktree, 'note.txt')) })
+  ended(let_.subagentStop())
+  assert.deepEqual(allowed.receiptFiles(), ['receipts/github.com/acme/tools/7.json'], 'a Read that ran tells the checkout, and its remote the host')
+  assert.equal(allowed.readReceipt('receipts/github.com/acme/tools/7.json').branch, 'wt/7-fix')
+
+  // A subagent with no line: a commit in another repository that the person refused moves it nowhere.
+  const stays = sandbox(t)
+  const unmoved = orchestrated(stays, { brief: 'Build the fix.', calls: (sub, { worktree }) => sub.rejectedTool('Bash', { command: `git -C ${worktree} commit -q -m "fix: the total"`, description: 'commit' }) })
+  ended(unmoved.subagentStop())
+  ended(unmoved.stop())
+  assert.deepEqual(stays.receiptFiles(), ['receipts/shop/3.json'], 'a commit that was refused landed nowhere')
+  assert.deepEqual(rolesIn(stays, 'receipts/shop/3.json').sort(), ['main', 'subagent'])
+
+  // The session's own agent, named for acme/tools from another repository: a refused Read does not find the host for it.
+  const own = sandbox(t)
+  const shop = own.repo('shop', 'feat/3-orchestrate')
+  const worktree = checkoutOf(own, 'tools-checkout', 'https://github.com/acme/tools.git')
+  const paths = transcriptPaths(join(own.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate' })
+    .prompt('HARNESS-TASK acme/tools#7\nStart on the fix.')
+    .rejectedTool('Read', { file_path: join(worktree, 'note.txt') })
+    .prompt('not from here')
+    .bash('echo planning', { result: 'planning' })
+    .write(paths.main)
+  ended(own.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })))
+  assert.deepEqual(own.receiptFiles(), ['receipts/acme/tools/7.json'], "the session's own agent worked in no checkout either")
+  assert.equal(own.readReceipt('receipts/acme/tools/7.json').host, null)
+  assert.deepEqual([...logged(own), ...logged(stays), ...logged(allowed)], [])
+})
