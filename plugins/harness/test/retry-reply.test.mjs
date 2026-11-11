@@ -20,7 +20,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -254,4 +254,32 @@ test("when Claude Code's transcript does not say a person sent a prompt, the pro
     session.turn('person', 'Try again.')
     session.fail('npm test')
   })
+})
+
+test('a prompt that is not taken for a reply is written in the error log once, however often the stopped command is asked for', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+
+  const session = conversation(box, repo)
+  session.turn('person', 'Run the checks and fix what fails.')
+  session.failed('npm test', 3)
+  session.turn('unmarked', 'Try again.')
+  for (let n = 0; n < 5; n += 1) session.refused('npm test', 'asked for five times, refused five times')
+  assert.equal(logged(box).length, 1, 'one line for the one prompt, not one for every time the command was asked for')
+  session.turn('unmarked', 'And again.')
+  for (let n = 0; n < 5; n += 1) session.refused('npm test')
+  assert.equal(logged(box).length, 2, 'and one more for the next prompt that does not say who sent it')
+
+  // A transcript that cannot be read at all: there is a folder where the file should be.
+  const unreadable = conversation(box, repo, 'eeeeeeee-0000-4000-8000-000000000001')
+  unreadable.turn('person', 'Run the checks and fix what fails.')
+  unreadable.failed('npm test', 3)
+  rmSync(unreadable.transcript)
+  mkdirSync(unreadable.transcript)
+  unreadable.turn('person', 'Try again.', { written: false })
+  for (let n = 0; n < 5; n += 1) unreadable.refused('npm test', 'nothing can be read about the prompt, so the command stays stopped')
+  const said = logged(box).slice(2)
+  assert.equal(said.length, 1, 'one line again, however often it is asked for')
+  assert.match(said[0].error, /not taken for a person's reply/)
+  assert.match(said[0].reading, /EISDIR/, 'and the line says why the transcript could not be read')
 })
