@@ -1,0 +1,386 @@
+/**
+ * The gates about git: what a `git push` would land on.
+ *
+ * A push is judged where it would land, before any of the line runs. That
+ * takes three things the words alone do not give: the repository's default
+ * branch, the branch the repository will be on when the push runs, which an
+ * earlier `checkout` or `switch` on the same line may change, and git's own
+ * settings for a push that names no branch. All three are asked of git, and
+ * a push whose landing place cannot be worked out is held for a person rather
+ * than let through.
+ *
+ * The default branch is the one `origin` names (`refs/remotes/origin/HEAD`,
+ * which `git clone` records). A repository with no such record has `main` and
+ * `master` both treated as the default, with `init.defaultBranch` when set.
+ */
+
+import { existsSync } from 'node:fs'
+import { git } from '../git.mjs'
+import { step } from './commands.mjs'
+import { Unsure, found, judged, unjudged } from './finding.mjs'
+
+/** The options git takes before its command whose next word is their value. */
+const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'])
+/** Variables that point git at a repository or at settings the line does not show. */
+const HIDES_THE_REPOSITORY = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_NAMESPACE', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']
+/** Stands for a branch the line moves to without spelling it out. */
+export const UNKNOWN = Symbol('a branch the line does not spell out')
+/** Stands for "on no branch" where a branch name is expected. */
+const DETACHED = ''
+const FALLBACK_DEFAULTS = ['main', 'master']
+const REMOTE_NAME = /^[A-Za-z0-9_][\w.-]*$/
+
+/**
+ * @typedef {object} GitCall
+ * @property {import('./commands.mjs').Command} command
+ * @property {string | null} subcommand  git's command word (`push`, `reset`) when it is literal; otherwise `null`
+ * @property {boolean} made      true when the command word is there and is made when the line runs, as in `git "$COMMAND"`
+ * @property {import('../rules/shell.mjs').Word[]} args  every word after the command word
+ * @property {string} dir       the directory it works in, after any `-C`
+ * @property {boolean} dirRead  false when that directory, or the repository git is pointed at, is not spelled out on the line
+ * @property {string[]} config  the `-c name=value` settings typed on the line, as arguments to hand back to git
+ * @property {string} shown
+ */
+
+/**
+ * A `git` command as the gates need it: the options git takes before its
+ * command are read, not set aside. `-C` moves it, `-c` changes the settings a
+ * push is judged by, and `--git-dir` or `GIT_DIR` point it somewhere the line
+ * does not show.
+ * @returns {GitCall}
+ */
+export function gitCall(command) {
+  const { words } = command
+  let at = { dir: command.dir, dirRead: command.dirRead }
+  const config = []
+  let hidden = HIDES_THE_REPOSITORY.some((name) => command.env.has(name))
+  let i = 1
+  while (words[i]?.text.startsWith('-')) {
+    const option = words[i].text
+    const value = words[i + 1]
+    if (option === '-C' && value) at = step(at, value)
+    else if (option === '-c' && value?.exact) config.push('-c', value.text)
+    else if (option === '-c' || /^--(?:git-dir|work-tree|namespace|config-env)(?:=|$)/.test(option)) hidden = true
+    i += GIT_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
+  }
+  const word = words[i]
+  return { command, subcommand: word?.exact ? word.text : null, made: Boolean(word && !word.exact), args: words.slice(i + 1), dir: at.dir, dirRead: at.dirRead && !hidden, config, shown: command.shown }
+}
+
+/**
+ * What is known about the repositories one line touches: asked of git once
+ * each, and changed as the commands of the line would change it, so that a
+ * later command is judged by the state it would find.
+ */
+export class Repos {
+  #roots = new Map()
+  #left = new Map()
+  /** True once a command changed a repository the line does not name: nothing can be assumed of any after that. */
+  lost = false
+
+  /** The top of the work tree `dir` is in, or `null` when it is in none or does not exist yet. Throws when git gives no answer. */
+  rootOf(dir) {
+    if (!this.#roots.has(dir)) this.#roots.set(dir, existsSync(dir) ? git(dir, 'rev-parse', '--show-toplevel') : null)
+    return this.#roots.get(dir)
+  }
+
+  /** What the line has done so far to the repository at `root`. */
+  left(root) {
+    if (!this.#left.has(root)) this.#left.set(root, { branch: null, disturbed: false })
+    return this.#left.get(root)
+  }
+
+  /**
+   * The branch a command would find the repository at `root` on: the one an
+   * earlier command of the line leaves it on, otherwise the one it is on now.
+   * `''` on a detached HEAD, `UNKNOWN` when the line moved it and did not say where.
+   */
+  branchAt(root) {
+    if (this.lost) return UNKNOWN
+    return this.left(root).branch ?? git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED
+  }
+}
+
+/**
+ * The names the default branch of the repository at `root` may go by, for a
+ * push to `remote`: the one that remote names, then the one `origin` names,
+ * and with no record of either, `main`, `master` and `init.defaultBranch`.
+ */
+export function defaultBranches(root, remote = 'origin') {
+  for (const name of new Set([remote, 'origin'])) {
+    if (!root || !name || !REMOTE_NAME.test(name)) continue
+    const head = git(root, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${name}/HEAD`)
+    if (head?.startsWith(`${name}/`)) return new Set([head.slice(name.length + 1)])
+  }
+  const configured = root ? git(root, 'config', '--get', 'init.defaultBranch') : null
+  return new Set([...FALLBACK_DEFAULTS, ...(configured ? [configured] : [])])
+}
+
+const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
+
+/* What a line leaves behind. */
+
+/** The commands of git that change neither the branch a repository is on nor what is checked out. */
+const READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'describe', 'ls-files', 'ls-remote', 'ls-tree', 'cat-file', 'merge-base', 'blame', 'grep', 'shortlog', 'name-rev', 'for-each-ref', 'show-ref', 'show-branch', 'var', 'version', 'help', 'tag', 'remote'])
+/** The options that make a branch and move to it, and those that do so even when it exists. */
+const MAKES_BRANCH = { checkout: ['-b', '--orphan'], switch: ['-c', '--create', '--orphan'] }
+const REMAKES_BRANCH = { checkout: ['-B'], switch: ['-C', '--force-create'] }
+
+const refExists = (root, ref) => git(root, 'show-ref', '--verify', '--quiet', ref) !== null
+const hasRemoteBranch = (root, name) => (git(root, 'for-each-ref', '--format=%(refname)', `refs/remotes/*/${name}`) ?? '') !== ''
+
+/**
+ * The branch a `git checkout` or `git switch` leaves its repository on:
+ * a name, `''` for a detached HEAD, `UNKNOWN` when the line names the branch
+ * only at run time, and `null` when the branch stays as it is.
+ */
+function branchAfter(call, root) {
+  const dashes = call.args.findIndex((arg) => arg.exact && arg.text === '--')
+  const before = dashes === -1 ? call.args : call.args.slice(0, dashes)
+
+  for (const [i, { text }] of before.entries()) {
+    const name = before[i + 1]
+    const makes = MAKES_BRANCH[call.subcommand].includes(text)
+    if (!makes && !REMAKES_BRANCH[call.subcommand].includes(text)) continue
+    if (!name?.exact) return UNKNOWN
+    // Making a branch that already exists fails, and the commands after it find the repository where it was.
+    return makes && refExists(root, `refs/heads/${name.text}`) ? null : name.text
+  }
+  if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
+
+  // Moving to a branch: the line names one thing, and it is a branch here or on a remote.
+  // A file to restore or a commit to look at leaves the branch name as it was or detaches, neither of which is the default branch.
+  const named = before.filter((arg) => !arg.text.startsWith('-') || arg.text === '-')
+  if (named.length !== 1 || (dashes !== -1 && call.args.length > dashes + 1)) return named.some((arg) => !arg.exact) ? UNKNOWN : null
+  const [to] = named
+  if (!to.exact || to.text === '-') return UNKNOWN // `git switch -` goes back to wherever it was before
+  if (refExists(root, `refs/heads/${to.text}`) || hasRemoteBranch(root, to.text)) return to.text
+  // `git checkout --track origin/main` makes a local `main`.
+  const tracked = /^[^/]+\/(.+)$/.exec(to.text)?.[1]
+  if (tracked && before.some((arg) => /^(?:-t|--track)(?:=|$)/.test(arg.text)) && refExists(root, `refs/remotes/${to.text}`)) return tracked
+  return null
+}
+
+/**
+ * Record what a git command leaves behind for the commands after it on the
+ * same line. Never throws: when git cannot say which repository a command
+ * changed, everything after it is treated as unknown.
+ */
+export function settle(call, repos) {
+  const { subcommand } = call
+  if (subcommand === null ? !call.made : READS.has(subcommand)) return // `git --version` has no command, and a read changes nothing
+  let root
+  try {
+    root = call.dirRead ? repos.rootOf(call.dir) : undefined
+  } catch {
+    root = undefined
+  }
+  if (root === undefined) {
+    repos.lost = true
+    return
+  }
+  if (root === null) return
+
+  const state = repos.left(root)
+  try {
+    if (subcommand === 'checkout' || subcommand === 'switch') {
+      const branch = branchAfter(call, root)
+      if (branch !== null) state.branch = branch
+      return
+    }
+  } catch {
+    state.branch = UNKNOWN
+    return
+  }
+  state.disturbed = true
+  const named = call.args.filter((arg) => !arg.text.startsWith('-'))
+  const renames = subcommand === 'branch' && call.args.some((arg) => /^(?:-[mMcC]|--move|--copy)$/.test(arg.text))
+  // Each of these can leave the repository on a branch of another name without a checkout.
+  if (subcommand === null || renames || subcommand === 'bisect' || (subcommand === 'symbolic-ref' && named.length > 1) || (subcommand === 'rebase' && named.length > 1)) state.branch = UNKNOWN
+}
+
+/* git push */
+
+/** The long options of `git push`. git takes any beginning of a name that fits one of them only. */
+const PUSH_OPTIONS = ['--all', '--branches', '--mirror', '--delete', '--tags', '--follow-tags', '--dry-run', '--porcelain', '--force', '--force-with-lease', '--force-if-includes', '--repo', '--set-upstream', '--thin', '--receive-pack', '--exec', '--atomic', '--push-option', '--signed', '--prune', '--no-verify', '--verify', '--progress', '--quiet', '--verbose', '--recurse-submodules', '--ipv4', '--ipv6']
+const PUSH_OPTIONS_WITH_VALUE = new Set(['--repo', '--receive-pack', '--exec', '--push-option', '--recurse-submodules'])
+
+/** The long option of `git push` that `typed` names, with every way of forcing read as `--force`; `null` when it names none. */
+function pushOption(typed) {
+  const fits = PUSH_OPTIONS.includes(typed) ? [typed] : PUSH_OPTIONS.filter((option) => option.startsWith(typed))
+  if (fits.length && fits.every((option) => option.startsWith('--force'))) return '--force'
+  return fits.length === 1 ? fits[0] : null
+}
+
+/**
+ * The words after `git push`, sorted: what it forces, whether it pushes every
+ * branch, and the repository and refspecs it names. `unread` is true when a
+ * word is made at run time, so that the rest cannot be trusted to be all.
+ */
+export function readPush(args) {
+  const push = { force: false, everything: false, tags: false, deletes: false, repository: null, refspecs: [], unread: false }
+  const named = []
+  let onlyNamed = false
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]
+    const { text } = word
+    if (!word.exact) push.unread = true
+    if (onlyNamed || !text.startsWith('-')) {
+      named.push(word)
+    } else if (text === '--') {
+      onlyNamed = true
+    } else if (text.startsWith('--')) {
+      const equals = text.indexOf('=')
+      const option = pushOption(equals === -1 ? text : text.slice(0, equals))
+      if (option === '--force' || option === '--mirror') push.force = true
+      if (option === '--all' || option === '--branches' || option === '--mirror') push.everything = true
+      if (option === '--tags') push.tags = true
+      if (option === '--delete') push.deletes = true
+      if (PUSH_OPTIONS_WITH_VALUE.has(option)) {
+        const value = equals === -1 ? args[(i += 1)] : { text: text.slice(equals + 1), exact: word.exact }
+        if (value && !value.exact) push.unread = true
+        if (option === '--repo' && value) push.repository = value
+      }
+    } else {
+      // Short options may be run together; `-o` takes the rest of the word, or the next word, as its value.
+      for (let k = 1; k < text.length; k += 1) {
+        if (text[k] === 'f') push.force = true
+        if (text[k] === 'd') push.deletes = true
+        if (text[k] === 'o') {
+          if (k === text.length - 1) i += 1
+          break
+        }
+      }
+    }
+  }
+  if (named.length) push.repository = named[0]
+  push.refspecs = named.slice(1)
+  if (push.refspecs.some((refspec) => refspec.text.startsWith('+'))) push.force = true
+  return push
+}
+
+/** The branch a refspec's destination names, or `null` when it names something that is not a branch (a tag, a Gerrit ref). */
+function branchOf(destination) {
+  const name = destination.replace(/^refs\/heads\//, '').replace(/^heads\//, '')
+  return name.startsWith('refs/') ? null : name
+}
+
+/** Whether a destination written with a `*` takes in the branch `name`. */
+function patternCovers(pattern, name) {
+  const [head, tail = ''] = pattern.split('*')
+  const full = `refs/heads/${name}`
+  return [name, full].some((candidate) => candidate.startsWith(head) && candidate.endsWith(tail) && candidate.length >= head.length + tail.length)
+}
+
+/**
+ * Which default branch `call`, a `git push`, would land on: its name, or
+ * `null` when it lands on none. Throws `Unsure` when that cannot be worked
+ * out from the line and the repository.
+ */
+function landsOnDefault(call, push, repos) {
+  if (push.unread) throw new Unsure('part of the push is made when the line runs, so the branch it lands on cannot be read.')
+  const root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
+  const settled = call.dirRead && root !== null
+  const setting = (...names) => (root ? git(root, ...call.config, 'config', '--get', ...names) : null) || null
+
+  const current = () => {
+    if (!settled) throw new Unsure('it names no branch, and the repository it runs in is not spelled out on the line, so the branch it pushes cannot be read.')
+    const branch = repos.branchAt(root)
+    if (branch === UNKNOWN) throw new Unsure('it names no branch, and an earlier command on the line moves the repository to a branch the line does not spell out.')
+    return branch
+  }
+  const remoteOf = (branch) => push.repository?.text || (branch ? setting(`branch.${branch}.pushRemote`) : null) || setting('remote.pushDefault') || (branch ? setting(`branch.${branch}.remote`) : null) || 'origin'
+  const protectedFor = (remote) => {
+    const names = defaultBranches(root, remote)
+    // Somewhere the line does not spell out may be another repository: its default branch is not known, so the usual names count too.
+    if (!settled) for (const name of FALLBACK_DEFAULTS) names.add(name)
+    return names
+  }
+  /** Whether pushing every branch would change the default one: it exists here and is not where the remote's is. */
+  const wouldMove = (remote, name) => {
+    if (!settled) throw new Unsure('it pushes every branch, and the repository it runs in is not spelled out on the line, so whether the default branch is among them cannot be read.')
+    const here = git(root, 'rev-parse', '--verify', '--quiet', `refs/heads/${name}`)
+    if (here === null) return false
+    return !REMOTE_NAME.test(remote) || here !== git(root, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${name}`)
+  }
+  const everyBranch = (remote, names) => [...names].find((name) => wouldMove(remote, name)) ?? null
+  const ownRefspec = (remote) => Boolean(root && REMOTE_NAME.test(remote) && git(root, ...call.config, 'config', '--get-all', `remote.${remote}.push`))
+
+  if (push.refspecs.length) {
+    const remote = remoteOf(null)
+    const names = protectedFor(remote)
+    for (let i = 0; i < push.refspecs.length; i += 1) {
+      const spec = push.refspecs[i].text.replace(/^\+/, '')
+      if (spec === 'tag' && !push.deletes) {
+        i += 1 // `tag <name>` pushes a tag
+        continue
+      }
+      const colon = spec.indexOf(':')
+      let destination = colon === -1 ? spec : spec.slice(colon + 1)
+      if (colon === -1 && !push.deletes) {
+        if (spec === 'HEAD' || spec === '@') destination = current()
+        // With a push refspec set for the remote, a branch named alone goes where that setting sends it.
+        else if (ownRefspec(remote)) throw new Unsure(`the remote \`${remote}\` has a push refspec of its own in git's settings, so where \`${spec}\` lands cannot be read from the line.`)
+      }
+      if (!destination) continue
+      if (destination.includes('*')) {
+        const covered = [...names].find((name) => patternCovers(destination, name) && wouldMove(remote, name))
+        if (covered) return covered
+        continue
+      }
+      const branch = branchOf(destination)
+      if (branch !== null && names.has(branch)) return branch
+    }
+    return null
+  }
+
+  if (push.everything) {
+    const remote = remoteOf(null)
+    return everyBranch(remote, protectedFor(remote))
+  }
+  if (push.tags) return null // `--tags` with no branch named pushes tags and nothing else
+
+  // No branch named: git decides from the branch the repository is on and from `push.default`.
+  const branch = current()
+  if (branch === DETACHED) return null
+  const remote = remoteOf(branch)
+  const names = protectedFor(remote)
+  if (ownRefspec(remote)) throw new Unsure(`the remote \`${remote}\` has a push refspec of its own in git's settings, so where this push lands cannot be read from the line.`)
+  const mode = setting('push.default') ?? 'simple'
+  if (mode === 'nothing') return null
+  if (mode === 'matching') return everyBranch(remote, names)
+  if (mode === 'upstream' || mode === 'tracking') {
+    const upstream = setting(`branch.${branch}.merge`)
+    const to = upstream ? branchOf(upstream) : null
+    return to !== null && names.has(to) ? to : null
+  }
+  return names.has(branch) ? branch : null
+}
+
+/** A push that would land on the default branch. */
+function pushToDefault(call, push, repos) {
+  return judged('push-default-branch', call, () => {
+    const branch = landsOnDefault(call, push, repos)
+    if (branch === null) return []
+    const root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
+    const where = call.dirRead && root ? `the default branch of ${root}` : `the default branch is taken to be ${quoted(FALLBACK_DEFAULTS)}, because the repository it runs in is not spelled out on the line`
+    return found('push-default-branch', call, `lands on \`${branch}\`: ${where}`)
+  })
+}
+
+/**
+ * The findings of every git gate for one command, which is known to be a
+ * `git` command. Never throws.
+ */
+export function gitGates(command, repos) {
+  const call = gitCall(command)
+  const findings = []
+  if (call.made) {
+    // `git "$COMMAND" …`: it may be a push.
+    findings.push(...unjudged('push-default-branch', call, "git's command is made when the line runs, so it cannot be told apart from a push to the default branch."))
+  } else if (call.subcommand === 'push') {
+    findings.push(...pushToDefault(call, readPush(call.args), repos))
+  }
+  settle(call, repos)
+  return findings
+}

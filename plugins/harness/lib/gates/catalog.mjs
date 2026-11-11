@@ -1,0 +1,45 @@
+/**
+ * The gates the harness holds an agent at, by name.
+ *
+ * A gate is about an action whose cost falls on the person when it was a
+ * mistake: merging, closing, destroying, opening a pull request, pushing to
+ * the default branch, deploying to production. Each has a name, which is what
+ * a person sets its mode under and what a prompt or a refusal cites, and a
+ * `text`, which is the gate in one sentence and is quoted word for word
+ * whenever it holds a command.
+ *
+ * A gate's mode is one of three, from softest to strictest:
+ *
+ *   off    the gate is not there
+ *   ask    the command waits for a person's approval, in any permission mode;
+ *          with nobody there to approve, it does not run
+ *   block  the command is refused, and there is nothing to approve
+ *
+ * `mode` below is where each gate starts. See `settings.mjs` for who may
+ * change it, and in which direction.
+ */
+
+export const GATES = {
+  'pr-merge': {
+    mode: 'ask',
+    text: 'A pull request is merged only when a person approves the merge.',
+  },
+  'issue-close': {
+    mode: 'ask',
+    text: 'An issue is closed only when a person approves closing it.',
+  },
+  'pr-create': {
+    mode: 'ask',
+    text: 'A pull request is opened only when a person approves opening it.',
+  },
+  'push-default-branch': {
+    mode: 'block',
+    text: 'Nothing is pushed straight to the default branch. Work reaches it through a pull request.',
+    instead: 'push the branch the work is on, as in `git push -u origin <branch>`. The default branch is reached through a pull request, which a person approves.',
+  },
+}
+
+export const MODES = ['off', 'ask', 'block']
+
+/** How strict a mode is: a higher number holds more. */
+export const strictness = (mode) => MODES.indexOf(mode)
