@@ -99,6 +99,25 @@ function session(box, cwd, sessionId = SESSION) {
   }
 }
 
+const REPORT = '<task-notification>\n<task-id>b1ee05clf</task-id>\n<status>failed</status>\n<summary>Background command "Start the database" failed with exit code 1</summary>\n</task-notification>'
+
+/**
+ * The report of a background command, handed to a run that is still going, as
+ * seen live on 2.1.311: the prompt hook runs with the id of the prompt that
+ * started the run, and the transcript gets these three lines, none of type
+ * `user`.
+ */
+const reportArrives = (agent, promptId) =>
+  agent.prompt(
+    promptId,
+    [
+      { type: 'queue-operation', operation: 'enqueue', content: REPORT },
+      { type: 'attachment', attachment: { type: 'queued_command', prompt: REPORT, commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' }, runId: '0mwcmhe84-24b3711e' } },
+      { type: 'queue-operation', operation: 'remove', content: REPORT, reason: 'absorbed_mid_turn' },
+    ],
+    REPORT,
+  )
+
 test('a tool that is not Bash is never counted, even one that takes a command line: a shell tool from another plugin fails the same way four times and is not stopped, and the same line in Bash still has its three attempts', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
@@ -288,27 +307,11 @@ test("an agent that writes a line shaped like a person's prompt into its own tra
 test("a background command reporting back in the middle of a run is not the person replying: Claude Code runs the prompt hook for the report under the id of the prompt the person started the run with, and a stopped command stays stopped until the person writes again", (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
-  const REPORT = '<task-notification>\n<task-id>b1ee05clf</task-id>\n<status>failed</status>\n<summary>Background command "Start the database" failed with exit code 1</summary>\n</task-notification>'
   /** A person's prompt, as a headless session writes its line and as an interactive one does. */
   const people = {
     'a headless run': (promptId, text) => ({ type: 'user', promptId, promptSource: 'sdk', turnOrigin: 'sdk', message: { role: 'user', content: text } }),
     'an interactive session': (promptId, text) => ({ type: 'user', promptId, promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
   }
-  /**
-   * The report of a background command, handed to a run that is still going, as seen live on 2.1.311: the prompt hook
-   * runs with the id of the prompt that started the run, and the transcript gets these three lines, none of type `user`.
-   */
-  const reportArrives = (agent, promptId) =>
-    agent.prompt(
-      promptId,
-      [
-        { type: 'queue-operation', operation: 'enqueue', content: REPORT },
-        { type: 'attachment', attachment: { type: 'queued_command', prompt: REPORT, commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' }, runId: '0mwcmhe84-24b3711e' } },
-        { type: 'queue-operation', operation: 'remove', content: REPORT, reason: 'absorbed_mid_turn' },
-      ],
-      REPORT,
-    )
-
   Object.entries(people).forEach(([where, person], n) => {
     const agent = session(box, repo, `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`)
     agent.prompt('prompt-start', [person('prompt-start', 'Run the checks and fix what fails.')])
@@ -329,6 +332,37 @@ test("a background command reporting back in the middle of a run is not the pers
 
     reportArrives(agent, 'prompt-reply')
     agent.refused('npm test', `${where}: a report during the run that the reply started releases nothing either`)
+  })
+  assert.deepEqual(logged(box), [], 'none of it was an error')
+})
+
+test("the record says when the person last wrote, not when a background command reported back: after a report in the middle of a run a person reading it finds no reply later than the failure that stopped the command, however the time on their prompt's line is written, and a reply whose line carries no time is still a reply, from the moment its prompt arrived", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const person = (promptId, more) => ({ type: 'user', promptId, promptSource: 'sdk', turnOrigin: 'sdk', message: { role: 'user', content: 'Run the checks and fix what fails.' }, ...more })
+  const agent = session(box, repo)
+  const stopped = () => Object.values(agent.record().commands)[0]
+
+  // The moment the person wrote, as a clock fourteen hours ahead writes it: read as text, it is later than every failure of today.
+  const wrote = new Date()
+  const elsewhere = new Date(wrote.getTime() + 14 * 60 * 60 * 1000).toISOString().replace('Z', '+14:00')
+  agent.prompt('prompt-start', [person('prompt-start', { timestamp: elsewhere })])
+  agent.failed('npm test', 3)
+  reportArrives(agent, 'prompt-start')
+  agent.refused('npm test', 'the report of a background command is not the person replying')
+  assert.equal(agent.record().person_replied_at, wrote.toISOString(), 'the last time a person wrote is the time on the line of their prompt')
+  assert.ok(agent.record().person_replied_at < stopped().last_failed, 'which is before the failure that stopped the command')
+
+  // A line that does not say when it was written: the person replied when the prompt arrived, as far as anyone can tell.
+  Object.entries({ 'no time at all': undefined, 'a time that is not one': 'a moment ago', 'a number for a time': 1794432011071 }).forEach(([what, timestamp], n) => {
+    const before = new Date().toISOString()
+    agent.prompt(`prompt-reply-${n}`, [person(`prompt-reply-${n}`, { timestamp })])
+    agent.fail('npm test')
+    assert.equal(stopped().failures, 1, `${what}: the reply releases the command, and this failure is the first of three new attempts`)
+    const replied = agent.record().person_replied_at
+    assert.ok(replied >= before && replied <= new Date().toISOString(), `${what}: the person replied when the prompt arrived (${replied})`)
+    agent.failed('npm test', 2)
+    agent.refused('npm test', `${what}: three failures stop it again`)
   })
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
