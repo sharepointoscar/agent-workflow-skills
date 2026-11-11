@@ -308,3 +308,27 @@ test('a HARNESS-TASK line may name the host in front of the owner, for a reposit
   ]
   for (const [text, expected] of rows) assert.deepEqual(parseTaskLine(text), expected, JSON.stringify(text))
 })
+
+test('a name that is not text still becomes one file name of its own, so no branch or task name can stop a receipt from being written', async () => {
+  // A lone surrogate cannot be percent-encoded: the encoding throws. A name
+  // that reaches the file name from a transcript (a branch a command line
+  // names) must never be able to stop the hook, which files every agent of a
+  // session in one run.
+  const { repoFolders } = await import('../lib/task.mjs')
+  const { receiptPath } = await import('../lib/receipt.mjs')
+  const lone = 'feat/x\ud800y'
+
+  let safe
+  assert.doesNotThrow(() => (safe = fileSafe(lone)), 'the name is made into a file name instead of an error')
+  assert.ok(safe && !/[/\\\0]/.test(safe) && safe !== '.' && safe !== '..' && safe.length <= 200, `${JSON.stringify(safe)} is one plain file name`)
+  assert.ok(Buffer.from(safe, 'utf8').toString('utf8') === safe && !/[\uD800-\uDFFF]/u.test(safe), 'and it is text a file system can hold')
+  assert.equal(fileSafe(lone), safe, 'the same name gives the same file every time')
+
+  // Two different names never share a file: not two that differ only in what is not text, and not the nearest text.
+  const others = ['feat/x\ud801y', 'feat/x\udc00y', 'feat/x�y', 'feat/xy', 'feat/x\ud800\ud800y']
+  assert.equal(new Set([lone, ...others].map(fileSafe)).size, others.length + 1)
+  assert.equal(fileSafe('feat/x😀y'), encodeURIComponent('feat/x😀y'), 'a surrogate pair is text, and is encoded as it always was')
+
+  assert.doesNotThrow(() => repoFolders('acme/to\ud800ols'), 'a repository name is made into folders the same way')
+  assert.doesNotThrow(() => receiptPath('/home', 'acme/to\ud800ols', lone))
+})
