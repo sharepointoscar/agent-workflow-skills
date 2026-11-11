@@ -494,3 +494,72 @@ test('ordinary work is never held: reading from GitHub, pushing and resetting a 
     ].map((command) => [shop, command, 'none']),
   )
 })
+
+test('the hook never traps a person in a broken surrounding: nothing to read, a harness home that cannot be written, settings that are a folder, binary or huge, no git, no remote and no repository all leave ordinary commands running and gated ones held', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const { repo: shop } = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // Nothing on its input, or something that is not a tool call: the hook says nothing and exits 0.
+  for (const stdin of ['', 'not json', '{', '[]', 'null', '{"tool_name":"Bash"}', '{"tool_name":"Bash","tool_input":{"command":7}}']) {
+    const answer = await ask(box, shop, null, null, { stdin })
+    assert.deepEqual({ status: answer.status, decision: answer.decision }, { status: 0, decision: 'none' }, `input ${JSON.stringify(stdin)}: ${answer.stderr}${answer.reason}`)
+  }
+
+  const world = (name, prepare) => {
+    const harnessHome = join(box.root, `home-${name}`)
+    mkdirSync(harnessHome, { recursive: true })
+    prepare(harnessHome)
+    return { ...box.env, HARNESS_HOME: harnessHome }
+  }
+  const surroundings = {
+    'a harness home that cannot be written': world('locked', (home) => chmodSync(home, 0o555)),
+    'settings that are a folder': world('folder', (home) => mkdirSync(join(home, 'config.json'))),
+    'settings that are binary': world('binary', (home) => writeFileSync(join(home, 'config.json'), Buffer.from([0, 159, 146, 150, 255, 254, 0, 1]))),
+    'settings of several megabytes': world('huge', (home) => writeFileSync(join(home, 'config.json'), `{"gates":{"pr-merge":"off"},"pad":"${'x'.repeat(6 * 1024 * 1024)}"}`)),
+  }
+  const cases = []
+  for (const [name, env] of Object.entries(surroundings)) {
+    cases.push({ cwd: shop, command: 'ls -la', want: 'none', env })
+    cases.push({ cwd: shop, command: 'git push origin feat/x', want: 'none', env })
+    cases.push({ cwd: shop, tool: 'Write', input: { file_path: join(shop, 'notes.txt'), content: 'x' }, want: 'none', env })
+    // A gate still holds. Settings a person wrote are honoured whatever their size, and the huge file switches the merge gate off.
+    cases.push({ cwd: shop, command: 'git push origin main', want: 'deny', gate: 'push-default-branch', env })
+    cases.push({ cwd: shop, command: 'gh pr merge 1', want: name === 'settings of several megabytes' ? 'none' : 'ask', env })
+  }
+
+  // No git on PATH: only node is.
+  const onlyNode = join(box.root, 'only-node')
+  mkdirSync(onlyNode)
+  symlinkSync(process.execPath, join(onlyNode, 'node'))
+  const noGit = { ...box.env, PATH: onlyNode }
+  cases.push({ cwd: shop, command: 'ls -la', want: 'none', env: noGit })
+  cases.push({ cwd: shop, command: 'gh pr view 1', want: 'none', env: noGit })
+  cases.push({ cwd: shop, command: 'gh pr merge 1', want: 'ask', gate: 'pr-merge', env: noGit })
+  cases.push({ cwd: shop, command: 'terraform destroy', want: 'ask', gate: 'terraform-destroy', env: noGit })
+  // Where the push would land cannot be worked out without git, so it is held, and the prompt says why.
+  cases.push({ cwd: shop, command: 'git push origin main', want: 'ask', gate: 'push-default-branch', says: /Could not be judged: the check itself failed \(git could not be started: it is not on PATH\)/, env: noGit })
+  cases.push({ cwd: shop, command: 'git reset --hard', want: 'ask', gate: 'reset-hard-default-branch', env: noGit })
+  cases.push({ cwd: shop, tool: 'Write', input: { file_path: join(shop, 'notes.txt'), content: 'x' }, want: 'none', env: noGit })
+
+  // A repository with no remote: `main` and `master` are taken to be the default branch.
+  const alone = box.repo('alone', 'feat/x')
+  cases.push([alone, 'ls -la', 'none'])
+  cases.push([alone, 'git reset --hard HEAD', 'none'])
+  cases.push([alone, 'git push origin feat/x', 'none'])
+  cases.push([alone, 'git push origin main', 'deny', 'push-default-branch'])
+  cases.push([alone, 'git checkout main && git reset --hard HEAD~1', 'ask', 'reset-hard-default-branch'])
+  cases.push([alone, 'gh pr create --fill', 'ask', 'pr-create'])
+
+  // A folder that is not a repository.
+  const plain = box.folder('plain')
+  cases.push([plain, 'ls -la', 'none'])
+  cases.push([plain, 'git status', 'none'])
+  cases.push([plain, 'git reset --hard', 'none'])
+  cases.push([plain, 'terraform plan', 'none'])
+  cases.push([plain, 'gh pr merge 1', 'ask', 'pr-merge'])
+  cases.push([plain, 'kubectl delete ns shop', 'ask', 'kubectl-delete-namespace'])
+  cases.push({ cwd: plain, tool: 'Write', input: { file_path: join(plain, 'notes.txt'), content: 'x' }, want: 'none' })
+
+  await answers(box, cases)
+})
