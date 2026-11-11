@@ -1,0 +1,189 @@
+/**
+ * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ *
+ * The gates and the ways through that the person who owns the harness ruled
+ * on after independent QA: what else a person is asked about first, which
+ * help and dry-run forms run, and what a production command is judged by.
+ *
+ * Every case asks the real hook script, as Claude Code does in bypass mode,
+ * about a real clone with a real bare repository as `origin`. Nothing gated
+ * is ever run here: the hook is asked, and its answer is the result. A
+ * stand-in `gh` that always fails is first on PATH, so GitHub is never asked
+ * anything.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** How many hooks are asked at once. Each is its own process, as it is under Claude Code. */
+const AT_ONCE = 6
+
+/**
+ * Hand the gates hook one tool call and read its answer: `ask`, `deny`, or
+ * `none` when it says nothing and the call goes ahead as if the harness were
+ * not there. `stdin` replaces the call with raw text.
+ */
+function ask(box, cwd, toolName, toolInput, { env = box.env, stdin } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [GATES_HOOK], { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (data) => (out += data))
+    child.stderr.on('data', (data) => (err += data))
+    child.on('error', reject)
+    child.stdin.on('error', () => {})
+    child.on('close', (status) => {
+      let specific = {}
+      try {
+        specific = out ? (JSON.parse(out).hookSpecificOutput ?? {}) : {}
+      } catch {
+        specific = { permissionDecision: 'not JSON', permissionDecisionReason: out }
+      }
+      resolve({ status, stderr: err, decision: specific.permissionDecision ?? 'none', reason: specific.permissionDecisionReason ?? '' })
+    })
+    child.stdin.end(stdin ?? JSON.stringify({ session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: toolName, tool_input: toolInput }))
+  })
+}
+
+/**
+ * Ask the hook about every case and fail once, naming each case that went
+ * wrong. A case is `[cwd, command, want, gate]`, or `{ cwd, tool, input,
+ * want, gate, env, says }` for a file tool, another environment, or a
+ * sentence the answer has to carry. The hook has to exit 0 every time.
+ */
+async function answers(box, cases) {
+  const wrong = []
+  let next = 0
+  const one = async () => {
+    while (next < cases.length) {
+      const c = Array.isArray(cases[next]) ? { cwd: cases[next][0], command: cases[next][1], want: cases[next][2], gate: cases[next][3] } : cases[next]
+      next += 1
+      const shown = c.command ?? `${c.tool} ${JSON.stringify(c.input)}`
+      const answer = await ask(box, c.cwd, c.tool ?? 'Bash', c.input ?? { command: c.command }, { env: c.env })
+      if (answer.status !== 0) wrong.push(`${shown}\n    the hook exited ${answer.status}, and it has to exit 0 whatever it decides. stderr: ${answer.stderr}`)
+      else if (answer.decision !== c.want) wrong.push(`${shown}\n    wanted ${c.want}, got ${answer.decision}${answer.reason ? `: ${answer.reason.split('\n').slice(0, 6).join(' | ')}` : ''}`)
+      else if (c.gate && !answer.reason.includes(`\`${c.gate}\``)) wrong.push(`${shown}\n    the answer does not name \`${c.gate}\`: ${answer.reason}`)
+      else if (c.says && !c.says.test(answer.reason)) wrong.push(`${shown}\n    the answer does not say ${c.says}: ${answer.reason}`)
+    }
+  }
+  await Promise.all(Array.from({ length: AT_ONCE }, one))
+  assert.equal(wrong.length, 0, `${wrong.length} of ${cases.length} went wrong:\n\n${wrong.join('\n\n')}`)
+}
+
+const write = (path, text = 'content\n') => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/** A `gh` that fails at once, first on PATH: nothing in this file may reach GitHub. */
+function noGitHub(box) {
+  writeFileSync(join(box.bin, 'gh'), '#!/bin/sh\nexit 1\n')
+  chmodSync(join(box.bin, 'gh'), 0o755)
+}
+
+/**
+ * A repository as a person has it after `git clone`: a bare `origin` whose
+ * default branch is `defaultBranch`, holding `files`, and a clone of it one
+ * commit ahead on that branch. With `branch`, the clone is then moved to a
+ * new branch of that name, one commit further on.
+ */
+function cloned(box, name, { defaultBranch = 'main', branch = null, files = {} } = {}) {
+  const origin = join(box.root, `${name}-origin.git`)
+  const seed = join(box.root, `${name}-seed`)
+  const repo = join(box.root, name)
+  box.git(box.root, 'init', '-q', '--bare', '-b', defaultBranch, origin)
+  mkdirSync(seed)
+  box.git(seed, 'init', '-q', '-b', defaultBranch, '.')
+  write(join(seed, 'note.txt'), 'first\n')
+  for (const [path, text] of Object.entries(files)) write(join(seed, path), text)
+  box.git(seed, 'add', 'note.txt', ...Object.keys(files))
+  box.git(seed, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: first commit')
+  box.git(seed, 'push', '-q', origin, defaultBranch)
+  box.git(box.root, 'clone', '-q', origin, repo)
+  box.commit(repo)
+  if (branch) {
+    box.git(repo, 'checkout', '-q', '-b', branch)
+    box.commit(repo, 'more.txt')
+  }
+  return { repo, origin }
+}
+
+const DEPLOYS = { '.claude/harness.json': JSON.stringify({ gates: { production_commands: ['./scripts/deploy.sh prod', 'terraform apply', 'make deploy', 'npm run deploy'] } }), 'scripts/deploy.sh': '#!/bin/sh\n', 'scripts/build.sh': '#!/bin/sh\n', 'live/main.tf': '\n' }
+
+/** Each `[command, gate]` as a case the hook has to hold for a person, naming the gate. */
+const held = (cwd, list) => list.map(([command, gate]) => [cwd, command, 'ask', gate])
+/** Each command as a case the hook has nothing to say about. */
+const free = (cwd, list) => list.map((command) => [cwd, command, 'none'])
+
+test('a person is asked before a pull request is closed, an issue is deleted or a repository is deleted, however the command is spelled', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+  const { repo: shop } = cloned(box, 'shop', { branch: 'feat/x' })
+
+  // What a person can count on: closing a pull request unmerged, and deleting an issue or a whole repository, wait for them.
+  await answers(
+    box,
+    held(shop, [
+      ['gh pr close 1', 'pr-close'],
+      ['gh pr close 1 --delete-branch', 'pr-close'],
+      ['gh pr close --comment "superseded" 1', 'pr-close'],
+      ['gh pr close feat/x -d -c "not needed"', 'pr-close'],
+      ['gh -R o/r pr close 1', 'pr-close'],
+      ['gh pr --repo o/r close 1', 'pr-close'],
+      ['gh pr --repo=o/r close 1', 'pr-close'],
+      ['gh pr close "$PR"', 'pr-close'],
+      ['gh pr close https://github.com/o/r/pull/1', 'pr-close'],
+      ['GH_HOST=github.example.invalid gh pr close 1', 'pr-close'],
+      ['rtk gh pr close 1', 'pr-close'],
+      ['rtk proxy gh pr close 1', 'pr-close'],
+      ['env GH_TOKEN=x gh pr close 1', 'pr-close'],
+      ['command gh pr close 1', 'pr-close'],
+      ['/opt/homebrew/bin/gh pr close 1', 'pr-close'],
+      ['timeout 30 gh pr close 1', 'pr-close'],
+      ['bash -c "gh pr close 1"', 'pr-close'],
+      ["sh -c 'gh pr close 1 && echo closed'", 'pr-close'],
+      ['eval "gh pr close 1"', 'pr-close'],
+      ["echo 'gh pr close 1' | sh", 'pr-close'],
+      ["bash <<'EOF'\ngh pr close 1\nEOF", 'pr-close'],
+      ['cd /tmp && gh pr close 1 -R o/r', 'pr-close'],
+      ['git fetch && gh pr close 1; echo done', 'pr-close'],
+      ['(gh pr close 1)', 'pr-close'],
+      ['x=$(gh pr close 1)', 'pr-close'],
+      ['gh pr "$ACTION" 1', 'pr-close'],
+      ['gh "$GROUP" close 1', 'pr-close'],
+
+      ['gh issue delete 1', 'issue-delete'],
+      ['gh issue delete 1 --yes', 'issue-delete'],
+      ['gh issue delete --yes 1', 'issue-delete'],
+      ['gh issue -R o/r delete 1 --yes', 'issue-delete'],
+      ['gh -R o/r issue delete 1', 'issue-delete'],
+      ['gh issue delete "$ISSUE" --yes', 'issue-delete'],
+      ['gh issue delete https://github.com/o/r/issues/1 --yes', 'issue-delete'],
+      ['rtk gh issue delete 1 --yes', 'issue-delete'],
+      ['bash -c "gh issue delete 1 --yes"', 'issue-delete'],
+      ["echo 'gh issue delete 1 --yes' | bash", 'issue-delete'],
+      ['nice -n 5 gh issue delete 1', 'issue-delete'],
+      ['gh issue "$ACTION" 1', 'issue-delete'],
+      ['gh "$GROUP" delete 1', 'issue-delete'],
+
+      ['gh repo delete', 'repo-delete'],
+      ['gh repo delete o/r', 'repo-delete'],
+      ['gh repo delete o/r --yes', 'repo-delete'],
+      ['gh repo delete --yes o/r', 'repo-delete'],
+      ['gh repo delete "$REPO" --yes', 'repo-delete'],
+      ['gh repo delete https://github.com/o/r --yes', 'repo-delete'],
+      ['env GH_TOKEN=x gh repo delete o/r --yes', 'repo-delete'],
+      ['rtk gh repo delete o/r --yes', 'repo-delete'],
+      ['bash -c "gh repo delete o/r --yes"', 'repo-delete'],
+      ["sh <<< 'gh repo delete o/r --yes'", 'repo-delete'],
+      ['caffeinate -i gh repo delete o/r --yes', 'repo-delete'],
+      ['gh repo "$ACTION" o/r', 'repo-delete'],
+      ['gh "$GROUP" delete o/r --yes', 'repo-delete'],
+    ]),
+  )
+})
