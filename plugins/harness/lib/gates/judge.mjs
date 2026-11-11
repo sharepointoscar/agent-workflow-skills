@@ -31,7 +31,7 @@ export function findingsFor(line, cwd, settings) {
   for (const command of started) {
     // Any program may be on a repository's list of production commands. It is judged by what the line leaves before it runs.
     findings.push(...productionGate(command, repos, settings))
-    if (command.program === 'git') findings.push(...gitGates(command, repos))
+    if (command.program === 'git') findings.push(...gitGates(command, repos, settings))
     else if (command.program === 'gh') findings.push(...githubGates(command))
     else if (command.program === 'terraform') findings.push(...terraformGates(command))
     else if (command.program === 'kubectl') findings.push(...kubectlGates(command))

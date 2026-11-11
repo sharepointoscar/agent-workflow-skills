@@ -89,6 +89,10 @@ export const GATES = {
     mode: 'ask',
     text: '`kubectl delete` by file or kustomization runs only when a person approves it: what it deletes is in the file, and may be a namespace or anything else.',
   },
+  'remote-repoint': {
+    mode: 'ask',
+    text: 'Where a remote points, and what is fetched from it, is changed only when a person approves it, in a repository that lists production commands: what the clone holds of its remote is what says the default branch is level.',
+  },
   'push-default-branch': {
     mode: 'block',
     text: 'Nothing is pushed straight to the default branch. Work reaches it through a pull request.',

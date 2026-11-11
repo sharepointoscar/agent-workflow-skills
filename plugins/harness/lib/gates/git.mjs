@@ -4,6 +4,12 @@
  * A push is `git push`, and the two other commands of git that end in one:
  * `git send-pack`, which `git push` is built on, and `git subtree push`.
  *
+ * What a clone holds of its remote is only as good as where the remote
+ * points. In a repository that lists production commands, the commands that
+ * change that are held under a gate of their own, `remote-repoint`: see
+ * `repoints`. What a branch is set to track is not among them, because
+ * nothing here is judged by it.
+ *
  * `git push --dry-run`, or `-n`, sends nothing and is not a push here, unless
  * `--no-dry-run` takes it back or a word of the push is made when the line
  * runs. A command asked for its help (`git push --help`) runs nothing.
@@ -40,6 +46,8 @@ import { Unsure, found, judged, unjudged } from './finding.mjs'
 const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'])
 /** Variables that point git at a repository or at settings the line does not show. */
 const HIDES_THE_REPOSITORY = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_NAMESPACE', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']
+/** Variables that hand git settings the line does not show. */
+const SETTINGS_FROM = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']
 /** Stands for a branch the line moves to without spelling it out. */
 export const UNKNOWN = Symbol('a branch the line does not spell out')
 /** Stands for "on no branch" where a branch name is expected. */
@@ -57,6 +65,7 @@ const REMOTE_NAME = /^[A-Za-z0-9_][\w.-]*$/
  * @property {boolean} dirRead  false when that directory, or the repository git is pointed at, is not spelled out on the line
  * @property {string[]} stood  the directories the line stood in before: where git runs instead when a `cd` on the way to `dir` fails
  * @property {string[]} config  the `-c name=value` settings typed on the line, as arguments to hand back to git
+ * @property {boolean} settingsHidden  true when git is handed settings the line does not show: `-c` with a value made when the line runs, `--config-env`, or a `GIT_CONFIG_…` variable
  * @property {string} shown
  */
 
@@ -72,10 +81,12 @@ export function gitCall(command) {
   let at = { dir: command.dir, dirRead: command.dirRead }
   const config = []
   let hidden = HIDES_THE_REPOSITORY.some((name) => command.env.has(name))
+  let settingsHidden = SETTINGS_FROM.some((name) => command.env.has(name) || command.set.has(name))
   let i = 1
   while (words[i]?.text.startsWith('-')) {
     const option = words[i].text
     const value = words[i + 1]
+    if ((option === '-c' && !value?.exact) || /^--config-env(?:=|$)/.test(option)) settingsHidden = true
     if (option === '-C' && value) at = step(at, value)
     else if (option === '-c' && value?.exact) config.push('-c', value.text)
     else if (option === '-c' || /^--(?:git-dir|work-tree|namespace|config-env)(?:=|$)/.test(option)) hidden = true
@@ -83,7 +94,7 @@ export function gitCall(command) {
   }
   const word = words[i]
   const stood = at.dir === command.dir ? command.stood : [...command.stood, command.dir]
-  return { command, subcommand: word?.exact ? word.text : null, made: Boolean(word && !word.exact), args: words.slice(i + 1), dir: at.dir, dirRead: at.dirRead && !hidden, stood, config, shown: command.shown }
+  return { command, subcommand: word?.exact ? word.text : null, made: Boolean(word && !word.exact), args: words.slice(i + 1), dir: at.dir, dirRead: at.dirRead && !hidden, stood, config, settingsHidden, shown: command.shown }
 }
 
 /**
@@ -96,6 +107,8 @@ export class Repos {
   #left = new Map()
   /** True once a command changed a repository the line does not name: nothing can be assumed of any after that. */
   lost = false
+  /** True once a command repointed a remote of a repository the line does not name, or of every repository at once (`git config --global`). */
+  repointed = false
 
   /** The top of the work tree `dir` is in, or `null` when it is in none or does not exist yet. Throws when git gives no answer. */
   rootOf(dir) {
@@ -106,11 +119,12 @@ export class Repos {
   /**
    * What the line has done so far to the repository at `root`: the `branch`
    * it moved to, whether a command `disturbed` it in a way that is not
-   * followed, whether a command `cleaned` its tree of changes, and the
-   * branches it `stays` on instead if a move on the line fails.
+   * followed, whether a command `cleaned` its tree of changes, the branches
+   * it `stays` on instead if a move on the line fails, and whether a command
+   * `repointed` one of its remotes.
    */
   left(root) {
-    if (!this.#left.has(root)) this.#left.set(root, { branch: null, disturbed: false, cleaned: false, stays: new Set() })
+    if (!this.#left.has(root)) this.#left.set(root, { branch: null, disturbed: false, cleaned: false, stays: new Set(), repointed: false })
     return this.#left.get(root)
   }
 
@@ -616,6 +630,130 @@ function forgetsDefault(call, repos) {
   return [...recorded.values()].includes(branch) || unrecordedDefaults(root).has(branch) ? null : branch
 }
 
+/* Where a remote points */
+
+/** What `git remote` can be asked to do that changes which remotes a clone has, where they point, or what is fetched from them. */
+const REPOINTS = ['add', 'set-url', 'rename', 'remove', 'rm', 'set-branches']
+/** git's settings that decide where a remote is fetched from: its address and refspecs, a rewrite of addresses, and a file of more settings. git matches these names whatever their case. */
+const POINTS_A_REMOTE = /^(?:remote|url|include|includeif)\./i
+const POINTING_SECTIONS = ['remote.', 'url.', 'include.', 'includeif.']
+const CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '-l', '--list'])
+const CONFIG_WRITES = new Set(['--add', '--replace-all', '--unset', '--unset-all'])
+const CONFIG_VERBS = new Set(['list', 'get', 'set', 'unset', 'rename-section', 'remove-section', 'edit'])
+const CONFIG_OPTIONS_WITH_VALUE = new Set(['-f', '--file', '--blob', '--default', '-t', '--type', '--comment', '--value', '--url'])
+/** The commands of git that ask a remote what it has, and write what the clone remembers of it. */
+const ASKS_A_REMOTE = new Set(['fetch', 'pull', 'push', 'remote', 'submodule'])
+
+/**
+ * Whether a `git config` writes a setting that decides where a remote is
+ * fetched from: `null`, or `{ why }`, or `{ unsure }` when the name is made
+ * when the line runs. `everywhere` is true when it writes outside the
+ * repository it runs in: `--global`, `--system`, or a file it is handed.
+ * Both ways of typing the command are read: `git config <name> <value>` with
+ * its flags, and `git config set <name> <value>`.
+ */
+function configRepoints(args) {
+  let reads = false
+  let writes = false
+  let edits = false
+  let sections = false
+  let everywhere = false
+  const named = []
+  for (let i = 0; i < args.length; i += 1) {
+    const typed = typedStart(args[i])
+    if (!typed.startsWith('-')) {
+      named.push(args[i])
+      continue
+    }
+    const flag = typed.split('=')[0]
+    if (CONFIG_READS.has(flag)) reads = true
+    if (CONFIG_WRITES.has(flag)) writes = true
+    if (flag === '-e' || flag === '--edit') edits = true
+    if (flag === '--rename-section' || flag === '--remove-section') sections = true
+    if (flag === '--global' || flag === '--system' || flag === '-f' || flag === '--file') everywhere = true
+    if (args[i].exact && CONFIG_OPTIONS_WITH_VALUE.has(typed)) i += 1
+  }
+  // A setting's name always holds a `.`, so a first word without one is a command.
+  const verb = named[0]?.exact && CONFIG_VERBS.has(named[0].text) ? named[0].text : null
+  const names = verb ? named.slice(1) : named
+  if (verb === 'list' || verb === 'get') reads = true
+  if (verb === 'edit') edits = true
+  if (!verb && !sections && !writes && names.length === 1) reads = true // `git config <name>` prints the setting
+
+  if (edits) return { why: "it opens git's settings in an editor, where a remote can be pointed anywhere", everywhere }
+  if (reads) return null
+  const touched = names.find((word) => word.exact && POINTS_A_REMOTE.test(word.text))
+  if (touched) return { why: `it writes \`${touched.text}\`, a setting that decides where a remote is fetched from`, everywhere }
+  const [name] = names
+  if (name && !name.exact) {
+    const typed = typedStart(name).toLowerCase()
+    if (POINTING_SECTIONS.some((section) => section.startsWith(typed) || typed.startsWith(section))) {
+      return { unsure: `the setting it writes, \`${name.raw}\`, is made when the line runs and may be one that decides where a remote is fetched from.`, everywhere }
+    }
+  }
+  return null
+}
+
+/**
+ * Whether `call` changes where a remote points or what is fetched from it:
+ * `null`, `{ why }`, or `{ unsure }`. That is `git remote` adding, removing,
+ * renaming or repointing a remote, `git config` writing one of the settings
+ * above, and a command that asks a remote, handed such a setting for the one
+ * run (`-c`, `--config-env`, a `GIT_CONFIG_…` variable).
+ */
+function repoints(call) {
+  if (call.subcommand === 'config') return configRepoints(call.args)
+  if (call.subcommand === 'remote') {
+    const verb = call.args.find((arg) => !typedStart(arg).startsWith('-'))
+    if (verb && !verb.exact && mayBe(verb, REPOINTS)) return { unsure: 'what `git remote` is asked to do is made when the line runs, and it may point a remote somewhere else.' }
+    if (verb?.exact && REPOINTS.includes(verb.text)) return { why: `\`git remote ${verb.text}\` changes which remotes this clone has, where they point, or what is fetched from them` }
+  }
+  if (call.subcommand === null ? call.made : ASKS_A_REMOTE.has(call.subcommand)) {
+    const setting = call.config.filter((_, i) => i % 2 === 1).find((pair) => POINTS_A_REMOTE.test(pair))
+    if (setting) return { why: `it is handed \`-c ${setting.split('=')[0]}=…\` on the line, which points a remote somewhere else for this one command` }
+    if (call.settingsHidden) return { unsure: 'git is handed settings the line does not show (`-c` with a value made when the line runs, `--config-env`, or a `GIT_CONFIG_…` variable), and they may point a remote somewhere else.' }
+  }
+  return null
+}
+
+/**
+ * The finding for a command that repoints a remote. It is held in a
+ * repository that lists production commands, since "level with the default
+ * branch" is read from what the clone holds of its remote; a repository with
+ * no such list has nothing to be level for, and its remotes are left alone.
+ * It is also noted for the rest of the line, where a production command is
+ * then refused: see `obstacle` in `production.mjs`.
+ */
+function repointed(call, repos, settings) {
+  const change = repoints(call)
+  if (change === null) return []
+  let known = call.dirRead
+  let root = null
+  if (known) {
+    try {
+      root = existsSync(call.dir) ? repos.rootOf(call.dir) : null
+    } catch {
+      known = false
+    }
+  }
+  if (!known || change.everywhere || (root === null && !existsSync(call.dir))) repos.repointed = true
+  else if (root !== null) repos.left(root).repointed = true
+
+  return judged('remote-repoint', call, () => {
+    const lists = (dir) => settings.productionFor(dir).length > 0
+    if (!change.everywhere) {
+      if (!known) throw new Unsure(`${change.unsure ?? `${change.why}.`} The repository it runs in is not spelled out on the line, so whether that repository lists production commands cannot be read.`)
+      if (root === null) {
+        const before = existsSync(call.dir) ? undefined : call.stood.find((dir) => existsSync(dir) && lists(dir))
+        if (before === undefined) return []
+        throw new Unsure(`${change.unsure ?? `${change.why}.`} The directory it runs in, ${call.dir}, is not there yet: unless an earlier command on the line makes it, it runs in ${before}, which lists production commands.`)
+      }
+      if (!lists(root)) return []
+    }
+    return change.unsure ? unjudged('remote-repoint', call, change.unsure) : found('remote-repoint', call, change.why)
+  })
+}
+
 /* git reset */
 
 /** `--hard`, under any beginning of the name that git takes for it. */
@@ -651,12 +789,12 @@ function resetHard(call, repos) {
  * The findings of every git gate for one command, which is known to be a
  * `git` command. Never throws.
  */
-export function gitGates(command, repos) {
+export function gitGates(command, repos, settings) {
   const call = gitCall(command)
   // `git <command> --help` is `git help <command>`, and `git <command> -h` with nothing else prints its usage: neither runs the command.
   const [first] = call.args
   if (call.subcommand !== null && first?.exact && (first.text === '--help' || (first.text === '-h' && call.args.length === 1))) return []
-  const findings = []
+  const findings = repointed(call, repos, settings)
   const forges = call.made ? false : forgesRemote(call)
   if (forges === true) {
     findings.push(...found('push-default-branch', call, 'would write by hand what this clone remembers of its remote, which is what tells this gate whether a push would move the default branch and whether a branch is level with its upstream; `git fetch <remote>` writes it from the remote itself'))

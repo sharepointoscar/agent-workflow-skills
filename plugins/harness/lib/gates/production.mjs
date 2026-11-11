@@ -117,6 +117,8 @@ const named = (file) => {
 
 /** What stands in the way of a production command run in the repository at `root` now: a sentence, or `null` when nothing does. */
 function obstacle(root, repos) {
+  // The hook saw the change itself, so this is a refusal and not a question.
+  if (repos.repointed || repos.left(root).repointed) return 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it'
   const branch = repos.branchAt(root)
   if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
     throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
