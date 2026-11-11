@@ -13,6 +13,12 @@
  *   that was interrupted did not fail, and is not.
  * - `PostToolUse`: the command ran and did not fail, so its count starts
  *   again.
+ * - `UserPromptSubmit`: a prompt arrived in the session's own conversation.
+ *   It may be the person replying, which is what lets a stopped command be
+ *   tried again, so it is noted. Whether a person sent it is asked of the
+ *   transcript when a stopped command is next asked for, since nothing the
+ *   hook is handed here says. Nothing is ever printed for a prompt: it would
+ *   be added to what the agent reads.
  *
  * A command that has not reached the limit gets no answer at all, so Claude
  * Code treats it exactly as it would without the harness.
@@ -22,9 +28,15 @@
  */
 
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { attemptRefused, failed, forgetAttempt, recordFailure, recordSuccess, rememberAttempt, retryLimit } from '../lib/retry.mjs'
+import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit } from '../lib/retry.mjs'
 
 guard('retry', (input) => {
+  if (input.hook_event_name === 'UserPromptSubmit') {
+    // A prompt that arrives inside a subagent comes from the agent that started it, never from the person.
+    if (!input.agent_id) noteReply({ sessionId: input.session_id, promptId: input.prompt_id, transcript: input.transcript_path })
+    return pass()
+  }
+
   const command = input.tool_name === 'Bash' ? input.tool_input?.command : null
   if (typeof command !== 'string' || !command.trim()) return pass()
   const call = { sessionId: input.session_id, toolUseId: input.tool_use_id, cwd: input.cwd ?? process.cwd(), command }
@@ -34,7 +46,7 @@ guard('retry', (input) => {
     if (entry) {
       // The settings are read only now, so a command that has never failed costs no more than looking it up.
       const settings = retryLimit(call.cwd)
-      if (entry.failures >= settings.limit) return denyToolCall(attemptRefused({ entry, typed: command, ...settings }))
+      if (entry.failures >= settings.limit && !releasedByReply(call)) return denyToolCall(attemptRefused({ entry, typed: command, ...settings }))
     }
     rememberAttempt(call)
   } else if (input.hook_event_name === 'PostToolUseFailure') {

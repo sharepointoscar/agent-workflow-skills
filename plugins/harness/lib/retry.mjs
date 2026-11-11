@@ -14,6 +14,16 @@
  * command line many times, and as long as the error keeps changing it is
  * getting somewhere.
  *
+ * A command that was stopped is tried again once a person has replied: the
+ * refusal sends the agent to a person, and the person answering is what it
+ * was sent for. Nothing else that starts a turn does this. Claude Code runs
+ * the prompt hook for a message a person sends, and also for a background
+ * subagent reporting back and for a wake-up the agent scheduled for itself,
+ * and hands the hook the same fields each time. Who started the turn is in
+ * the session's transcript, which is written after the hook has run. So a
+ * prompt is only noted when it arrives, and the transcript is asked who sent
+ * it when a stopped command is next asked for.
+ *
  * The counts of one session are one file, `<harness home>/retry/<session>.json`.
  * The session's own agent and its subagents count into the same file, because
  * the loop being stopped is the session's: an agent that hands the same
@@ -36,6 +46,7 @@ import { dirname, join } from 'node:path'
 import { readConfig } from './config.mjs'
 import { harnessHome, logError, tildify } from './home.mjs'
 import { readJson, withLock, writeJsonAtomic } from './store.mjs'
+import { readTranscript } from './transcript.mjs'
 
 /**
  * How many times the same command may fail before the next identical attempt
@@ -59,7 +70,8 @@ const VERSION = 1
  * through its hash, and an error by its first `COMPARED_ERROR` characters,
  * through a hash too. The lists are bounded the same way: the commands that
  * failed most recently, the calls asked for most recently and not yet
- * answered, and the typed lines known for one command.
+ * answered, the typed lines known for one command, and the prompts that
+ * arrived and are not yet known to be a person's or not.
  */
 const SHOWN_COMMAND = 240
 const SHOWN_ERROR = 300
@@ -67,6 +79,8 @@ const COMPARED_ERROR = 64_000
 const KEPT_COMMANDS = 100
 const KEPT_ATTEMPTS = 100
 const KEPT_TYPED = 8
+const KEPT_REPLIES = 8
+const PATH_LENGTH = 4096
 
 /**
  * How long a session's record outlives its last Bash call. A session that is
@@ -177,7 +191,7 @@ function comparedError(error) {
 /** What two failures have in common when they are the same failure. */
 const errorId = (error) => sha256(comparedError(error)).slice(0, 32)
 
-const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {} })
+const fresh = (sessionId) => ({ version: VERSION, session_id: sessionId, commands: {}, attempts: {}, replies: [], person_replied_at: null })
 
 const isCount = (entry) =>
   isPlainObject(entry) &&
@@ -186,14 +200,24 @@ const isCount = (entry) =>
   Array.isArray(entry.typed_as) &&
   entry.typed_as.every((typed) => typeof typed === 'string') &&
   Number.isSafeInteger(entry.failures) &&
-  entry.failures >= 1 &&
+  entry.failures >= 0 &&
   typeof entry.error_id === 'string' &&
-  typeof entry.last_error === 'string'
+  typeof entry.last_error === 'string' &&
+  (entry.released_at === undefined || typeof entry.released_at === 'string')
 const isAttempt = (attempt) => isPlainObject(attempt) && typeof attempt.typed === 'string' && typeof attempt.cwd === 'string'
+const isReply = (reply) => isPlainObject(reply) && typeof reply.prompt_id === 'string' && typeof reply.at === 'string' && typeof reply.transcript === 'string'
 
 /** Whether `value` is a record this version of the harness wrote, whole. */
 const isRecord = (value) =>
-  isPlainObject(value) && value.version === VERSION && isPlainObject(value.commands) && isPlainObject(value.attempts) && Object.values(value.commands).every(isCount) && Object.values(value.attempts).every(isAttempt)
+  isPlainObject(value) &&
+  value.version === VERSION &&
+  isPlainObject(value.commands) &&
+  isPlainObject(value.attempts) &&
+  Array.isArray(value.replies) &&
+  (value.person_replied_at === null || typeof value.person_replied_at === 'string') &&
+  Object.values(value.commands).every(isCount) &&
+  Object.values(value.attempts).every(isAttempt) &&
+  value.replies.every(isReply)
 
 /**
  * A session's counts as they are on disk, or `null` when it has none. Throws
@@ -296,15 +320,15 @@ function dropOldest(list, keep) {
 }
 
 /**
- * Whether `id` can name a call in the list of calls still running. It is the
+ * Whether `id` can name a call or a prompt in the record. A call's id is the
  * key of a plain object, so it has to be an ordinary word: one that starts
  * with a letter or a digit, as Claude Code's ids do.
  */
-const isCallId = (id) => typeof id === 'string' && /^[A-Za-z0-9][\w-]{0,127}$/.test(id)
+const isId = (id) => typeof id === 'string' && /^[A-Za-z0-9][\w-]{0,127}$/.test(id)
 
 /** Take a call that was asked for off the list of calls still running; `null` when it was never on it. */
 function settle(counts, toolUseId) {
-  if (!isCallId(toolUseId) || !Object.hasOwn(counts.attempts, toolUseId)) return null
+  if (!isId(toolUseId) || !Object.hasOwn(counts.attempts, toolUseId)) return null
   const attempt = counts.attempts[toolUseId]
   delete counts.attempts[toolUseId]
   return attempt
@@ -314,7 +338,8 @@ function settle(counts, toolUseId) {
  * What is on record for the command an agent is asking for: `{ cwd, command,
  * typed_as, failures, error_id, last_error, last_failed }`, or `null` when it
  * has not failed in this session. `failures` is how many times in a row it
- * has failed with its last error.
+ * has failed with its last error, and 0 for a command a person's reply
+ * released, which then carries `released_at`.
  */
 export function failed({ sessionId, cwd, command }) {
   return find(look(countsFile(sessionId)), commandId(cwd, command))
@@ -326,7 +351,7 @@ export function failed({ sessionId, cwd, command }) {
  * turns the line into.
  */
 export function rememberAttempt({ sessionId, toolUseId, cwd, command }) {
-  if (!isCallId(toolUseId)) return
+  if (!isId(toolUseId)) return
   change(sessionId, (counts) => {
     counts.attempts[toolUseId] = { typed: commandId(cwd, command), cwd, at: new Date().toISOString() }
   })
@@ -384,6 +409,107 @@ export function recordSuccess({ sessionId, toolUseId, cwd, command }) {
     }
     return changed
   })
+}
+
+/**
+ * A prompt has arrived in the session's own conversation. It may be the
+ * person replying, and nothing handed to the hook says whether it is, so it
+ * is put on the list of prompts to ask the transcript about, with the time it
+ * arrived. Nothing is written when nothing has failed in the session: there
+ * is then nothing a reply could release.
+ */
+export function noteReply({ sessionId, promptId, transcript }) {
+  const seen = look(countsFile(sessionId))
+  if (!seen || !Object.values(seen.commands).some((entry) => entry.failures >= 1)) return
+  if (!isId(promptId) || typeof transcript !== 'string' || !transcript || transcript.length > PATH_LENGTH) {
+    logError('retry', new Error("a prompt arrived without an id or without a transcript to look it up in, so it is not taken for a person's reply"), { session_id: sessionId })
+    return
+  }
+  // A full list is first cut down to the prompts that are still not known, so that a person's reply is never the one dropped.
+  if (seen.replies.length >= KEPT_REPLIES) settleReplies(sessionId)
+  change(sessionId, (counts) => {
+    if (counts.replies.some((reply) => reply.prompt_id === promptId)) return false
+    counts.replies = [...counts.replies, { prompt_id: promptId, at: new Date().toISOString(), transcript }].slice(-KEPT_REPLIES)
+  })
+}
+
+/**
+ * Who started each of these turns, by what Claude Code wrote in the session's
+ * transcript about the prompt: a map from prompt id to `'person'` or
+ * `'system'`, with nothing for a prompt the transcript does not speak of.
+ *
+ * A turn Claude Code started on its own is written with `promptSource:
+ * "system"` (seen for a background subagent reporting back, which also has an
+ * `origin`, and for a scheduled wake-up). A prompt is a person's when a line
+ * of it names any other source and no line of it names the system. A prompt
+ * with no line that names a source is not known, and is nobody's reply.
+ */
+function whoSent(replies) {
+  const senders = new Map()
+  const wanted = new Map() // transcript path → the prompt ids to look for in it
+  for (const reply of replies) wanted.set(reply.transcript, (wanted.get(reply.transcript) ?? new Set()).add(reply.prompt_id))
+  for (const [transcript, ids] of wanted) {
+    try {
+      readTranscript(transcript, (entry) => {
+        if (entry.type !== 'user' || entry.isSidechain === true || !ids.has(entry.promptId)) return
+        if (entry.promptSource === 'system' || isPlainObject(entry.origin)) senders.set(entry.promptId, 'system')
+        else if (typeof entry.promptSource === 'string' && !senders.has(entry.promptId)) senders.set(entry.promptId, 'person')
+      })
+    } catch (error) {
+      logError('retry', error, { transcript, note: "the transcript could not be read, so no prompt in it is taken for a person's reply" })
+    }
+  }
+  return senders
+}
+
+/**
+ * Ask the transcript about every prompt on the list. A person's moves the
+ * time a person last replied forward and leaves the list; a turn Claude Code
+ * started itself just leaves it; one the transcript does not speak of stays,
+ * to be asked about again, and with `complain` is written in the error log.
+ */
+function settleReplies(sessionId, complain = false) {
+  const pending = look(countsFile(sessionId))?.replies ?? []
+  if (!pending.length) return
+  const senders = whoSent(pending)
+  change(sessionId, (counts) => {
+    const before = counts.replies.length
+    counts.replies = counts.replies.filter((reply) => {
+      const sender = senders.get(reply.prompt_id)
+      if (sender === undefined) return true
+      if (sender === 'person' && !(counts.person_replied_at >= reply.at)) counts.person_replied_at = reply.at
+      return false
+    })
+    return counts.replies.length !== before
+  })
+  if (!complain) return
+  for (const reply of pending) {
+    if (!senders.has(reply.prompt_id)) logError('retry', new Error(`Claude Code's transcript does not say a person sent prompt ${reply.prompt_id}, so it is not taken for a person's reply`), { transcript: reply.transcript })
+  }
+}
+
+/**
+ * Whether a person has replied since this command last failed. If one has,
+ * the command is released: its count starts again from nothing and the record
+ * says when the reply came. Asked only for a command that is at its limit.
+ *
+ * A reply releases what was stopped before it, each command when it is next
+ * asked for. It does nothing for a failure that comes after it: the prompt
+ * that starts a run cannot release what fails during the run.
+ */
+export function releasedByReply({ sessionId, cwd, command }) {
+  const seen = look(countsFile(sessionId))
+  if (!seen || (!seen.replies.length && !seen.person_replied_at)) return false
+  settleReplies(sessionId, true)
+  let released = false
+  change(sessionId, (counts) => {
+    const entry = find(counts, commandId(cwd, command))
+    if (!entry || typeof entry.last_failed !== 'string' || !counts.person_replied_at || !(counts.person_replied_at > entry.last_failed)) return false
+    entry.failures = 0
+    entry.released_at = counts.person_replied_at
+    released = true
+  })
+  return released
 }
 
 /**
