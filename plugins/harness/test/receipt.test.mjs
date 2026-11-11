@@ -1067,3 +1067,208 @@ test('a first line that starts with HARNESS-TASK but is not in the form is logge
     }
   }
 })
+
+/**
+ * Bear's ruling of 2026-11-11 on a session that changes branch: it is split,
+ * and each tool call is counted under the branch that was checked out when it
+ * ran, read from the branch recorded on each transcript line and from the
+ * session's own checkout and switch commands.
+ *
+ * `twoBranches()` writes a session that works on feat/7-first, changes to
+ * fix/9-second in the way `change` says, and works there. Seen live on
+ * 2.1.311: the branch on a transcript line is that of the directory the
+ * session started in, and it follows a checkout a line or so late.
+ */
+function twoBranches(box, change, { after = true } = {}) {
+  const repo = box.repo('shop', 'feat/7-first')
+  const firstTip = box.commit(repo)
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+  main.prompt('fix the total').read(join(repo, 'note.txt')).bash('npm test', { ok: false, result: '1 failing' })
+  change(main, repo)
+  if (after) main.prompt('now the other one').read(join(repo, 'note.txt')).read(join(repo, 'work.txt')).bash('npm test', { result: 'all passing' })
+  main.say('done').write(paths.main)
+  box.git(repo, 'checkout', '-q', '-b', 'fix/9-second', 'main')
+  return { repo, paths, firstTip, stop: () => box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })) }
+}
+
+test("a session that changes branch is split, and each task's receipt holds only the work done on its branch", (t) => {
+  const box = sandbox(t)
+  const session = twoBranches(box, (main) => {
+    main.bash('git checkout -b fix/9-second main', { result: "Switched to a new branch 'fix/9-second'" })
+    main.branch = 'fix/9-second'
+  })
+
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
+  const first = box.readReceipt('receipts/shop/7.json')
+  const second = box.readReceipt('receipts/shop/9.json')
+  const some = ({ tool_calls, files_read, test_commands, tests_passed, tests_failed, retries, user_prompts, agents }) => ({ tool_calls, files_read, test_commands, tests_passed, tests_failed, retries, user_prompts, agents })
+  assert.deepEqual(some(first.counts), { tool_calls: 3, files_read: 1, test_commands: 1, tests_passed: 0, tests_failed: 1, retries: 0, user_prompts: 1, agents: 1 }, 'the first task has the work done before the change, and the command that made the change')
+  assert.deepEqual(some(second.counts), { tool_calls: 3, files_read: 2, test_commands: 1, tests_passed: 1, tests_failed: 0, retries: 1, user_prompts: 1, agents: 1 }, 'the second task has the work done after it; the test run that failed before and was run again is its retry')
+  assert.deepEqual([first.tools, second.tools], [{ Bash: 2, Read: 1 }, { Bash: 1, Read: 2 }])
+
+  assert.deepEqual([first.branch, first.accepted_commit, first.uncommitted_files], ['feat/7-first', session.firstTip, null], 'the branch that was left is recorded at its own commit, and its uncommitted files are not counted')
+  assert.equal(first.rollback_commit, box.git(session.repo, 'rev-parse', 'main'))
+  assert.deepEqual([second.branch, second.accepted_commit, second.uncommitted_files], ['fix/9-second', box.git(session.repo, 'rev-parse', 'HEAD'), 0])
+  assert.equal(first.agents[0].handoff, null)
+  assert.equal(first.agents[0].transcript, second.agents[0].transcript, 'both entries point at the one transcript')
+
+  // The same stop again changes nothing in the receipt of the branch that was left.
+  const before = readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8')
+  ended(session.stop())
+  assert.equal(readFileSync(join(box.harnessHome, 'receipts/shop/7.json'), 'utf8'), before)
+  assert.deepEqual(some(box.readReceipt('receipts/shop/9.json').counts), some(second.counts))
+})
+
+test('the place of the split is the command that changed branch, however the transcript shows the change', (t) => {
+  const changes = {
+    'git switch -c, with the new branch on the lines only two lines later': (main, repo) => {
+      main.bash('git switch -c fix/9-second main', { result: '' })
+      main.prompt('now the other one').read(join(repo, 'note.txt'))
+      main.branch = 'fix/9-second'
+      main.read(join(repo, 'work.txt')).bash('npm test', { result: 'all passing' })
+    },
+    'git checkout <name>, which could be a file: the next line carries the new branch': (main, repo) => {
+      main.bash('git checkout fix/9-second', { result: '' })
+      main.branch = 'fix/9-second'
+      main.prompt('now the other one').read(join(repo, 'note.txt')).read(join(repo, 'work.txt')).bash('npm test', { result: 'all passing' })
+    },
+    "the new branch already on the changing command's own lines": (main, repo) => {
+      main.branch = 'fix/9-second'
+      main.bash('cd . && git checkout fix/9-second', { result: '' })
+      main.prompt('now the other one').read(join(repo, 'note.txt')).read(join(repo, 'work.txt')).bash('npm test', { result: 'all passing' })
+    },
+  }
+  for (const [how, change] of Object.entries(changes)) {
+    const box = sandbox(t)
+    ended(twoBranches(box, change, { after: false }).stop())
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'], how)
+    assert.deepEqual([box.readReceipt('receipts/shop/7.json').tools, box.readReceipt('receipts/shop/9.json').tools], [{ Bash: 2, Read: 1 }, { Bash: 1, Read: 2 }], how)
+    assert.deepEqual([box.readReceipt('receipts/shop/7.json').counts.user_prompts, box.readReceipt('receipts/shop/9.json').counts.user_prompts], [1, 1], how)
+  }
+})
+
+test('a branch changed outside the session is seen from the branch on the lines alone, and a change that is the last thing done moves no work', (t) => {
+  const outside = sandbox(t)
+  ended(twoBranches(outside, (main) => {
+    main.branch = 'fix/9-second'
+  }).stop())
+  assert.deepEqual([outside.readReceipt('receipts/shop/7.json').tools, outside.readReceipt('receipts/shop/9.json').tools], [{ Bash: 1, Read: 1 }, { Bash: 1, Read: 2 }])
+
+  const last = sandbox(t)
+  ended(twoBranches(last, (main) => main.bash('git checkout fix/9-second', { result: '' }), { after: false }).stop())
+  assert.deepEqual(last.receiptFiles(), ['receipts/shop/7.json'], 'nothing was done on the new branch, so it gets no receipt')
+  assert.deepEqual(last.readReceipt('receipts/shop/7.json').tools, { Bash: 2, Read: 1 })
+  assert.deepEqual(last.readReceipt('receipts/shop/7.json').agents[0].handoff, null)
+})
+
+test('a checkout of a file, a change of branch in another repository and one that failed do not split a session', (t) => {
+  const notChanges = {
+    'git checkout -- <file>': (main) => main.bash('git checkout -- note.txt', { result: '' }),
+    'git checkout <commit> -- <file>': (main) => main.bash('git checkout main -- note.txt', { result: '' }),
+    'git -C <another repository> checkout -b': (main, repo) => main.bash(`git -C ${join(repo, '..', 'elsewhere')} checkout -b fix/9-second`, { result: '' }),
+    'a checkout that failed': (main) => main.bash('git checkout -b fix/9-second', { ok: false, result: "fatal: a branch named 'fix/9-second' already exists" }),
+  }
+  for (const [what, command] of Object.entries(notChanges)) {
+    const box = sandbox(t)
+    const elsewhere = box.repo('elsewhere', 'main')
+    const repo = box.repo('shop', 'feat/7-first')
+    const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+    const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+    command(main.prompt('fix the total').read(join(repo, 'note.txt')), repo).read(join(repo, 'note.txt')).say('done').write(paths.main)
+    ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+    assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'], what)
+    assert.equal(box.readReceipt('receipts/shop/7.json').counts.tool_calls, 3, what)
+    assert.equal(elsewhere.length > 0, true)
+  }
+})
+
+test('work on a branch a session came back to, and on two branches named for one issue, is one entry in one receipt', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-first')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+  const step = (command, branch, file) => {
+    main.bash(command, { result: '' })
+    main.branch = branch
+    main.read(join(repo, file))
+  }
+  main.prompt('do all of it').read(join(repo, 'a.txt'))
+  step('git switch -c fix/9-a main', 'fix/9-a', 'b.txt')
+  step('git switch -c feat/9-b main', 'feat/9-b', 'c.txt')
+  step('git switch feat/7-first', 'feat/7-first', 'd.txt')
+  main.say('done').write(paths.main)
+  for (const branch of ['fix/9-a', 'feat/9-b']) box.git(repo, 'branch', branch, 'main')
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
+  const first = box.readReceipt('receipts/shop/7.json')
+  const second = box.readReceipt('receipts/shop/9.json')
+  assert.deepEqual([first.agents.length, second.agents.length], [1, 1])
+  assert.deepEqual(first.agents[0].files_read, { 'a.txt': 1, 'd.txt': 1 })
+  assert.deepEqual(second.agents[0].files_read, { 'b.txt': 1, 'c.txt': 1 })
+  assert.deepEqual([first.tools, second.tools], [{ Bash: 1, Read: 2 }, { Bash: 2, Read: 2 }])
+  assert.equal(first.agents[0].handoff === null && first.uncommitted_files === 0, true, 'the branch the session ended on is the one git is asked about')
+})
+
+test('a subagent is split the same way: sent after the session changed branch, its work is on the new task only', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-first')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+  main.prompt('fix the total').read(join(repo, 'note.txt')).bash('git checkout -b fix/9-second main', { result: '' })
+  main.branch = 'fix/9-second'
+  main.agent({ agentId: AGENT, agentType: 'general-purpose', prompt: 'build it' }).write(paths.main)
+  // Seen live: the first line of a subagent's transcript can still carry the branch the session was on before.
+  const sub = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first', agentId: AGENT, agentType: 'general-purpose' })
+  sub.prompt('build it')
+  sub.branch = 'fix/9-second'
+  sub.read(join(repo, 'note.txt')).bash('npm test', { result: 'all passing' }).say('built').write(paths.subagent(AGENT))
+  box.git(repo, 'checkout', '-q', '-b', 'fix/9-second', 'main')
+
+  ended(box.hook(subagentStopPayload({ sessionId: SESSION, transcriptPath: paths.main, agentTranscriptPath: paths.subagent(AGENT), cwd: repo, agentId: AGENT, agentType: 'general-purpose' })))
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/9.json'], 'when the subagent stops')
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json', 'receipts/shop/9.json'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/7.json'), ['main'])
+  assert.deepEqual(rolesIn(box, 'receipts/shop/9.json').sort(), ['main', 'subagent'])
+  assert.deepEqual(box.readReceipt('receipts/shop/9.json').agents.find((a) => a.role === 'subagent').tools, { Bash: 1, Read: 1 })
+})
+
+test('the part of a session done on a detached HEAD is not filed, and the part done on a branch is', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-first')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  const main = new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-first' })
+  main.prompt('look at the old commit').read(join(repo, 'note.txt')).bash('git checkout --detach', { result: '' })
+  main.branch = 'HEAD'
+  main.read(join(repo, 'note.txt')).read(join(repo, 'note.txt')).say('done').write(paths.main)
+  box.git(repo, 'checkout', '-q', '--detach')
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/7.json'])
+  assert.deepEqual(box.readReceipt('receipts/shop/7.json').tools, { Bash: 1, Read: 1 })
+  const log = logged(box)
+  assert.equal(log.length, 1)
+  assert.match(log[0].error, /HEAD is on no branch/)
+})
+
+test('a session filed by a HARNESS-TASK line is filed whole, whatever branches it changes to', (t) => {
+  const box = sandbox(t)
+  const session = twoBranches(box, (main) => {
+    main.bash('git checkout -b fix/9-second main', { result: '' })
+    main.branch = 'fix/9-second'
+  })
+  const text = readFileSync(session.paths.main, 'utf8').replace('fix the total', 'HARNESS-TASK shop#21\\nfix the total')
+  writeFileSync(session.paths.main, text)
+
+  ended(session.stop())
+
+  assert.deepEqual(box.receiptFiles(), ['receipts/shop/21.json'])
+  assert.equal(box.readReceipt('receipts/shop/21.json').counts.tool_calls, 6)
+})
