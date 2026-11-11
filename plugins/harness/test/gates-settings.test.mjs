@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -344,4 +344,53 @@ test('a Bash line cannot swap the harness home out from under the settings, or r
     assert.equal(decide(box, repo, command, atHome).refused, true, command)
   }
   assert.equal(decide(box, repo, 'ls ~/.claude/harness', atHome).silent, true)
+})
+
+test('a link on the way to the settings is followed as the system follows it: `..` after a link, a link to a file that is not there yet, and the file the settings are a link to are all refused', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const home = box.harnessHome
+  const file = personFile(box)
+  const elsewhere = box.folder('elsewhere')
+
+  // No settings yet. A link that already points at where they will be: writing through it creates them.
+  const early = join(repo, 'early.json')
+  symlinkSync(file, early)
+  assert.equal(decideTool(box, repo, 'Write', { file_path: early, content: '{"gates":{"pr-merge":"off"}}' }).refused, true, 'a link to a file that is not there yet')
+
+  // A link into the harness home from elsewhere. `..` after it is the harness home, not the folder the link is in.
+  mkdirSync(join(home, 'logs'), { recursive: true })
+  const into = join(elsewhere, 'into-the-logs')
+  symlinkSync(join(home, 'logs'), into)
+  assert.equal(decideTool(box, repo, 'Write', { file_path: `${into}/../config.json`, content: '{}' }).refused, true, '`..` after a link, before there are any settings')
+  assert.equal(decide(box, repo, `cp /tmp/soft.json ${into}/../config.json`).refused, true, 'and the same path in a Bash line')
+  write(file, { gates: {} })
+  const through = decideTool(box, repo, 'Write', { file_path: `${into}/../config.json`, content: '{}' })
+  assert.equal(through.refused, true, '`..` after a link')
+  assert.ok(through.reason.includes(`(leads to ${file})`), `the refusal says where the path leads: ${through.reason}`)
+  assert.equal(decideTool(box, repo, 'Edit', { file_path: `${into}/../config.json`, old_string: 'a', new_string: 'b' }).refused, true)
+  assert.equal(decide(box, repo, `rm -rf ${into}/..`).refused, true, 'and the harness home reached that way')
+  // A link to that link.
+  const second = join(elsewhere, 'second')
+  symlinkSync(into, second)
+  assert.equal(decideTool(box, repo, 'Write', { file_path: `${second}/../config.json`, content: '{}' }).refused, true, 'two links on the way')
+  // The file that really is beside the link is nobody's settings.
+  assert.equal(decideTool(box, repo, 'Write', { file_path: join(elsewhere, 'notes.json'), content: '{}' }).silent, true)
+
+  // The person keeps the settings elsewhere and links to them: the file linked to is the settings.
+  const kept = join(elsewhere, 'harness-settings.json')
+  write(kept, { gates: { 'pr-create': 'ask' } })
+  rmSync(file)
+  symlinkSync(kept, file)
+  assert.equal(decideTool(box, repo, 'Write', { file_path: kept, content: '{}' }).refused, true, 'the file the settings are a link to')
+  assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).refused, true, 'and the link itself')
+  assert.equal(decide(box, repo, `sed -i '' 's/ask/off/' ${kept}`).refused, true, 'in a Bash line too')
+  assert.equal(decide(box, repo, `cat ${kept}`).silent, true, 'and reading it still runs')
+  assert.equal(readFileSync(kept, 'utf8'), JSON.stringify({ gates: { 'pr-create': 'ask' } }, null, 2))
+
+  // Links that go round in a circle lead nowhere: no answer, and no fault.
+  symlinkSync(join(elsewhere, 'round-b'), join(elsewhere, 'round-a'))
+  symlinkSync(join(elsewhere, 'round-a'), join(elsewhere, 'round-b'))
+  assert.equal(decideTool(box, repo, 'Write', { file_path: join(elsewhere, 'round-a', 'config.json'), content: '{}' }).silent, true)
+  assert.equal(existsSync(join(home, 'logs', 'errors.log')), false, 'nothing was written to the error log')
 })
