@@ -22,6 +22,9 @@ export const RULES = {
   'pr-squash-or-rebase': {
     text: 'A pull request is merged with a merge commit. `gh pr merge` with `--squash` or `--rebase` is refused.',
   },
+  'uncommitted-files': {
+    text: 'A turn does not end with uncommitted files in the repository.',
+  },
 }
 
 export const MODES = ['block', 'warn', 'off']

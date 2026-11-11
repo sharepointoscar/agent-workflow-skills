@@ -39,11 +39,14 @@ function explain(findings) {
   return findings.map(({ rule, found, instead }) => [`Rule \`${rule}\`: "${RULES[rule].text}"`, `Found: ${found}`, `Instead: ${instead}`].join('\n')).join('\n\n')
 }
 
-/** What is wrong with the settings, for the agent to pass on; empty when nothing is. */
-function settingsNote({ problems, files }) {
+/**
+ * What is wrong with the settings; empty when nothing is. An agent is asked to
+ * pass it on. A person reading it themselves is not.
+ */
+function settingsNote({ problems, files }, forAgent = true) {
   if (!problems.length) return ''
   const read = [files.person, files.repo].filter(Boolean).map(tildify).join(' and ')
-  return `\n\nThe harness settings have a mistake, and a setting that cannot be used never switches a rule off or softens it. Tell the person. Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
+  return `\n\nThe harness settings have a mistake, and a setting that cannot be used never switches a rule off or softens it.${forAgent ? ' Tell the person.' : ''} Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
 }
 
 /** What an agent reads in place of the result of a command that was refused. */
@@ -55,4 +58,15 @@ export function commandRefused(verdict) {
 /** What an agent and the person read about a command that broke a rule set to warn. */
 export function commandWarned(verdict) {
   return `Harness warning: this command was not stopped, because the rule it breaks is set to warn.\n\n${explain(verdict.warned)}${settingsNote(verdict)}`
+}
+
+/** What an agent reads as its next instruction when its turn is not allowed to end. */
+export function turnSentBack(verdict) {
+  const also = verdict.warned.length ? `\n\nAlso found, and not what holds the turn, because the rule is set to warn:\n\n${explain(verdict.warned)}` : ''
+  return `Sent back by the harness: the turn has not ended.\n\n${explain(verdict.blocked)}${also}${settingsNote(verdict)}`
+}
+
+/** What the person is shown when a turn ended with a rule set to warn broken. The agent has stopped and reads nothing. */
+export function turnWarned(verdict) {
+  return `Harness warning: the turn ended with a rule broken, because the rule is set to warn.\n\n${explain(verdict.warned)}${settingsNote(verdict, false)}`
 }

@@ -1,0 +1,57 @@
+/**
+ * The rules about how a turn ends.
+ *
+ * Each check is handed what Claude Code tells a `Stop` or `SubagentStop` hook
+ * and returns a finding when the turn should not end as it is. As with the
+ * checks on a command, a check only finds: its rule's mode decides what is
+ * done about it.
+ *
+ * @typedef {import('./tool.mjs').Finding} Finding
+ */
+
+import { existsSync } from 'node:fs'
+import { git } from '../git.mjs'
+
+/** How many uncommitted files are listed before the rest are only counted. */
+const LISTED = 30
+
+/**
+ * Files that differ from the last commit in the repository `cwd` is in:
+ * modified, staged, deleted, renamed and new ones, but not ignored ones. Each
+ * is a line as `git status --short` prints it, its path from the top of the
+ * repository. A new folder is one line, however much is in it.
+ */
+function uncommitted(cwd) {
+  if (!cwd || !existsSync(cwd)) return null
+  const root = git(cwd, 'rev-parse', '--show-toplevel')
+  if (!root) return null // not in a repository: there is nothing to commit to
+  const lines = []
+  // With -z a path is given as it is, never quoted, and a rename's old path is the entry after it.
+  const entries = (git(root, 'status', '--porcelain=v1', '-z') ?? '').split('\0').filter(Boolean)
+  for (let i = 0; i < entries.length; i += 1) {
+    const state = entries[i].slice(0, 2)
+    const moved = state.includes('R') || state.includes('C')
+    lines.push(`${entries[i]}${moved ? ` (was ${entries[i + 1]})` : ''}`)
+    if (moved) i += 1
+  }
+  return { root, lines }
+}
+
+/** A turn that ends with uncommitted files in the repository the hook was told the agent is in. */
+function uncommittedFiles({ cwd }) {
+  const found = uncommitted(cwd)
+  if (!found?.lines.length) return []
+  const { root, lines } = found
+  const count = `${lines.length} uncommitted ${lines.length === 1 ? 'file' : 'files'} in ${root}:`
+  const rest = lines.length > LISTED ? [`… and ${lines.length - LISTED} more`] : []
+  return [
+    {
+      rule: 'uncommitted-files',
+      found: [count, ...lines.slice(0, LISTED), ...rest].join('\n'),
+      instead: 'commit them before the turn ends, each change in a commit of its own, with every file added by its path.',
+    },
+  ]
+}
+
+/** Every check made when a turn ends, in the order their findings are reported. */
+export const STOP_CHECKS = [uncommittedFiles]
