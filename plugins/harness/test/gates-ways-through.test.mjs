@@ -753,3 +753,30 @@ test('a fetch from the remote itself cannot file one branch under another name: 
     assertFree(box, repo, command)
   }
 })
+
+test('a production command of several words is known by them wherever they stand: `npm "$X" deploy run` is held where `npm run deploy` is listed, and one quoted word is not taken for two, so `npm test "$FILTER"` runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = cloned(box, 'shop', { branch: 'feat/x', files: DEPLOYS })
+
+  // What a person can count on: a word made when the line runs cannot hide which word of the production command it stands for.
+  for (const command of [
+    'npm "$X" deploy run',
+    'npm $X deploy run',
+    'npm "$X" deploy --silent run',
+    'npm --prefix . "$X" deploy run',
+    'npm "$A" "$B"',
+    'npm r$X',
+    'npm run "$X"',
+    'npm $WORDS',
+    'npm test -- $FILTER',
+  ]) {
+    const answer = assertHeld(box, repo, command, 'production-deploy')
+    assert.match(answer.reason, /Could not be judged: .* is made when the line runs and may be `(?:run|deploy)`, which would make this the production command `npm run deploy`/, answer.reason)
+  }
+
+  // Typed in full it is refused, whatever else on the line is made when it runs.
+  for (const command of ['npm run deploy', 'npm run deploy "$EXTRA"', 'npm "$X" run deploy', 'npm --silent run deploy']) assertRefused(box, repo, command, 'production-deploy')
+
+  // Ordinary work with one word made when the line runs is not held: one quoted word cannot be both `run` and `deploy`.
+  for (const command of ['npm test "$FILTER"', 'npm test -- "$FILTER"', 'npm install "$PKG"', 'npm install --save-dev "$PKG"', 'npm "$SCRIPT"', 'npm deploy "$X"', 'npm ci', 'npm run build']) assertFree(box, repo, command)
+})
