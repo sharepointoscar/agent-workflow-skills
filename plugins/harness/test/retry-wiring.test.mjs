@@ -74,3 +74,19 @@ test('Claude Code runs the retry hook before every Bash command and after it, fa
   for (const outcome of ['fails', 'fails', 'succeeds', 'fails', 'fails', 'fails']) assert.equal(bash('wired-session-2', 'ls /nonexistent', outcome), null, 'the success in the middle is heard, so five failures in all stop nothing yet')
   assert.equal(bash('wired-session-2', 'ls /nonexistent', 'fails')?.hookSpecificOutput?.permissionDecision, 'deny', 'and the three since the success do')
 })
+
+test('the README tells a person what the retry limit does, how to set it and where the counts are, in the words the hook uses', async () => {
+  const { DEFAULT_LIMIT, attemptRefused } = await import('../lib/retry.mjs')
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### The retry limit\n')
+  assert.notEqual(start, -1, 'the harness section has a part for the retry limit')
+  const end = harness.indexOf('\n##', start + 1)
+  const part = harness.slice(start, end === -1 ? undefined : end)
+
+  const entry = { command: 'ls /nonexistent', failures: DEFAULT_LIMIT, last_error: 'Exit code 1 ls: /nonexistent: No such file or directory' }
+  assert.ok(part.includes(attemptRefused({ entry, typed: 'ls /nonexistent', limit: DEFAULT_LIMIT })), 'the refusal is quoted exactly as an agent reads it')
+  for (const needle of [`{ "retry": { "limit": ${DEFAULT_LIMIT} } }`, '"off"', '~/.claude/harness/config.json', '.claude/harness.json', '~/.claude/harness/retry/<session>.json', 'Ran as:']) {
+    assert.ok(part.includes(needle), `the part mentions ${needle}`)
+  }
+})
