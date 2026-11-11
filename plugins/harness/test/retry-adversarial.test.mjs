@@ -367,7 +367,7 @@ test("the record says when the person last wrote, not when a background command 
   assert.deepEqual(logged(box), [], 'none of it was an error')
 })
 
-test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, and that an id made up for each run is set aside when two errors are compared', () => {
+test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### The retry limit\n')
@@ -382,6 +382,8 @@ test('the README tells a person what a command moved to the background counts as
     'a UUID is read as an id',
     '12 or more hexadecimal digits',
     'two request ids',
+    'reports back while the run is still going',
+    'timed by the line Claude Code wrote for it',
   ]) {
     assert.ok(part.includes(needle), `the part says: ${needle}`)
   }
