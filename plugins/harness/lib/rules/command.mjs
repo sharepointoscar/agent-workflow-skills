@@ -83,8 +83,9 @@ const programName = (word) => (word.text.includes('/') ? basename(word.text) : w
 
 /**
  * The words of a simple command from its program on, with what stands in front
- * of the program removed: shell keywords, assignments, and the programs that
- * only run another (`env`, `rtk`, `command`, `exec`, `time` and the like).
+ * of the program removed: shell keywords, the `function name` that opens a
+ * function, assignments, and the programs that only run another (`env`,
+ * `rtk`, `command`, `exec`, `time` and the like).
  * Empty when the program is named by a variable, or when nothing is run
  * (`command -v git` looks a program up).
  */
@@ -102,6 +103,8 @@ function unwrap(words) {
 
     if (KEYWORDS.has(program)) {
       i += 1
+    } else if (program === 'function') {
+      i += 2 // `function name { … }`: the word after it is the name, and the body follows
     } else if (program === 'env') {
       i += 1
       while (words[i] && (words[i].text.startsWith('-') || ASSIGNMENT.test(words[i].text))) {
