@@ -173,6 +173,30 @@ test("`--all` is refused under every name git itself reads as `--all`: cut short
   }
 })
 
+test('a banned command inside a shell function is refused whichever way the function is written, with `function` or with `()`', (t) => {
+  // An agent cannot get a banned command past a person's rules by wrapping it in a function.
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+
+  const refused = [
+    [feature, 'f() { git add .; }; f', 'git-add-all'],
+    [feature, 'function f { git add .; }; f', 'git-add-all'],
+    [feature, 'function f() { git add .; }; f', 'git-add-all'],
+    [feature, 'function stage_all {\n  git add -A\n}\nstage_all', 'git-add-all'],
+    [main, 'function save { git commit -m x; }; save', 'commit-on-main'],
+    [feature, 'function land { gh pr merge 12 --squash; }; land', 'pr-squash-or-rebase'],
+  ]
+  for (const [repo, command, rule] of refused) {
+    const decision = decide(box, repo, command)
+    assert.equal(decision.refused, true, command)
+    assert.ok(decision.reason.includes(`\`${rule}\``), `${command}: ${decision.reason}`)
+  }
+
+  const allowed = ['function f { git add note.txt; }; f', 'function f { echo "git add ."; }; f', 'function git_add_all { echo wrapped; }', 'echo function git add .']
+  for (const command of allowed) assert.equal(decide(box, feature, command).refused, false, command)
+})
+
 const personSettings = (box) => join(box.harnessHome, 'config.json')
 const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
 const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
