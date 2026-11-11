@@ -422,3 +422,26 @@ test('a retry hook that cannot do its work lets the command run, and says why in
   }
   assert.equal(logged(box).length, before + inputs.length, 'a Bash call with no command line is nothing to count and nothing to log')
 })
+
+test('an agent fixing a failing check is not stopped while every run fails with a different error, and is stopped once the same error has come back three times in a row', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const session = claude(box, repo)
+  /** The check as it stands after an edit: it still fails, and now says `message`. */
+  const edit = (message) => writeFileSync(join(repo, 'check.sh'), `echo ${JSON.stringify(message)} >&2\nexit 1\n`)
+
+  for (const message of ['3 tests failed: cart, total, tax', '2 tests failed: total, tax', '1 test failed: tax']) {
+    edit(message)
+    failing(session, 'sh check.sh', 1)
+  }
+
+  const fourth = session.bash('sh check.sh')
+  assert.equal(fourth.refused, false, 'three failures of one command line, and no two of them the same failure: the fourth run is let through')
+  assert.match(fourth.ran.stderr, /1 test failed: tax/, 'it fails as the third did, which makes two in a row')
+
+  failing(session, 'sh check.sh', 1)
+  const stopped = session.bash('sh check.sh')
+  assert.equal(stopped.refused, true, 'the same error three times in a row: the next identical attempt is refused')
+  assert.match(stopped.reason, /3 identical attempts at this command have failed/, `it says three, not five: ${stopped.reason}`)
+  assert.ok(stopped.reason.includes('Last error: Exit code 1 1 test failed: tax'), 'and quotes the error that kept coming back')
+})

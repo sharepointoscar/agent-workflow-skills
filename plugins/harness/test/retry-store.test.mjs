@@ -182,7 +182,8 @@ test("a session's counts are kept under the harness home, for their owner alone,
 test('a record that is damaged is started again: the command runs, the damage is logged, and three new failures stop it', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
-  const entry = { cwd: repo, command: 'ls /nonexistent', typed_as: [], failures: 3, last_error: 'Exit code 1', last_failed: '2026-11-11T10:00:00.000Z' }
+  // A whole count, so that each damaged record below is damaged in the one way its name says.
+  const entry = { cwd: repo, command: 'ls /nonexistent', typed_as: [], failures: 3, error_id: 'e'.repeat(32), last_error: 'Exit code 1', last_failed: '2026-11-11T10:00:00.000Z' }
   const damaged = {
     'text that is not JSON': '{ "version": 1, "commands": {',
     'an empty file': '',
@@ -342,4 +343,33 @@ test("a person who deletes a session's record lets its stopped commands run agai
   fail(box, { ...call, id: 'toolu_deleted_again' }, 3)
   assert.match(tell(box, asked({ ...call, id: 'toolu_deleted_last' })), /3 identical attempts/, 'three more failures were allowed, and then it is stopped again')
   assert.deepEqual(logged(box), [], 'a record that is gone is not an error')
+})
+
+test('a failure counts toward the limit only when its error is the same as the one before: a different error starts the count again at one', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const call = { cwd: repo, command: 'npm test', id: 'toolu_changing' }
+  const total = 'Exit code 1\nFAIL cart.test.js\n  expected total 12, received 10'
+  const tax = 'Exit code 1\nFAIL cart.test.js\n  expected tax 2, received 0'
+  const only = () => {
+    const entries = Object.values(counts(box).commands).filter((entry) => entry.command === call.command)
+    assert.equal(entries.length, 1)
+    return entries[0]
+  }
+
+  fail(box, { ...call, id: 'toolu_total' }, 2, total)
+  fail(box, { ...call, id: 'toolu_tax' }, 1, tax)
+  assert.equal(only().failures, 1, 'three failures, and the third is the first of its kind')
+  assert.equal(only().last_error, 'Exit code 1 FAIL cart.test.js expected tax 2, received 0')
+
+  fail(box, { ...call, id: 'toolu_tax_again' }, 2, tax)
+  assert.equal(only().failures, 3, 'the same error twice more makes three in a row')
+  const reason = tell(box, asked({ ...call, id: 'toolu_sixth' }))
+  assert.match(reason, /3 identical attempts at this command have failed/, 'and the next attempt is refused')
+  assert.ok(reason.includes('Last error: Exit code 1 FAIL cart.test.js expected tax 2, received 0'))
+
+  // Back and forth between two errors is never the same failure twice in a row.
+  const lint = { ...call, command: 'npm run lint' }
+  for (let n = 1; n <= 6; n += 1) fail(box, { ...lint, id: `toolu_lint_${n}` }, 1, n % 2 ? total : tax)
+  assert.equal(tell(box, asked({ ...lint, id: 'toolu_lint_next' })), null, 'six failures that alternate between two errors stop nothing')
 })
