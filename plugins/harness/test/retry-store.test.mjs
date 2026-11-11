@@ -18,9 +18,11 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
+const RETRY_LIB = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'retry.mjs')).href
 const SESSION = '11111111-2222-4333-8444-555555555555'
 const SUBAGENT = 'a1b2c3d4e5f60718'
 const NO_SUCH_FILE = 'Exit code 1\nls: /nonexistent: No such file or directory'
@@ -215,4 +217,56 @@ test('a record that is damaged is started again: the command runs, the damage is
     fail(box, { ...call, id: `${call.id}_again` }, 2)
     assert.match(tell(box, asked({ ...call, id: `${call.id}_last` })), /3 identical attempts/, `${what}: and three new failures stop the command`)
   })
+})
+
+test('what is kept and what is quoted stays short, however long the command and its error are', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/9-retry')
+  const call = { cwd: repo, command: `printf '%s' ${'x'.repeat(20_000)} && false`, id: 'toolu_long' }
+  const error = `Exit code 1\n${'the same line of a very long stack trace\n'.repeat(2_500)}`
+  assert.ok(error.length > 100_000)
+
+  fail(box, call, 3, error)
+
+  const [entry] = Object.values(counts(box).commands)
+  assert.equal(entry.command.length, 240, 'the command is kept as its first 240 characters')
+  assert.ok(entry.command.startsWith("printf '%s' xxxx") && entry.command.endsWith('…'), 'cut short, and marked as cut')
+  assert.equal(entry.last_error.length, 300, 'the error is kept as its first 300 characters')
+  assert.ok(entry.last_error.startsWith('Exit code 1 the same line') && entry.last_error.endsWith('…'))
+  const size = statSync(countsPath(box)).size
+  assert.ok(size < 2_000, `the record of a 20 KB command and a 100 KB error is ${size} bytes`)
+
+  const reason = tell(box, asked({ ...call, id: 'toolu_long_next' }))
+  assert.match(reason, /^Refused by the harness: this command was not run\./, 'the long command is recognised and stopped all the same')
+  assert.ok(reason.length < 1_500, `the agent reads ${reason.length} characters, not the command and the error in full`)
+  assert.ok(!reason.includes('Ran as:'), 'a command that was not rewritten is quoted once')
+
+  const other = { ...call, command: `printf '%s' ${'x'.repeat(20_000)}y && false`, id: 'toolu_long_other' }
+  assert.equal(tell(box, asked(other)), null, 'a command is told apart by all of it, not by the part that is kept: one more character is another command')
+})
+
+test('a session keeps its hundred most recent failing commands and its hundred most recent unanswered calls, and no more', (t) => {
+  const box = sandbox(t)
+  // A long session, replayed in one process: two hundred and sixty hook runs would only make this slow.
+  const script = `
+    import { recordFailure, rememberAttempt } from ${JSON.stringify(RETRY_LIB)}
+    const sessionId = ${JSON.stringify(SESSION)}
+    for (let n = 1; n <= 130; n += 1) recordFailure({ sessionId, toolUseId: null, cwd: '/work', command: 'false ' + n, error: 'Exit code 1' })
+    recordFailure({ sessionId, toolUseId: null, cwd: '/work', command: 'false 40', error: 'Exit code 1' })
+    for (let n = 1; n <= 130; n += 1) rememberAttempt({ sessionId, toolUseId: 'toolu_' + n, cwd: '/work', command: 'true ' + n })
+  `
+  const done = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: box.env, encoding: 'utf8', cwd: box.root })
+  assert.equal(done.status, 0, done.stderr)
+
+  const record = counts(box)
+  const kept = Object.values(record.commands).map((entry) => entry.command)
+  assert.equal(kept.length, 100, 'one hundred commands are kept')
+  assert.deepEqual(kept.slice(0, 2), ['false 32', 'false 33'], 'the oldest thirty-one are gone')
+  assert.ok(!kept.includes('false 31'))
+  assert.deepEqual(kept.slice(-2), ['false 130', 'false 40'], 'a command that fails again is among the most recent, however long ago it first failed')
+  assert.equal(Object.values(record.commands).at(-1).failures, 2)
+
+  const calls = Object.keys(record.attempts)
+  assert.equal(calls.length, 100, 'one hundred calls are kept')
+  assert.deepEqual([calls[0], calls.at(-1)], ['toolu_31', 'toolu_130'], 'the most recent hundred')
 })
