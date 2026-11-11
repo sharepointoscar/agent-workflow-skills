@@ -441,6 +441,10 @@ test('the README tells a person where a receipt is kept, the line that names a t
     'HARNESS-TASK <repo>#<issue>',
     'HARNESS-TASK <host>/<owner>/<repo>#<issue>',
     'host not known',
+    // Ruling of 2026-11-11: one task must not end up in two files.
+    'exactly one host folder',
+    'One task is one file',
+    "carried into the host's file",
     '`wt/`',
     '`F013.json`',
     'command position',
@@ -455,6 +459,7 @@ test('the README tells a person where a receipt is kept, the line that names a t
   assert.ok(!section.includes('detached-<'), 'and no longer says a detached HEAD is filed under its commit')
   assert.ok(!section.includes('asking twice posts twice'), 'or that posting twice leaves two comments')
   assert.ok(!section.includes('wt/7-receipt'), 'or that a wt/ branch is filed under its name')
+  assert.ok(!section.includes('filed without a host even when its subagents'), 'or that a session and the subagent it sent into a checkout are filed apart')
   const order = ['The `HARNESS-TASK` line that opens its own prompt or brief', 'its last `git commit` landed in', 'the line that opens the\n   session\'s first prompt', 'The directory it worked in'].map((step) => section.indexOf(step))
   assert.ok(order.every((at) => at !== -1) && order.every((at, i) => i === 0 || at > order[i - 1]), `the order that names a subagent's task is the ruled one: ${order}`)
 })
