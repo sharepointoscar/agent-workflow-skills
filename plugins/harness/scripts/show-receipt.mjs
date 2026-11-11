@@ -41,7 +41,12 @@ if (flags.has('--help') || flags.has('-h')) {
   process.exit(0)
 }
 
-const ctx = repoContext(process.cwd())
+let ctx
+try {
+  ctx = repoContext(process.cwd())
+} catch (error) {
+  fail(error.message)
+}
 if (!ctx) fail('Not inside a git repository, so there is no task to show a receipt for.')
 
 /** The task named on the command line, or the one the current branch names. */
