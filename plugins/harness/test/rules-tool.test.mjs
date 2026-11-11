@@ -759,3 +759,38 @@ test('a banned command is refused with `sudo`, `nice`, `timeout`, `xargs` or `fi
   }
   assert.deepEqual(staged(box, feature), ['a.md', 'b.md'], 'the two named files were staged and the third was not')
 })
+
+test('a banned command in a script handed to a shell on the same line is refused: in a here-document, in a here-string, and piped in', (t) => {
+  // Ruling 10.
+  const box = sandbox(t)
+  const feature = box.repo('shop', 'feat/8-rules')
+  const main = box.repo('blog', 'main')
+  write(join(feature, 'a.txt'))
+  write(join(feature, 'left-alone.txt'))
+
+  const refused = [
+    [feature, "bash <<'EOF'\ngit add -A\nEOF", 'git-add-all'],
+    [feature, 'sh <<EOF\ngit status\ngit add .\nEOF', 'git-add-all'],
+    [feature, 'bash <<< "git add ."', 'git-add-all'],
+    [feature, 'echo "git add ." | sh', 'git-add-all'],
+    [feature, "cat <<'EOF' | bash -s\ngit add --all\nEOF", 'git-add-all'],
+    [main, 'bash <<< "git commit -m x"', 'commit-on-main'],
+    [main, "sh <<'EOF'\ngit add note.txt\ngit commit -m x\nEOF", 'commit-on-main'],
+    [feature, 'echo "gh pr merge 12 --squash" | bash', 'pr-squash-or-rebase'],
+  ]
+  for (const [repo, command, rule] of refused) {
+    const asked = attempt(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.ok(asked.reason.includes(`\`${rule}\``), `${command}: ${asked.reason}`)
+  }
+  assert.deepEqual(staged(box, feature), [], 'nothing of the refused scripts ran')
+
+  // A script that adds a file by its name runs, and so does text that is only written into a file.
+  for (const command of ["bash <<'EOF'\ngit add a.txt\nEOF", "cat <<'EOF' > notes.md\ngit add . is refused\nEOF", 'echo "git add ." | cat > more.md']) {
+    const asked = attempt(box, feature, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, command)
+    assert.equal(asked.ran.status, 0, `${command}\n${asked.ran.stderr}`)
+  }
+  assert.deepEqual(staged(box, feature), ['a.txt'], 'only the named file was staged')
+})

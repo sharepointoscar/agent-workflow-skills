@@ -142,14 +142,15 @@ test('a commit message that mentions a command or an issue number is one argumen
   assert.equal(calls[0].args.at(-1).exact, false, 'the message is built when the command runs, so its text is not known')
 })
 
-test('the body of a here-document is text, whatever it says and whatever it is fed to', () => {
+test('the body of a here-document is text, whatever it says, unless the line hands it to a shell as its script', () => {
   assert.deepEqual(runs('cat <<EOF > notes.md\ngit add .\nEOF'), [])
   assert.deepEqual(runs("cat <<'EOF'\ngit add .\nEOF\ngit status"), ['git status'])
   assert.deepEqual(runs('cat <<-EOF\n\tgit add .\n\tEOF\ngit log'), ['git log'])
   assert.deepEqual(runs('cat <<"END OF IT"\ngit add -A\nEND OF IT\ngit status'), ['git status'])
   assert.deepEqual(runs('cat <<A <<B\ngit add .\nA\ngit add -A\nB\ngit status'), ['git status'], 'two here-documents on one line are both skipped')
   assert.deepEqual(runs('git status <<EOF && git add a.txt\ngit add .\nEOF'), ['git status', 'git add a.txt'], 'the rest of the line the here-document starts on still runs')
-  assert.deepEqual(runs('bash <<EOF\ngit add .\nEOF'), [], 'a script handed to a shell on its input is not read: only the command line is')
+  // Ruling 10 changed this: it was `[]` while a script handed to a shell on its input was not read.
+  assert.deepEqual(runs('bash <<EOF\ngit add .\nEOF'), ['git add .'], 'a script handed to a shell on its input is read like a command line')
   assert.deepEqual(runs('cat <<EOF\ngit add .'), [], 'a here-document that never ends takes the rest of the text')
 })
 
@@ -320,4 +321,66 @@ test('a command is found in what xargs and find -exec are told to run, and a pla
   // -execdir runs in the directory of each file it finds, which the line does not spell out.
   assert.deepEqual(places('find src -execdir git commit -m x \\;'), [['/work', false]])
   assert.deepEqual(places('cd src && find . -exec git commit -m x \\;'), [['/work/src', true]])
+})
+
+test('a script handed to a shell on the same line is read like a command line: after -c, in a here-document, in a here-string, and piped in', () => {
+  // Ruling 10. A banned command is banned in the script as well, because the same call runs it.
+  const lines = [
+    'bash -c "git add ."',
+    "sh -c 'cd src && git add .'",
+    'sudo bash -c "git add ."',
+    'eval "git add ."',
+    'bash <<EOF\ngit add .\nEOF',
+    "sh <<'EOF'\ncd src\ngit add .\nEOF",
+    'bash -s <<EOF\ngit add .\nEOF',
+    'bash -s -- one two <<EOF\ngit add .\nEOF',
+    'bash -e -x <<-EOF\n\tgit add .\n\tEOF',
+    'bash -o pipefail <<EOF\ngit add .\nEOF',
+    'zsh <<EOF\ngit status\ngit add .\nEOF',
+    'bash <<< "git add ."',
+    "sh <<< 'cd src && git add .'",
+    'echo "git add ." | sh',
+    'echo git add . | bash',
+    'echo "git status; git add ." | bash -s',
+    'echo "git add ." | sudo sh',
+    "printf 'git add .\\n' | bash",
+    "printf '%s\\n' 'git add .' | sh",
+    "cat <<'EOF' | bash\ngit add .\nEOF",
+    'cd src && echo "git add ." | sh',
+  ]
+  for (const line of lines) assert.ok(runs(line).includes('git add .'), JSON.stringify(line))
+
+  // Text that is handed to something else, or to a shell that was given a script of its own, is still only text.
+  const notScripts = [
+    'bash script.sh <<EOF\ngit add .\nEOF',
+    'bash -c "echo hi" <<EOF\ngit add .\nEOF',
+    'python3 <<EOF\ngit add .\nEOF',
+    'cat <<EOF\ngit add .\nEOF',
+    'echo "git add ." | cat',
+    'echo "git add ." | tee notes.txt',
+    'echo "git add ." | bash script.sh',
+    'echo "git add ." && sh',
+    'cat notes.txt | sh',
+    'bash <<EOF\necho "git add ."\nEOF',
+    'bash <<< "echo git add ."',
+    'echo "echo git add ." | sh',
+  ]
+  for (const line of notScripts) assert.deepEqual(runs(line), [], JSON.stringify(line))
+
+  // The script runs in a shell of its own: where it goes, the rest of the line does not follow.
+  assert.deepEqual(places('bash <<EOF\ncd src\ngit status\nEOF\ngit commit -m x'), [['/work/src', true], ['/work', true]])
+  assert.deepEqual(places('cd src && echo "git status" | sh'), [['/work/src', true]])
+  assert.deepEqual(runs('bash <<EOF\ngit add a.txt\nEOF\ngit status'), ['git add a.txt', 'git status'], 'the rest of the line after the here-document still runs')
+})
+
+test('a command comes with the text the line itself hands it on its input', () => {
+  // What a hook needs to judge `gh api --input -` or a script on standard input.
+  const input = (line) => readCommands(line, '/work').at(-1).input
+  assert.deepEqual(input('gh api graphql --input - <<EOF\n{"query":"x"}\nEOF'), ['{"query":"x"}'])
+  assert.deepEqual(input("gh api x --input - <<< '{\"a\":1}'"), ['{"a":1}'])
+  assert.deepEqual(input('echo \'{"a":1}\' | gh api x --input -'), ['{"a":1}'])
+  assert.deepEqual(input('cat <<-EOF | gh api x --input -\n\t{"a":1}\n\tEOF'), ['{"a":1}'])
+  assert.deepEqual(input('git status'), [], 'a command handed nothing by the line has none')
+  assert.deepEqual(input('cat notes.txt | gh api x --input -'), [], 'what a file holds is not on the line')
+  assert.deepEqual(input('git log > out.txt'), [], 'a redirection to a file hands the command nothing')
 })
