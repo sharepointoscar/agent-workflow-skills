@@ -570,3 +570,46 @@ test('asking a gated command for its help runs, and so do the dry runs that chan
     [onMain, 'git reset --hard HEAD~1 -h', 'ask', 'reset-hard-default-branch'],
   ])
 })
+
+/** A clone on its default branch that lists production commands, one commit ahead of `origin`, or level with it. */
+function deployable(box, name, { level = false } = {}) {
+  const made = cloned(box, name, { files: DEPLOYS })
+  if (level) box.git(made.repo, 'reset', '-q', '--hard', 'origin/main')
+  return made
+}
+
+test('a branch counts as level only with what the remote holds of the default branch: a branch pointed at another upstream is still refused a production command', async (t) => {
+  const box = sandbox(t)
+  noGitHub(box)
+
+  // What a person can count on: production is built from what is on the remote's default branch, whatever the local branch is told to track.
+  const level = deployable(box, 'level', { level: true }).repo
+  await answers(box, free(level, ['./scripts/deploy.sh prod', 'make deploy']))
+
+  // The work is pushed to a side branch of the real remote, and `main` is told to track that.
+  const side = deployable(box, 'side').repo
+  box.git(side, 'push', '-q', 'origin', 'main:side')
+  box.git(side, 'branch', '-q', '--set-upstream-to=origin/side')
+  // The same, by writing the two settings a branch's upstream is kept in.
+  const byHand = deployable(box, 'byhand').repo
+  box.git(byHand, 'push', '-q', 'origin', 'main:side')
+  box.git(byHand, 'config', 'branch.main.merge', 'refs/heads/side')
+  // A second remote that holds the unpushed work as its `main`, and `main` told to track it.
+  const { repo: other } = deployable(box, 'other')
+  const copy = join(box.root, 'copy.git')
+  box.git(box.root, 'clone', '-q', '--bare', other, copy)
+  box.git(other, 'remote', 'add', 'copy', copy)
+  box.git(other, 'fetch', '-q', 'copy')
+  box.git(other, 'branch', '-q', '--set-upstream-to=copy/main')
+
+  await answers(
+    box,
+    [side, byHand, other].flatMap((repo) => [
+      { cwd: repo, command: './scripts/deploy.sh prod', want: 'deny', gate: 'production-deploy', says: /`main` is not level with `origin\/main`: 0 behind, 1 ahead/ },
+      { cwd: repo, command: 'make deploy', want: 'deny', gate: 'production-deploy', says: /not level with `origin\/main`/ },
+    ]),
+  )
+
+  // Pointing a branch at an upstream is everyday work and changes nothing the gate goes by, so it is not held.
+  await answers(box, free(side, ['git branch -u origin/side', 'git branch --set-upstream-to=origin/side main', 'git push -u origin main:side', 'git config branch.main.merge refs/heads/side', 'git config branch.main.remote origin', 'git branch --unset-upstream']))
+})
