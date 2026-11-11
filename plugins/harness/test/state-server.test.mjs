@@ -56,7 +56,8 @@ test('an agent records the step, a decision, a failure, an artifact and a pendin
   assert.match(shown.text, /^State of #10\n/)
   assert.match(shown.text, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
   assert.match(shown.text, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
-  assert.deepEqual(box.ghCalls(), [], 'show reads the record and asks GitHub nothing')
+  // Ruling of 2026-11-11: the first record asked GitHub for the issue's title, once.
+  assert.equal(box.ghCalls().length, 1, 'only the first record asked GitHub; show asked nothing')
 })
 
 test('text an agent records through the tool never reaches a shell: a text holding the old hand-over delimiter, quotes and $(…) is stored as written, on one line', (t) => {

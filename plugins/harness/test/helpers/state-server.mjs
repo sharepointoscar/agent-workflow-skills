@@ -47,6 +47,7 @@ export const INITIALIZED = { jsonrpc: '2.0', method: 'notifications/initialized'
  * message: stdout is the wire.
  */
 export function serve(box, cwd, messages, { env = {}, server = STATE_SERVER } = {}) {
+  standInForGitHub(box)
   const input = `${messages.map((message) => (typeof message === 'string' ? message : JSON.stringify(message))).join('\n')}\n`
   const run = spawnSync(process.execPath, [server], { cwd: existsSync(cwd) ? cwd : box.root, env: { ...box.env, ...env }, input, encoding: 'utf8', timeout: 60000 })
   const lines = run.stdout.split('\n').filter(Boolean)
@@ -56,6 +57,15 @@ export function serve(box, cwd, messages, { env = {}, server = STATE_SERVER } = 
     return message
   })
   return { run, responses, answer: (id) => responses.find((response) => response.id === id) }
+}
+
+/**
+ * The first record for an issue asks `gh` for its title (ruling of
+ * 2026-11-11). The tests may not talk to GitHub, so a test that put no
+ * stand-in for `gh` on PATH gets one that cannot read the issue.
+ */
+function standInForGitHub(box) {
+  if (!existsSync(join(box.bin, 'gh'))) box.fakeGh({ issue: null })
 }
 
 let serial = 0
@@ -81,6 +91,7 @@ export function preToolUsePayload({ cwd, tool, args, toolUseId, sessionId = SESS
 
 /** Run the state hook the way Claude Code does: the payload on stdin, in `cwd`. */
 export function runHook(box, payload, { hook = STATE_HOOK, env = {} } = {}) {
+  standInForGitHub(box)
   return spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: payload.cwd && existsSync(payload.cwd) ? payload.cwd : box.root })
 }
 

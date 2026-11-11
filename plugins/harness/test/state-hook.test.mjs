@@ -304,7 +304,8 @@ test('a person who reads the record sees every character a later session is hand
   assert.ok(!unseen(context), 'the session is handed none of them')
   assert.match(context, /^2\. Use the lock$/m)
   assert.match(context, /^Current step \(set [^)]+\): Waiting for review$/m)
-  assert.match(context, /^Task: issue #10, repository shop, last recorded from branch feat\/10-state-probe$/m)
+  // Ruling of 2026-11-11: a session is told the issue's title, or that it is not known and why.
+  assert.match(context, /^Task: issue #10 \(its title and use case are not known: gh could not read the issue when this record was started\), repository shop, last recorded from branch feat\/10-state-probe$/m)
   assert.ok(!unseen(show(box, repo, 'show', '--offline').stdout), 'and a person shown the record is shown none either')
 })
 

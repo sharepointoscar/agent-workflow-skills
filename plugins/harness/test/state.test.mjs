@@ -80,7 +80,8 @@ test('an agent can record a failure, an artifact and something waiting for appro
   assert.equal(record(box, repo, 'step', 'Waiting for the merge to be approved'), 'Step set for issue #10 in shop.')
 
   const stored = readState(box, 'shop', '10')
-  assert.deepEqual(Object.keys(stored), ['schema', 'task', 'issue', 'repo', 'branch', 'updated_at', 'current_step', 'pending_approvals', 'decisions', 'failures', 'artifacts'])
+  // Ruling of 2026-11-11: the issue's title and use case are stored with the state, as issue_info (state-issue.test.mjs).
+  assert.deepEqual(Object.keys(stored), ['schema', 'task', 'issue', 'issue_info', 'repo', 'branch', 'updated_at', 'current_step', 'pending_approvals', 'decisions', 'failures', 'artifacts'])
   assert.equal(stored.schema, 'harness-state/1')
   assert.equal(stored.task, '10')
   assert.equal(stored.issue, 10)
@@ -98,7 +99,8 @@ test('an agent can record a failure, an artifact and something waiting for appro
   // Read back by the command: as the file itself, and as text a person reads.
   assert.deepEqual(JSON.parse(show(box, repo, '--json').stdout), stored)
   const shown = show(box, repo, 'show', '--offline').stdout
-  assert.match(shown, /^State of #10\nThe issue's title was not looked up \(--offline\)\.\n/)
+  // Ruling of 2026-11-11: gh could not answer at the first record, and the state says the title is not known.
+  assert.match(shown, /^State of #10\nThe issue's title and use case are not known: gh could not read the issue when this record was started\.\n/)
   assert.match(shown, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
   assert.match(shown, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
   assert.match(shown, /- Decisions: none recorded\n/)
@@ -353,12 +355,13 @@ test('a person who asks for the state sees the issue by number, title and use ca
   const shown = show(box, repo, 'show')
 
   assert.match(shown.stdout, /^State of #10 · \[Task\] A new session inherits the state of the task, not a retelling\nA person who opens a new session on a task in progress finds the agent already knows the state of the work\.\n\n- Repository: shop, last recorded from branch feat\/10-state-probe\n/)
-  assert.deepEqual(box.ghCalls().map((call) => call.args.slice(0, 3)), [['issue', 'view', '10']], 'GitHub was asked for the issue and nothing else')
+  // Ruling of 2026-11-11: the first record asked for the title too, and could not read it.
+  assert.deepEqual(box.ghCalls().map((call) => call.args.slice(0, 3)), [['issue', 'view', '10'], ['issue', 'view', '10']], 'GitHub was asked for the issue, at the first record and to show it, and nothing else')
 
   box.fakeGh({ issue: null })
   assert.match(show(box, repo).stdout, /^State of #10\nThe issue's title could not be read: gh could not read the issue\.\n/)
 
-  // Recording never asks GitHub anything.
+  // Only the first record asks GitHub (ruling of 2026-11-11); later ones, and show --offline, ask nothing.
   const asked = box.ghCalls().length
   record(box, repo, 'decision', 'Another decision')
   show(box, repo, 'show', '--offline')
