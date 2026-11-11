@@ -251,8 +251,10 @@ test('a session keeps its hundred most recent failing commands and its hundred m
   const script = `
     import { recordFailure, rememberAttempt } from ${JSON.stringify(RETRY_LIB)}
     const sessionId = ${JSON.stringify(SESSION)}
-    for (let n = 1; n <= 130; n += 1) recordFailure({ sessionId, toolUseId: null, cwd: '/work', command: 'false ' + n, error: 'Exit code 1' })
-    recordFailure({ sessionId, toolUseId: null, cwd: '/work', command: 'false 40', error: 'Exit code 1' })
+    const fail = (n) => recordFailure({ sessionId, toolUseId: null, cwd: '/work', command: 'false ' + n, error: 'Exit code 1' })
+    for (let n = 1; n <= 130; n += 1) fail(n)
+    fail(31) // the oldest command still kept fails a second time
+    for (let n = 131; n <= 135; n += 1) fail(n)
     for (let n = 1; n <= 130; n += 1) rememberAttempt({ sessionId, toolUseId: 'toolu_' + n, cwd: '/work', command: 'true ' + n })
   `
   const done = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: box.env, encoding: 'utf8', cwd: box.root })
@@ -261,10 +263,10 @@ test('a session keeps its hundred most recent failing commands and its hundred m
   const record = counts(box)
   const kept = Object.values(record.commands).map((entry) => entry.command)
   assert.equal(kept.length, 100, 'one hundred commands are kept')
-  assert.deepEqual(kept.slice(0, 2), ['false 32', 'false 33'], 'the oldest thirty-one are gone')
-  assert.ok(!kept.includes('false 31'))
-  assert.deepEqual(kept.slice(-2), ['false 130', 'false 40'], 'a command that fails again is among the most recent, however long ago it first failed')
-  assert.equal(Object.values(record.commands).at(-1).failures, 2)
+  assert.equal(kept[0], 'false 37', 'the oldest are gone')
+  assert.ok(!kept.includes('false 36'))
+  assert.deepEqual(kept.slice(-6), ['false 31', 'false 131', 'false 132', 'false 133', 'false 134', 'false 135'], 'the newest are kept, in the order they last failed')
+  assert.equal(Object.values(record.commands).at(-6).failures, 2, 'a command that failed again is kept with its count, though commands that first failed after it are gone')
 
   const calls = Object.keys(record.attempts)
   assert.equal(calls.length, 100, 'one hundred calls are kept')
