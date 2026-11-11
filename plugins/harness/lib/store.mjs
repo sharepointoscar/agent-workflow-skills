@@ -7,6 +7,7 @@
  * file itself is replaced in one step so a reader never sees half of it.
  */
 
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
@@ -55,7 +56,7 @@ function attempt(fn, ...codes) {
 /**
  * A lock is a folder beside the file, `<file>.lock`, that holds one file: the
  * record of the process that owns it, named `owner-<pid>-<random>` and saying
- * which process on which machine took it.
+ * which process on which machine took it and when that process started.
  *
  * The folder is made somewhere else, record and all, and moved into place in
  * one step, so a lock is never seen without its owner. The record's name is
@@ -84,12 +85,62 @@ function isRunning(pid) {
   }
 }
 
+const START_TIME_WAIT_MS = 2000
+
+/**
+ * When process `pid` of this machine started, as `ps` tells it, or `null`
+ * when that cannot be read: the process is gone, or this system has no `ps`
+ * that answers `-o lstart=`. The answer is only ever compared with another
+ * answer to the same question, so it is kept as `ps` wrote it; the time zone
+ * and the language are fixed so that two processes always get the same text.
+ */
+function startedAt(pid) {
+  const asked = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: START_TIME_WAIT_MS,
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+  })
+  if (asked.error || asked.status !== 0) return null
+  return asked.stdout.trim().replace(/\s+/g, ' ') || null
+}
+
+/** When this process started. It is asked once, however many locks the process takes. */
+let ownStart
+const ownStartedAt = () => (ownStart === undefined ? (ownStart = startedAt(process.pid)) : ownStart)
+
+/** How long a start time that matched is trusted before `ps` is asked about the same lock again. */
+const RECHECK_MS = 1000
+
+/**
+ * Whether the running process `owner.pid` is another process than the one
+ * that took the lock: a process number is given out again once its process is
+ * gone, so a lock left by a dead writer can name a process that is alive.
+ * The record says when its process started, and a process that started at
+ * another time is not it.
+ *
+ * `false` whenever that cannot be shown: a record that names no start time,
+ * as one written before this did, or a start time that cannot be read now.
+ * A lock is never taken from a process that may be its owner. `matched`
+ * remembers, by record, when a start time last matched.
+ */
+function isAnotherProcess(owner, record, matched) {
+  if (typeof owner.started_at !== 'string') return false
+  if (Date.now() - (matched.get(record) ?? -Infinity) < RECHECK_MS) return false
+  const now = startedAt(owner.pid)
+  if (now === null) return false
+  if (now !== owner.started_at) return true
+  matched.set(record, Date.now())
+  return false
+}
+
 /**
  * What is at the lock's path right now:
  *
  * - `free`: nothing. The lock can be taken.
  * - `held`: a lock whose owner is a running process of this machine.
- * - `gone`: a lock whose owner is a process of this machine that is not running.
+ * - `gone`: a lock whose owner is a process of this machine that is not
+ *   running, or whose process number now belongs to another process.
  * - `unknown`: a lock whose owner cannot be checked: a folder with no record,
  *   a record that cannot be read, or one taken on another machine. `ageMs` is
  *   how long it has been there.
@@ -99,7 +150,7 @@ function isRunning(pid) {
  * it is thrown as the reason: a file, a link, or a folder that holds something
  * other than one owner record.
  */
-function look(lock) {
+function look(lock, matched) {
   let found
   let entries
   try {
@@ -125,7 +176,8 @@ function look(lock) {
   if (owner?.host !== hostname()) return { state: 'unknown', record, ageMs, why: `it was taken on another machine (${String(owner?.host).slice(0, 80)})` }
   const running = isRunning(owner.pid)
   if (running === null) return { state: 'unknown', record, ageMs, why: 'its owner record names no process that can be checked' }
-  return running ? { state: 'held', why: `it is held by process ${owner.pid}, which is still running` } : { state: 'gone', record }
+  if (!running || isAnotherProcess(owner, record, matched)) return { state: 'gone', record }
+  return { state: 'held', why: `it is held by process ${owner.pid}, which is still running` }
 }
 
 /**
@@ -149,12 +201,17 @@ function remove(lock, record) {
  *   from it, however long it holds it. A writer that is alive is never robbed.
  * - The owner is a process of this machine that is gone, as when a hook is
  *   killed half-way: the lock is taken over at once.
+ * - The owner's process number is running but belongs to another process,
+ *   which started at another time than the lock's record says: the owner is
+ *   gone all the same, and the lock is taken over at once.
  * - The owner cannot be checked: the lock is taken over once it has been there
  *   for `staleMs`, about two seconds.
  *
- * A process number can be given to a new process after its first owner is
- * gone. A lock left by the first then looks held for as long as the second
- * runs, and writers give up after `waitMs` saying which process that is.
+ * No lock is taken over for its age alone. Where the start time of a process
+ * cannot be read (a system whose `ps` does not tell it, or a record written
+ * before records said it), a lock left under a process number that was given
+ * out again looks held for as long as that process runs, and writers give up
+ * after `waitMs` saying which process that is.
  *
  * It never waits without end. The time left is checked on every pass, whatever
  * the pass found, and something at the lock's path that is not a lock is
@@ -168,13 +225,14 @@ export function withLock(path, fn, { waitMs = 15000, staleMs = 2000 } = {}) {
   const record = `owner-${process.pid}-${randomBytes(6).toString('hex')}`
   const built = `${lock}.${record.slice('owner-'.length)}.tmp`
   mkdirSync(built, { mode: PRIVATE_DIR })
-  writeFileSync(join(built, record), `${JSON.stringify({ pid: process.pid, host: hostname(), taken_at: new Date().toISOString() })}\n`, { mode: PRIVATE_FILE })
+  writeFileSync(join(built, record), `${JSON.stringify({ pid: process.pid, host: hostname(), started_at: ownStartedAt(), taken_at: new Date().toISOString() })}\n`, { mode: PRIVATE_FILE })
 
   const deadline = Date.now() + waitMs
+  const matched = new Map() // owner record -> when its process was last seen to be the one that took the lock
   let why = 'another writer took it first each time it was free'
   try {
     for (;;) {
-      const found = look(lock)
+      const found = look(lock, matched)
       // Moving the built folder into place takes the lock in one step, and
       // fails when a lock is there.
       if (found.state === 'free' && attempt(() => renameSync(built, lock), ...TAKEN)) break
