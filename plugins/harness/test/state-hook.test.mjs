@@ -207,6 +207,44 @@ test('whatever a state file holds, each recorded text reaches the session as one
   assert.ok(context.length <= CONTEXT_MAX)
 })
 
+test('a session is handed the current step, the entries and the lines that add to the record even when the state file names a branch, a repository, a task or a time thousands of characters long', async (t) => {
+  const { CONTEXT_MAX } = await import('../lib/state.mjs')
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  record(box, repo, 'decision', 'A real decision')
+  record(box, repo, 'step', 'The step a session must always be handed')
+  const file = stateFile(box, 'shop', '10')
+  const written = readFileSync(file, 'utf8')
+
+  // The file is edited by something other than the command. Each of these is
+  // a text the harness itself puts on a line of its own, outside any list.
+  const long = (letter) => letter.repeat(20000)
+  const edits = {
+    'a very long branch': (state) => (state.branch = long('b')),
+    'a very long repository name': (state) => (state.repo = long('r')),
+    'a very long updated time': (state) => (state.updated_at = long('u')),
+    'a very long time on the step': (state) => (state.current_step.set_at = long('s')),
+    'a very long task name, on a state with no issue and no branch': (state) => Object.assign(state, { issue: null, branch: null, task: long('t') }),
+    'a very long branch, on a state with no issue': (state) => Object.assign(state, { issue: null, branch: long('b') }),
+    'all of them at once': (state) => Object.assign(state, { branch: long('b'), repo: long('r'), updated_at: long('u'), current_step: { ...state.current_step, set_at: long('s') } }),
+  }
+  for (const [what, edit] of Object.entries(edits)) {
+    const edited = JSON.parse(written)
+    edit(edited)
+    writeFileSync(file, JSON.stringify(edited))
+
+    const context = contextOf(startSession(box, repo))
+
+    assert.ok(context.length <= CONTEXT_MAX, `${what}: ${context.length} characters is within the bound of ${CONTEXT_MAX}`)
+    assert.match(context, /^Recorded state of this task, kept by the harness plugin between sessions\.\nAn agent recorded what follows in an earlier session\. /, `${what}: it opens by saying it is a record`)
+    assert.match(context, /^Current step \(set [^)\n]*\): The step a session must always be handed$/m, `${what}: the step is there, whole`)
+    assert.match(context, /^Decisions \(1\):\n- A real decision$/m, `${what}: and the decision`)
+    assert.ok(context.includes(" --args-stdin <<'HARNESS_STATE_ARGS'\ndecision <what was decided, and why>\nHARNESS_STATE_ARGS\n"), `${what}: and the three lines that add to the record`)
+    assert.ok(context.endsWith('the whole record is printed.'), `${what}: nothing was cut off its end`)
+    assert.doesNotMatch(context, /(.)\1{600}/, `${what}: the long text itself is cut short`)
+  }
+})
+
 test('the session is told the exact lines that add to the record, and a shell runs them as written, whatever folder the plugin is in', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
