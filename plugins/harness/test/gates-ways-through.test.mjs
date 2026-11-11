@@ -628,3 +628,28 @@ test('a listed production script is still one when a shell reads it from its inp
     assertFree(box, repo, command)
   }
 })
+
+test('the default branch stays protected when its remote is taken away: `git remote remove origin` is refused where it would unprotect the branch, and a remote renamed and added again changes nothing', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = cloned(box, 'shop', { defaultBranch: 'trunk' })
+
+  // What a person can count on: the record of the default branch does not go away with the remote that holds it.
+  for (const command of ['git remote remove origin', 'git remote rm origin', `git -C ${repo} remote remove origin`, `git remote remove origin && git remote add origin ${origin} && git push origin trunk`]) {
+    const answer = assertRefused(box, repo, command, 'push-default-branch')
+    assert.match(answer.reason, /records as its default/, answer.reason)
+  }
+
+  // Renamed, and a new `origin` added with nothing recorded for it: the branch the old name records is still the one protected.
+  box.git(repo, 'remote', 'rename', 'origin', 'old')
+  box.git(repo, 'remote', 'add', 'origin', origin)
+  assertRefused(box, repo, 'git push origin trunk', 'push-default-branch')
+  assertRefused(box, repo, 'git push origin HEAD', 'push-default-branch')
+  assertHeld(box, repo, 'git reset --hard HEAD~1', 'reset-hard-default-branch')
+  assertFree(box, repo, 'git push origin feat/x')
+
+  // Where taking the remote away unprotects nothing, managing remotes runs as before.
+  const plain = cloned(box, 'plain').repo
+  for (const command of ['git remote remove origin', 'git remote rename origin upstream', `git remote add fork ${origin}`, 'git remote remove fork', 'git remote set-url origin git@example.invalid:o/r.git', 'git remote prune origin', 'git remote update']) {
+    assertFree(box, plain, command)
+  }
+})
