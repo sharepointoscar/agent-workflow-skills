@@ -690,18 +690,34 @@ test('a person sets the backstop in one line of their settings or switches it of
   assert.ok(logged(box).some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.backstp"')), 'what was wrong is in the error log as well')
 })
 
-test('the README tells a person what a command moved to the background counts as, that a command which hangs is never stopped, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', () => {
+test('the README tells a person what the backstop is, how to set it and what its refusal says, that a command which runs out of time is a failure while one started in the background is not, what they are told when the harness home cannot be written in, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', async () => {
+  const { DEFAULT_BACKSTOP, attemptRefused } = await import('../lib/retry.mjs')
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### The retry limit\n')
   assert.notEqual(start, -1, 'the harness section has a part for the retry limit')
   const end = harness.indexOf('\n##', start + 1)
-  const part = harness.slice(start, end === -1 ? undefined : end).replace(/\s+/g, ' ')
+  const exact = harness.slice(start, end === -1 ? undefined : end)
+  const part = exact.replace(/\s+/g, ' ')
+
+  const entry = { command: 'make deploy', failures: 1, in_a_row: DEFAULT_BACKSTOP, last_error: 'Exit code 1 Error: listen EADDRINUSE: address already in use 127.0.0.1:51951' }
+  assert.ok(exact.includes(attemptRefused({ entry, typed: 'make deploy' })), 'the backstop refusal is quoted exactly as an agent reads it')
 
   for (const needle of [
-    'moved to the background has neither failed nor succeeded',
+    `{ "retry": { "backstop": ${DEFAULT_BACKSTOP} } }`,
+    `${DEFAULT_BACKSTOP} times in a row`,
+    'or ten in a row, stop it again',
+    '`in_a_row`',
+    'A record written before the backstop existed keeps working',
+    'started in the background has neither failed nor succeeded',
     'ran out of time',
-    '**A command that hangs is never refused.**',
+    '`timed out`',
+    'A longer `timeout` is the same command',
+    'A command the person interrupts is not counted',
+    '**When the harness home cannot be written in**',
+    'The harness cannot write in its home, ~/.claude/harness (EACCES), so the retry limit counts no failures in this session, and nothing goes into the harness error log, which is kept there too. Commands still run. Make the folder writable, or set HARNESS_HOME to one that is.',
+    'once in each session',
+    'claude-harness-told-',
     'a UUID is read as an id',
     '12 or more hexadecimal digits',
     'two request ids',
@@ -710,5 +726,8 @@ test('the README tells a person what a command moved to the background counts as
   ]) {
     assert.ok(part.includes(needle), `the part says: ${needle}`)
   }
-  assert.ok(!part.includes('a port, a request id'), 'and no longer names a request id among what makes another error, now that one written as a UUID or in hexadecimal is set aside')
+  // What Bear's rulings of 2026-11-11 made untrue.
+  for (const gone of ['**A command that hangs is never refused.**', '**A command that fails every time is never refused.**', 'and a command that ran out of time, which Claude Code moves there without reporting a failure', 'a port, a request id']) {
+    assert.ok(!part.includes(gone), `and no longer says: ${gone}`)
+  }
 })
