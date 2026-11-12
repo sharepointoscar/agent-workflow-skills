@@ -72,8 +72,10 @@ test('a turn that ends with a modified file is sent back once with the file list
   assert.ok(first.reason.includes(repo), 'the reason says which repository')
   assert.match(first.reason, /2 uncommitted files/)
 
+  // Ruling 7 changed this: the next stop of the same turn ended in silence; now the person is told what was left.
   const second = endTurn(box, repo, { again: true })
-  assert.equal(second.silent, true, 'the agent is sent back once: the next stop of the same turn ends it, with the files as they are')
+  assert.equal(second.sentBack, false, 'the agent is sent back once: the next stop of the same turn ends it, with the files as they are')
+  assert.match(second.toldPerson, /`uncommitted-files`/, 'and the person is told the rule is still broken')
 
   commitAll(box, repo, 'note.txt', 'new.txt')
   const after = endTurn(box, repo)
@@ -135,7 +137,7 @@ test('a subagent that stops with uncommitted files is sent back the same way, on
   const subagent = endTurn(box, repo, { subagent: 'general-purpose' })
   assert.equal(subagent.sentBack, true)
   assert.equal(subagent.reason, session.reason, 'a subagent reads what the session would')
-  assert.equal(endTurn(box, repo, { subagent: 'general-purpose', again: true }).silent, true, 'and is sent back once')
+  assert.equal(endTurn(box, repo, { subagent: 'general-purpose', again: true }).sentBack, false, 'and is sent back once (ruling 7: the person is then told)')
 
   // Prompt suggestions and side questions are agents of Claude Code's own; they stop with no agent type.
   assert.equal(endTurn(box, repo, { subagent: '' }).silent, true)
@@ -203,7 +205,9 @@ test('a turn whose last message says "fixed #12" is sent back once with that tex
   assert.ok(bare.reason.includes('"An issue or a pull request is not named by its number alone. Its title follows the number, as in `#12 · Title`, and a status such as `Done` is not a title."'), `the reason quotes the rule: ${bare.reason}`)
   assert.ok(bare.reason.includes('#12 in "fixed #12"'), 'the reason shows the offending text')
 
-  assert.equal(endTurn(box, repo, { message: 'fixed #12', again: true }).silent, true, 'the agent is sent back once: the next stop of the same turn ends it')
+  const again = endTurn(box, repo, { message: 'fixed #12', again: true })
+  assert.equal(again.sentBack, false, 'the agent is sent back once: the next stop of the same turn ends it')
+  assert.match(again.toldPerson, /`bare-issue-number`/, 'ruling 7: and the person is told the rule is still broken')
   assert.equal(endTurn(box, repo, { message: 'fixed #12 · Title' }).silent, true, 'with the title after the number the turn ends and nothing is said')
 })
 
@@ -224,7 +228,7 @@ test('every bare number in the last message is listed with its line, wherever th
 
   const subagent = endTurn(box, repo, { message, subagent: 'general-purpose' })
   assert.equal(subagent.reason, reason, 'a subagent that reports back with a bare number reads what the session would')
-  assert.equal(endTurn(box, repo, { message, subagent: 'general-purpose', again: true }).silent, true, 'and is sent back once')
+  assert.equal(endTurn(box, repo, { message, subagent: 'general-purpose', again: true }).sentBack, false, 'and is sent back once (ruling 7: the person is then told)')
 
   const many = Array.from({ length: 14 }, (_, n) => `- #${n + 20} is open`).join('\n')
   const long = endTurn(box, repo, { message: many }).reason
@@ -288,4 +292,34 @@ test('a repository cannot switch an end-of-turn rule off: the turn is still sent
   assert.match(turn.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/, 'both rules still hold the turn')
   assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "bare-issue-number" to "off", which is softer than "block"`), turn.reason)
   assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "uncommitted-files" to "warn", which is softer than "block"`), turn.reason)
+})
+
+test('a turn still broken after it was sent back once ends, and the person is told each rule still broken and what was left', (t) => {
+  // Ruling 7: the second stop of a turn is let through, and no longer in silence.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/8-rules')
+  write(join(repo, 'new.txt'))
+  write(join(repo, 'other.txt'))
+
+  const both = endTurn(box, repo, { message: 'fixed #12 and PR #13', again: true })
+  assert.equal(both.sentBack, false, 'the turn ends')
+  const lines = both.toldPerson.split('\n')
+  assert.equal(lines.length, 2, `one line for each rule still broken: ${both.toldPerson}`)
+  assert.match(lines[0], /`uncommitted-files`/)
+  assert.ok(lines[0].includes(repo) && lines[0].includes('new.txt') && lines[0].includes('other.txt'), lines[0])
+  assert.match(lines[0], /sent back once/)
+  assert.match(lines[1], /`bare-issue-number`/)
+  assert.ok(lines[1].includes('#12 in "fixed #12 and PR #13"') && lines[1].includes('#13'), lines[1])
+
+  const subagent = endTurn(box, repo, { message: 'fixed #12', subagent: 'general-purpose', again: true })
+  assert.equal(subagent.sentBack, false)
+  assert.match(subagent.toldPerson, /`uncommitted-files`[\s\S]*`bare-issue-number`/, 'a subagent that stops still broken is named the same way')
+
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  const one = endTurn(box, repo, { message: 'fixed #12', again: true })
+  assert.doesNotMatch(one.toldPerson, /uncommitted-files/, 'a rule that is off is not named')
+  set(personSettings(box), {})
+
+  commitAll(box, repo, 'new.txt', 'other.txt')
+  assert.equal(endTurn(box, repo, { message: 'fixed #12 · Upload endpoint', again: true }).silent, true, 'a turn put right after being sent back ends with nothing said')
 })
