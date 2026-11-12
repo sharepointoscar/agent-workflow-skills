@@ -2177,3 +2177,28 @@ test('a person comparing two runs counts only the tests that ran and the calls a
   assert.match(summary, /^- Retries: 0$/m, summary)
   assert.match(summary, /^- User prompts: 1, user corrections: 0$/m, summary)
 })
+
+test('a person reading a receipt in which two agents were filed by their own HARNESS-TASK lines can tell the one seen in a checkout from the one that only named the repository', (t) => {
+  // Both entries are filed the same way, so only `checkout` tells them apart:
+  // the session named the repository from another one, its subagent worked in
+  // a checkout of it.
+  const box = sandbox(t)
+  const session = orchestrated(box, {
+    sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.',
+    brief: 'HARNESS-TASK acme/tools#7\n\nBuild the fix in the worktree.',
+    calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')),
+  })
+  ended(session.subagentStop())
+  ended(session.stop())
+
+  const filed = Object.fromEntries(box.readReceipt('receipts/github.com/acme/tools/7.json').agents.map((a) => [a.role, [a.filed_by, a.host_from, a.checkout]]))
+  assert.deepEqual(filed, { main: ['own_line', null, 'not_found'], subagent: ['own_line', null, 'found'] }, 'each entry says whether a checkout was found for it')
+
+  const shown = box.command(session.worktree, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Filed by: own HARNESS-TASK line ×2 \(1 claimed, no checkout seen\)$/m, 'the view counts the claimed one apart from the one that was seen')
+
+  const asJson = box.command(session.worktree, ['--json'])
+  assert.equal(asJson.status, 0, asJson.stderr)
+  assert.deepEqual(Object.fromEntries(JSON.parse(asJson.stdout).agents.map((a) => [a.role, a.checkout])), { main: 'not_found', subagent: 'found' }, 'and --json says which of the two it is')
+})
