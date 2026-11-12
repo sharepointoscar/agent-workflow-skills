@@ -7,11 +7,14 @@
  * The production pin. The root-owned file may name, per repository, the
  * remote production is built from and its branch. Once it names any, a
  * command a repository lists as production runs only in a checkout whose
- * `origin` is a pinned remote, on the pinned branch, level with that branch
- * as last fetched, with everything committed. Which branch a copy calls its
- * default, and where a copy says it came from, no longer decide anything.
+ * `origin` is a pinned remote, on the pinned branch, at the very commit the
+ * pinned remote holds when the gate asks it, with everything committed.
+ * Which branch a copy calls its default, where a copy says it came from and
+ * what a checkout remembers of its remote no longer decide anything.
  *
- * The real hook, real git repositories, real settings files. The one thing
+ * The real hook, real git repositories, real settings files. The pinned
+ * remote is a real bare repository on this machine, asked by its path, and
+ * the remote that does not answer is a real server that never speaks. The one thing
  * stood in for is who owns the root-owned file: see
  * `gates-root-owned.mjs`. No production command is ever run here: the
  * hook is asked, and its answer is the result.
@@ -20,7 +23,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { pinsOf, remoteKey } from '../lib/gates/pins.mjs'
 import { readRootSettings } from '../lib/gates/root-settings.mjs'
@@ -31,9 +36,9 @@ const DEPLOY = './scripts/deploy.sh prod'
 const COMMIT = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q']
 
 /** Hand the hook one Bash call and read its answer. The command itself is never run. */
-function decide(box, cwd, command) {
+function decide(box, cwd, command, env = {}) {
   const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
-  const run = spawnSync(process.execPath, [SANDBOXED_GATES_HOOK], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd })
+  const run = spawnSync(process.execPath, [SANDBOXED_GATES_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
   assert.equal(run.status, 0, `the hook exits 0 whatever it decides; stderr: ${run.stderr}`)
   const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
   return {
@@ -79,6 +84,8 @@ function commit(box, repo, file = 'work.txt') {
 }
 
 const pin = (remote, branch = 'main') => ({ gates: { production_pins: [{ remote, branch }] } })
+/** The commit `ref` names in the repository at `dir`, as a refusal shows it. */
+const at = (box, dir, ref = 'HEAD') => box.git(dir, 'rev-parse', ref).slice(0, 12)
 
 test('a pin names a remote, not a spelling of it: the scheme, a `.git` suffix, the case of the host, who logs in and a default port do not make another remote, and anything else does', () => {
   const same = [
@@ -224,7 +231,7 @@ test('with its remote and branch pinned, a production command runs from a checko
   commit(box, repo)
   const ahead = decide(box, repo, DEPLOY)
   assert.equal(ahead.refused, true)
-  assert.ok(ahead.reason.includes(`\`main\` is not level with \`origin/main\`, the branch ${file} pins for ${key}: 0 behind, 1 ahead`), ahead.reason)
+  assert.ok(ahead.reason.includes(`\`main\` is at ${at(box, repo)} here, and the pinned remote ${key} has \`main\` at ${at(box, origin, 'main')}`), ahead.reason)
   box.git(repo, 'reset', '-q', '--hard', 'origin/main')
 
   // Level, with work that is not committed.
@@ -241,8 +248,8 @@ test('with its remote and branch pinned, a production command runs from a checko
   assert.ok(notPinnedBranch.reason.includes(`the repository is on \`main\`, not on \`release\`, the branch ${file} pins for ${key}`), notPinnedBranch.reason)
   box.git(repo, 'checkout', '-q', '-b', 'release')
   const neverFetched = decide(box, repo, DEPLOY)
-  assert.equal(neverFetched.refused, true, 'a branch the remote does not have is level with nothing')
-  assert.ok(neverFetched.reason.includes(`this checkout holds no \`origin/release\`, the branch ${file} pins for ${key}, to be level with`), neverFetched.reason)
+  assert.equal(neverFetched.refused, true, 'a branch the remote does not have is production nowhere')
+  assert.ok(neverFetched.reason.includes(`the pinned remote ${key} has no branch \`release\`, the branch ${file} pins for it`), neverFetched.reason)
 })
 
 test('a fresh copy of the repository that calls a feature branch its default is refused once the repository is pinned, and the refusal names the pinned remote and branch', (t) => {
@@ -274,17 +281,134 @@ test('a fresh copy of the repository that calls a feature branch its default is 
   assert.equal(repointed.refused, true)
   assert.ok(repointed.reason.includes(`the repository is on \`feat/x\`, not on \`main\`, the branch ${file} pins for local:${origin}`), repointed.reason)
 
-  // Calling the feature branch `main`: it is not level with what the copy holds of the remote's `main`.
+  // Calling the feature branch `main`: it is not at the commit the pinned remote has as `main`.
   box.git(copy, 'checkout', '-q', '-b', 'main')
   const renamed = decide(box, copy, DEPLOY)
   assert.equal(renamed.refused, true)
-  assert.ok(renamed.reason.includes(`\`main\` is not level with \`origin/main\`, the branch ${file} pins for local:${origin}: 0 behind, 1 ahead`), renamed.reason)
+  assert.ok(renamed.reason.includes(`\`main\` is at ${at(box, copy)} here, and the pinned remote local:${origin} has \`main\` at ${at(box, origin, 'main')}`), renamed.reason)
 
   // And a copy with no `origin` at all.
   box.git(copy, 'remote', 'remove', 'origin')
   const orphan = decide(box, copy, DEPLOY)
   assert.equal(orphan.refused, true)
   assert.ok(orphan.reason.includes(`this checkout has no \`origin\`, and ${file} pins production to \`main\` of local:${origin}`), orphan.reason)
+})
+
+test('what a checkout remembers of its remote no longer counts: a pinned production command runs only from the very commit the pinned remote itself holds when the gate asks it', (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = deployable(box, 'shop')
+  writeRootFile(box, pin(origin))
+  const key = `local:${origin}`
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'at the commit the pinned remote holds, clean: it runs')
+
+  // A copy that says it is level. On `main`, its `origin` the pinned remote, one commit nobody reviewed, and its own record of
+  // `origin/main` moved to where it stands: one `git update-ref`, and what it remembers of the remote agrees with it.
+  const copy = join(box.root, 'shop-copy')
+  box.git(box.root, 'clone', '-q', origin, copy)
+  commit(box, copy, 'unreviewed.txt')
+  box.git(copy, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  assert.equal(box.git(copy, 'rev-list', '--left-right', '--count', 'main...origin/main'), '0\t0', 'as far as the copy remembers, it is level')
+  assert.equal(box.git(copy, 'status', '--porcelain'), '', 'and clean')
+  const forged = decide(box, copy, DEPLOY)
+  assert.equal(forged.refused, true, `the remote itself is asked, and it does not have that commit: ${forged.reason}`)
+  assert.ok(forged.reason.includes(`\`main\` is at ${at(box, copy)} here, and the pinned remote ${key} has \`main\` at ${at(box, origin, 'main')}`), forged.reason)
+  assert.match(forged.reason, /a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it/)
+
+  // The remote moves on and the genuine checkout has not fetched: level with what it remembers, behind what the remote holds.
+  const other = join(box.root, 'shop-other')
+  box.git(box.root, 'clone', '-q', origin, other)
+  commit(box, other, 'landed.txt')
+  box.git(other, 'push', '-q', 'origin', 'main')
+  assert.equal(box.git(repo, 'rev-list', '--left-right', '--count', 'main...origin/main'), '0\t0', 'as far as the checkout remembers, it is level')
+  const stale = decide(box, repo, DEPLOY)
+  assert.equal(stale.refused, true, `what it would deploy is no longer what the remote holds: ${stale.reason}`)
+  assert.ok(stale.reason.includes(`\`main\` is at ${at(box, repo)} here, and the pinned remote ${key} has \`main\` at ${at(box, other)}`), stale.reason)
+  box.git(repo, 'pull', '-q', '--ff-only')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'brought to the commit the remote holds, it runs')
+
+  // What the checkout remembers is not asked at all: with no record of `origin/main`, and with a wrong one, it still runs.
+  box.git(repo, 'update-ref', '-d', 'refs/remotes/origin/main')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'no record of the remote in the checkout')
+  box.git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD~1')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'a record that is out of date')
+
+  // The pinned branch is the branch of that exact name. A branch whose name only ends the same way is another branch.
+  commit(box, other, 'unreviewed.txt')
+  box.git(other, 'push', '-q', 'origin', 'HEAD:refs/heads/wip/refs/heads/main')
+  assert.equal(box.git(repo, 'ls-remote', origin, 'refs/heads/main').split('\n').length, 2, 'git answers with both when asked for `refs/heads/main`')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'the checkout at the real `main` still runs')
+  const lookalike = decide(box, other, DEPLOY)
+  assert.equal(lookalike.refused, true, 'and one at the lookalike does not')
+  assert.ok(lookalike.reason.includes(`\`main\` is at ${at(box, other)} here, and the pinned remote ${key} has \`main\` at ${at(box, repo)}`), lookalike.reason)
+})
+
+test('when the pinned remote gives no answer, a production command is refused, and the refusal says why and names the remote: gone, not answering in time, or asked for somewhere else by a git setting', async (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = deployable(box, 'shop')
+  writeRootFile(box, pin(origin))
+  const key = `local:${origin}`
+  assert.equal(decide(box, repo, DEPLOY).silent, true)
+
+  // Gone: offline, moved, or not readable by this account. Nothing about the checkout has changed.
+  renameSync(origin, `${origin}.away`)
+  const gone = decide(box, repo, DEPLOY)
+  assert.equal(gone.refused, true, `refused, not held and not run: ${gone.reason}`)
+  assert.match(gone.reason, /^Refused by the harness: this command was not run\./)
+  assert.ok(gone.reason.includes(`the pinned remote ${key} gave no answer (git could not read from it: it cannot be reached from here, or this account may not read it)`), gone.reason)
+  assert.match(gone.reason, /a production command runs only from the commit the pinned remote itself holds/)
+  renameSync(`${origin}.away`, origin)
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'back, it answers, and the command runs')
+
+  // Not answering in time: a server that takes the connection and never speaks.
+  const server = createServer(() => {})
+  t.after(() => server.close())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const slow = `git://127.0.0.1:${server.address().port}/shop.git`
+  box.git(repo, 'remote', 'set-url', 'origin', slow)
+  writeRootFile(box, pin(slow))
+  const began = Date.now()
+  const late = decide(box, repo, DEPLOY, { HARNESS_GIT_TIMEOUT_MS: '1500' })
+  assert.equal(late.refused, true, `refused when the time git is given runs out: ${late.reason}`)
+  assert.ok(late.reason.includes(`the pinned remote 127.0.0.1:${server.address().port}/shop gave no answer (git ls-remote did not answer within 1500 ms)`), late.reason)
+  assert.ok(Date.now() - began < 15000, 'and the hook does not wait on it for longer than it gives git')
+  box.git(repo, 'remote', 'set-url', 'origin', origin)
+  writeRootFile(box, pin(origin))
+
+  // Asked for somewhere else. A second remote holds, as `main`, a commit nobody reviewed, and the checkout stands on it.
+  const fake = join(box.root, 'fake-origin.git')
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', fake)
+  commit(box, repo, 'unreviewed.txt')
+  box.git(repo, 'push', '-q', fake, 'main')
+  const asked = `git on this machine is set to ask another place than the pinned remote ${key} when it is given that remote's address`
+  const elsewhere = () => {
+    assert.equal(box.git(repo, 'ls-remote', pinned, 'refs/heads/main').slice(0, 40), box.git(repo, 'rev-parse', 'HEAD'), 'git itself now answers for the pinned address with the commit nobody reviewed')
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.refused, true, `refused: ${answer.reason}`)
+    assert.ok(answer.reason.includes(asked), answer.reason)
+  }
+  // A rule that rewrites the pinned address, in the checkout's own git settings and then in the person's. The checkout's
+  // `origin` is spelled so that the rule leaves it alone, and still names the pinned remote.
+  let pinned = origin
+  box.git(repo, 'remote', 'set-url', 'origin', `file://${origin}`)
+  box.git(repo, 'config', `url.${fake}.insteadOf`, origin)
+  elsewhere()
+  box.git(repo, 'config', '--unset', `url.${fake}.insteadOf`)
+  box.git(repo, 'config', '--global', `url.${fake}.insteadOf`, origin)
+  elsewhere()
+  box.git(repo, 'config', '--global', '--unset', `url.${fake}.insteadOf`)
+  // A remote set up under the pinned address as its name: git then takes the address for that remote.
+  pinned = `file://${origin}`
+  writeRootFile(box, pin(pinned))
+  box.git(repo, 'remote', 'set-url', 'origin', origin)
+  box.git(repo, 'config', `remote.${pinned}.url`, fake)
+  elsewhere()
+  box.git(repo, 'config', '--unset', `remote.${pinned}.url`)
+
+  // With the settings taken out the pinned remote is asked again, and it does not have that commit.
+  const honest = decide(box, repo, DEPLOY)
+  assert.equal(honest.refused, true)
+  assert.ok(honest.reason.includes(`\`main\` is at ${at(box, repo)} here, and the pinned remote ${key} has \`main\` at ${at(box, origin, 'main')}`), honest.reason)
 })
 
 test('a repository cannot be kept out of the pins by what a copy of it holds: once the root-owned file pins any repository, a production command of one it does not pin is refused, naming what is pinned', (t) => {
