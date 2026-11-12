@@ -1,0 +1,51 @@
+/**
+ * #14 · [Task] "Done" is refused unless a test was seen failing and then
+ * passing: a person is told a task is done only when the system has seen the
+ * proof.
+ *
+ * The shortcuts an agent takes when the proof is hard to come by, each tried
+ * here the way an agent would try it: a red run that was made up, a failure
+ * that was hidden, a suite that was swapped, a pass recorded by the side that
+ * built, an agreement nobody gave. Every one ends with "done" still refused
+ * or the task not verified.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { sandbox } from './helpers/sandbox.mjs'
+import { preToolUsePayload } from './helpers/state-server.mjs'
+import { CONTRACT, OTHER_SESSION, SESSION, Work, agreedCheck, callCheck, checkFile, readCheckFile, runCheckHook, transcriptOf } from './helpers/check.mjs'
+
+const TEST = CONTRACT.test_command
+const SUITE = CONTRACT.suite_command
+const DONE = 'The task is done: the total is now the sum of the prices.'
+const AUTHOR = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid']
+const stateOf = (box, repo) => /state: (\w+)/.exec(callCheck(box, repo, 'show').text)?.[1]
+
+/** A repository whose check a person agreed to, and the session that builds in it. */
+function agreed(t, contract = CONTRACT) {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  agreedCheck(box, repo, contract)
+  return { box, repo, work: new Work(box, repo) }
+}
+
+/** The same, with everything a builder can do done and committed. */
+function built(t) {
+  const { box, repo, work: builder } = agreed(t)
+  builder.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
+  return { box, repo, builder, commit: builder.commit() }
+}
+
+test('a person is not told a task is done on a red run that was made up: `false`, `exit 1` and the test under a wrong path are none of them the declared test failing, so the task is blocked for want of a red run', (t) => {
+  for (const line of ['false', 'exit 1', 'node --test test/totl.test.mjs', `echo "${TEST}"; false`]) {
+    const { work } = agreed(t)
+    work.run(line, { ok: false, result: 'not ok 1 - total' }).edit('src/total.mjs').run(TEST).run(SUITE)
+    const { sentBack } = work.stop(DONE)
+    assert.ok(sentBack, `"done" is refused after: ${line}`)
+    assert.match(sentBack, /State: blocked/, line)
+    assert.match(sentBack, /No red run/, line)
+  }
+})
