@@ -637,7 +637,7 @@ export function withAgents(receipt, agents, now) {
  * repository was not found on this machine. Nothing is known about a branch
  * or a commit then, so what an earlier stop recorded about them is kept.
  */
-export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, check, now }) {
+export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, check, rounds, now }) {
   const entries = new Map((isReceipt(existing) ? existing.agents : []).map((run) => [runKey(run), run]))
   for (const run of runs) {
     const before = entries.get(runKey(run))
@@ -668,6 +668,8 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
     uncommitted_files: known ? known.uncommitted_files : uncommitted,
     // What the check of the task showed when this was written (`checkResult()` in `lib/check-state.mjs`), or `null` for a task with none. A stop that could not work it out hands none, and what the receipt has is kept.
     check: check !== undefined ? check : isReceipt(existing) ? (existing.check ?? null) : null,
+    // The repair rounds of the task when this was written (`roundsResult()` in `lib/rounds.mjs`): how many QA failed and the work changed after, the limit, and each round a person released. Kept, as the check is, when a stop hands none.
+    rounds: rounds !== undefined ? rounds : isReceipt(existing) ? (existing.rounds ?? null) : null,
     ...totalsOf(agents),
     agents,
   }
