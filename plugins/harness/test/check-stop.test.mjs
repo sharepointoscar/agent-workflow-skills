@@ -159,3 +159,14 @@ test('Claude Code runs the check hook when a session stops and when a subagent s
     assert.equal(found[0].matcher, undefined, 'for every agent')
   }
 })
+
+test('the README tells a person which sentences count as a report of done, which words keep a sentence from counting, and what the proof cannot see', async () => {
+  const { HEDGES } = await import('../lib/check-stop.mjs')
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
+  assert.ok(part.length > 1000, 'the README has a part called Proof of done')
+  const hedged = part.split('\n').find((line) => line.startsWith('| nothing (hedged) |'))
+  assert.ok(hedged, 'with the words that keep a sentence from counting')
+  for (const word of HEDGES.source.match(/[a-z]+(?:'t)?/g).filter((each) => each.length > 1 && each !== 'n')) assert.ok(new RegExp(`\\b${word}\\b`).test(hedged), `the README lists "${word}"`)
+  for (const said of ['opens with "done"', 'tests pass', 'the suite is green', 'every / all / each check(s) passed', 'mcp__plugin_harness_check__declare', 'a person, at the approval prompt', 'needs_review', 'What it cannot see', 'sed -i']) assert.ok(part.includes(said), `the README says: ${said}`)
+})
