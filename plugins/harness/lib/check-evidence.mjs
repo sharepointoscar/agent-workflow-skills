@@ -31,7 +31,7 @@
 
 import { statSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
-import { inFiles } from './check.mjs'
+import { inFiles, quoted } from './check.mjs'
 import { treeChanges } from './check-tree.mjs'
 import { commands } from './gates/commands.mjs'
 import { walked } from './gates/reach.mjs'
@@ -113,6 +113,41 @@ function listOf(line) {
   return root
 }
 
+const STEP_SHOWN = 80
+
+/** A step of a line as it is named in a reason: the command as it was typed, cut short and quoted. */
+function shownStep(item) {
+  if (item.group) return 'a subshell or a script'
+  const typed = spaced(item.words.map((word) => word.raw).join(' '))
+  return quoted(typed.length > STEP_SHOWN ? `${typed.slice(0, STEP_SHOWN - 1)}…` : typed)
+}
+
+/** The folder a step of a line changes to, when the step is `cd <folder>` with the folder typed out; else `null`. */
+function cdOf(item) {
+  const words = item.group ? [] : item.words
+  const typed = words.length === 2 && words.every((word) => word.exact) && words[0].text === 'cd' && words[1].text !== '' && !/^[-~]/.test(words[1].text)
+  return typed ? words[1].text : null
+}
+
+/**
+ * Why a run of the declared command does not count where it stands on its
+ * line, or `null` when it does. `front` is every step the line runs before
+ * it, in its own list and in each list around it, as `{ item, then }`:
+ * `then` is what joins the next step to it.
+ *
+ * Only a `cd` may stand in front. Anything else that runs first can be what
+ * failed (`false && npm test`), can change what the command's words run (a
+ * shell function, an alias, `export PATH=…`), or can decide the exit status
+ * of the line (`trap`, `ulimit`): the result is then not known to be the
+ * declared command's own.
+ */
+function misplaced(front) {
+  for (const { item } of front) {
+    if (cdOf(item) === null) return `${shownStep(item)} runs before it on the same line, so the result of the line may not be the declared command's own: only a cd may stand in front of it, to a folder that is typed out`
+  }
+  return null
+}
+
 /**
  * Whether the Bash line `line` runs the declared command `declared`, and
  * whether the exit status of the line is that command's own:
@@ -128,20 +163,25 @@ function listOf(line) {
  * Anywhere else on a line the command ran, and its result is unknown: piped,
  * followed by another command, run in the background, or run only when
  * another command fails.
+ *
+ * With `at`, the line is judged as a run for a task, and what stands in
+ * front of the declared command is judged too (`misplaced()`). Without it
+ * only the shape of the line is read.
  */
-export function runOf(line, declared) {
+export function runOf(line, declared, at = null) {
   const wanted = listOf(declared)
   if (!wanted.length || wanted.some((command) => command.group)) return { runs: false, known: false }
   const matches = (command, want) => !command.group && (sameWords(command.words, want.words) || sameWords(command.bare, want.words))
   const found = []
-  // `tail` is why the result of this list is not the result of the line, or `null` when it is.
-  const search = (list, tail) => {
+  // `tail` is why the result of this list is not the result of the line, or `null` when it is; `front` is what the line runs before this list.
+  const search = (list, tail, front) => {
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i]
       const next = list[i + 1]
+      const before = () => [...front, ...list.slice(0, i).map((step, k) => ({ item: step, then: list[k + 1].joined }))]
       if (item.group) {
         const why = tail ?? (item.background ? WHY_UNKNOWN['&'] : next ? WHY_UNKNOWN[next.joined] ?? WHY_UNKNOWN[';'] : item.joined === '||' ? 'it runs only when the command before it fails' : item.joined === '|' ? 'it reads the output of another command, and the line is not the declared command alone' : null)
-        search(item.list, why)
+        search(item.list, why, before())
         continue
       }
       if (i + wanted.length > list.length) continue
@@ -151,13 +191,14 @@ export function runOf(line, declared) {
         (after ? WHY_UNKNOWN[after.joined] ?? WHY_UNKNOWN[';'] : null) ??
         (item.joined === '||' ? 'it runs only when the command before it fails' : item.joined === '|' ? 'it reads the output of another command, and the line is not the declared command alone' : null) ??
         tail
-      found.push(why)
+      found.push({ why, front: before() })
     }
   }
-  search(listOf(line), backgrounded(line) ? WHY_UNKNOWN['&'] : null)
+  search(listOf(line), backgrounded(line) ? WHY_UNKNOWN['&'] : null, [])
   if (!found.length) return { runs: false, known: false }
   // The last time the line runs it decides: a run whose result is the line's own is the last thing the line does.
-  const why = found.at(-1)
+  const last = found.at(-1)
+  const why = last.why ?? (at ? misplaced(last.front) : null)
   return why === null ? { runs: true, known: true } : { runs: true, known: false, why }
 }
 
@@ -421,7 +462,7 @@ export function evidenceOf({ contract, since, root, transcripts, trees = [], cur
     if (call.name === 'Bash' && typeof call.input.command === 'string') {
       let ran = false
       for (const [kind, declared] of [['test', contract.test_command], ['suite', contract.suite_command]]) {
-        const run = runOf(call.input.command, declared)
+        const run = runOf(call.input.command, declared, root ? { cwd: call.cwd ?? root, root } : null)
         if (!run.runs) continue
         ran = true
         if (run.known && call.exit !== null) runs[kind].push(call)
