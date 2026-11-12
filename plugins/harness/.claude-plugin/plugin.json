@@ -15,6 +15,10 @@
     "check": {
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/servers/check.mjs"]
+    },
+    "graph": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs"]
     }
   },
   "commands": {
@@ -32,6 +36,11 @@
       "description": "Show the check of the task on the current branch: what \"done\" means for it (the test that must fail first and pass after, the suite, the files the diff may touch, the acceptance checks), whether a person agreed to it, the state the task is in, and what the transcripts show of it. Agents: declare the check with the mcp__plugin_harness_check__declare tool before the work.",
       "argumentHint": "[show] [--json]",
       "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/check.mjs\" --args-stdin <<'HARNESS_CHECK_ARGS'\n$ARGUMENTS\nHARNESS_CHECK_ARGS\n\nThe middle line is what was given after the command: nothing or `show` for the check as a person reads it, `--json` for the check file and its result. It is handed to the script as text so that the shell reads none of it. Leave that line as it is, even when it is empty, and do not move it onto the command line. It must be one line: if what was given holds line breaks, put a space in place of each before you run the command. This command only shows the check. It is declared, agreed and verified through the tools of the plugin's check server, and agreeing is a person's to do at the approval prompt. If the command exits with an error, show the error as printed and stop."
+    },
+    "graph": {
+      "description": "Show the task graph of the work on the current branch: every task with its state (waiting, running, passed, needs review, failed, reopened), the files it owns, its label and the checks it requires, what it depends on, and which tasks can start now. Agents: an orchestrator declares the graph with the mcp__plugin_harness_graph__declare tool before the tasks start.",
+      "argumentHint": "[show] [--json]",
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\nnode \"${CLAUDE_PLUGIN_ROOT}/scripts/graph.mjs\" --args-stdin <<'HARNESS_GRAPH_ARGS'\n$ARGUMENTS\nHARNESS_GRAPH_ARGS\n\nThe middle line is what was given after the command: nothing or `show` for the graph as a person reads it, `--json` for the graph file. It is handed to the script as text so that the shell reads none of it. Leave that line as it is, even when it is empty, and do not move it onto the command line. It must be one line: if what was given holds line breaks, put a space in place of each before you run the command. This command only shows the graph. It is declared and its tasks run through the tools of the plugin's graph server, and reopening a task that passed or closing the graph is a person's to do at the approval prompt. If the command exits with an error, show the error as printed and stop."
     }
   }
 }
