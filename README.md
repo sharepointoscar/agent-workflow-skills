@@ -525,7 +525,8 @@ are the same task when their branches name the same issue, or are filed by the s
 line. Under a harness home the receipt is looked for under the host, owner and name of the
 repository the command is run in. Two receipts of one owner and name on two hosts are not two runs
 of one task, and the comparison says so; a receipt that does not say its host is not told apart from
-the other by it.
+the other by it. The owner and the name are matched in any letter case: a run recorded from a
+checkout of `Acme/Shop` and one from `acme/shop` are two runs of one task.
 
 It prints where each receipt came from, whether the rules and the accepted commit are the same in
 both, then one row per count, in the receipt's own order: the value in A, the value in B, and the
