@@ -309,3 +309,28 @@ test("the README says, beside the other limits of a pin, exactly which conversio
   for (const words of ['byte for byte', '`* text=auto`', 'held for a person', 'a second time', 'still refused']) said(bullet, words, 'when it holds, when it does not, and what it costs')
   said(unseen, 'With nothing pinned, a conversion', 'what a conversion still hides')
 })
+
+test("the README says what the orchestrator's settlements of 2026-11-12 on #16 · [Task] Only a root-owned file can soften an approval gate changed, in the words the hook uses: a pinned checkout git cannot list in the 64 MiB read of one answer is held as too large to compare, and under a pin `core.fileMode=false` and `core.symlinks=false` count only where the filesystem lacks exec bits or links", () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const asker = readFileSync(join(PLUGIN_ROOT, 'lib', 'git.mjs'), 'utf8')
+  const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
+  const pinning = PART.slice(PART.indexOf('\n**Pinning production.**'), PART.indexOf('\n**Changing a gate.**'))
+  const limits = pinning.slice(pinning.indexOf('\nWhat listing a command in a pin costs:\n'))
+  const said = (text, words, what) => assert.ok(text.includes(words), `${what}: "${words}"`)
+
+  const start = limits.indexOf('\n- **A checkout too large to compare.**')
+  assert.ok(start !== -1, 'a limit of its own, beside the others')
+  const after = limits.slice(start + 1).search(/\n(?:- |\n)/)
+  const bullet = limits.slice(start, after === -1 ? undefined : start + 1 + after)
+  said(bullet, 'the checkout is too large to compare to the pinned commit', 'the README quotes the hook')
+  said(production, 'the checkout is too large to compare to the pinned commit', 'as the production gate says it')
+  said(bullet, '64 MiB', 'how much of one answer is read')
+  said(asker, 'ANSWER_MAX_MIB = 64', 'as `git.mjs` reads it')
+  for (const words of ['30,000 files', 'held for a person', 'still refused']) said(bullet, words, 'what fits, what it costs')
+
+  const index = pinning.slice(pinning.indexOf('\nWith a pin, "nothing uncommitted" is judged on an index'), pinning.indexOf('\nWhat git can be made to say of a checkout'))
+  for (const words of ['`core.fileMode=false`', '`core.symlinks=false`', 'the way `git init` does', 'a changed exec bit', 'a link replaced by a file that holds its target', 'counts as a change', "the checkout's setting stands"]) said(index, words, 'what the gate tries, and what then counts')
+  said(index, 'the checkout is set not to see exec bits or links', 'the README quotes the hook where the filesystem cannot be tried')
+  said(production, 'the checkout is set not to see exec bits or links', 'as the production gate says it')
+  said(unseen, 'With nothing pinned, `core.fileMode=false` and `core.symlinks=false`', 'what they still hide')
+})
