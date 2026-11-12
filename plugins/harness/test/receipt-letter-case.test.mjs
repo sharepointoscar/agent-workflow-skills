@@ -17,8 +17,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
 import { sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { recordState, runHook } from './helpers/state-server.mjs'
 import { Transcript, transcriptPaths } from './helpers/transcript.mjs'
@@ -126,4 +126,58 @@ test('a person whose receipts and state were filed in mixed case before still fi
   mkdirSync(join(apart, 'receipts', 'github.com', 'Acme', 'Shop'), { recursive: true })
   mkdirSync(join(apart, 'receipts', 'github.com', 'acme.other'), { recursive: true })
   assert.equal(receiptPath(apart, 'github.com/acme.other/shop', '41'), join(apart, 'receipts', 'github.com', 'acme.other', 'shop', '41.json'), 'a folder of another name is never taken for it')
+})
+
+/**
+ * A disk that tells letter case apart, stood in for by the list of the files
+ * on it: the disk the tests run on may be one that does not, where `Acme` and
+ * `acme` cannot both be made.
+ */
+const diskHolding = (files) => ({
+  foldersIn: (dir) => [...new Set(files.filter((file) => file.startsWith(dir + sep)).map((file) => file.slice(dir.length + 1).split(sep)).filter((parts) => parts.length > 1).map((parts) => parts[0]))],
+  isFile: (path) => files.includes(path),
+})
+
+test('a person on a disk that tells letter case apart, who has a mixed-case folder from before and a lower-case one beside it, still finds every task filed in either', async (t) => {
+  const { taskFolder } = await import('../lib/receipt-place.mjs')
+  const { receiptPath } = await import('../lib/receipt.mjs')
+  const { statePath } = await import('../lib/state.mjs')
+  const box = sandbox(t)
+  const home = join(box.root, 'a-harness-home-that-is-not-on-the-disk')
+
+  for (const kind of ['receipts', 'state']) {
+    const at = (...parts) => join(home, kind, 'github.com', ...parts)
+    const folderOf = (task, disk) => taskFolder(home, kind, 'github.com/Acme/Shop', `${task}.json`, disk)
+
+    // The owner is held in both spellings, by two repositories of it: the lower-case folder holds another repository only.
+    let disk = diskHolding([at('Acme', 'Shop', '41.json'), at('acme', 'other', '5.json')])
+    assert.equal(folderOf('41', disk), at('Acme', 'Shop'), `${kind}: the task filed in mixed case before is found where it is`)
+    assert.equal(folderOf('42', disk), at('Acme', 'Shop'), `${kind}: and a new task is added to the folder the repository has, not filed beside it`)
+
+    // Both folders are there, each holding another task of the repository.
+    disk = diskHolding([at('Acme', 'Shop', '41.json'), at('acme', 'shop', '7.json')])
+    assert.equal(folderOf('41', disk), at('Acme', 'Shop'), `${kind}: the task in the mixed-case folder is still found`)
+    assert.equal(folderOf('7', disk), at('acme', 'shop'), `${kind}: and so is the one in the lower-case folder`)
+    assert.equal(folderOf('8', disk), at('acme', 'shop'), `${kind}: a new task goes to the lower-case folder`)
+
+    // Both hold the same task: the lower-case one is read. The other is left as it is; nothing merges the two.
+    disk = diskHolding([at('Acme', 'Shop', '41.json'), at('acme', 'shop', '41.json')])
+    assert.equal(folderOf('41', disk), at('acme', 'shop'), `${kind}: of two files of one task, the lower-case one is read`)
+  }
+
+  // The same on the disk itself, where it tells letter case apart; where it does not, both cannot be there and nothing can be lost.
+  const real = box.harnessHome
+  const legacy = join(real, 'receipts', 'github.com', 'Acme', 'Shop')
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, '41.json'), '{}\n')
+  mkdirSync(join(real, 'receipts', 'github.com', 'acme', 'other'), { recursive: true })
+  writeFileSync(join(real, 'receipts', 'github.com', 'acme', 'other', '5.json'), '{}\n')
+  const owners = readdirSync(join(real, 'receipts', 'github.com')).sort()
+  if (owners.length === 2) {
+    assert.equal(receiptPath(real, 'github.com/acme/shop', '41'), join(legacy, '41.json'), 'on this disk, which tells letter case apart, the mixed-case receipt is still found')
+  } else {
+    assert.deepEqual(owners, ['Acme'], 'this disk does not tell letter case apart: there is one folder, and both repositories are in it')
+    assert.equal(receiptPath(real, 'github.com/acme/shop', '41'), join(legacy, '41.json'))
+  }
+  assert.equal(statePath(real, 'github.com/acme/shop', '41'), join(real, 'state', 'github.com', 'acme', 'shop', '41.json'), 'a state nobody recorded yet is started in lower case')
 })
