@@ -9,15 +9,35 @@
  * when it started, when it failed and with what feedback, when it passed and
  * on which commit. Nothing is deleted: a later run, a second pass or a person
  * reopening a node is added beside what came before.
+ *
+ * The state of a node is never stored. It is read off its runs each time it
+ * is asked:
+ *
+ *   waiting   declared, and no run has started
+ *   running   a run started, and has neither failed nor passed
+ *   failed    its run failed: it runs again, with the feedback it failed with
+ *   passed    its run passed, on the commit its issue's check was verified on
+ *   reopened  a person reopened it after it passed: it runs again
  */
 
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { DECLARED_IS_DATA, RefusedContract, filePatterns, quoted } from './check.mjs'
+import { LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
+import { oneLine, taskLabel } from './state.mjs'
+import { withLock, writeJsonAtomic } from './store.mjs'
 import { fileSafe, repoFolders } from './task.mjs'
 
 export const GRAPH_SCHEMA = 'harness-graph/1'
 
 /** The tools of the graph server, as the model is given them. */
 export const TOOL_PREFIX = 'mcp__plugin_harness_graph__'
+export const DECLARE_TOOL = `${TOOL_PREFIX}declare`
+export const SHOW_TOOL = `${TOOL_PREFIX}show`
+
+export const NODES_MAX = 50
+export const TITLE_MAX = 120
+const ISSUE_MAX = 999999999
 
 /** The folder every graph is kept in. */
 export const graphDir = (home) => join(home, 'graph')
@@ -25,4 +45,277 @@ export const graphDir = (home) => join(home, 'graph')
 /** The file the graph of the task `taskKey` in the repository `repoName` is kept in. */
 export function graphPath(home, repoName, taskKey) {
   return join(graphDir(home), ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+}
+
+/** A graph the harness refuses to take, with why. */
+export class RefusedGraph extends Error {}
+
+/** A graph file that is there and is not a graph this version wrote. */
+export class UnreadableGraph extends Error {}
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const typeOf = (value) => (value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : typeof value === 'string' ? 'text' : `a ${typeof value}`)
+export const listed = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)
+
+/** How a node is named to a person: its issue and its title, which an agent declared and is quoted. */
+export const nodeLabel = (node) => `#${node.issue} · ${quoted(node.title)}`
+
+/** How the graph of `record` is named: by the task it is filed under. */
+export const graphLabel = (record) => taskLabel({ task: record.task, issue: record.issue, branch: record.branch })
+
+const NODE_KEYS = ['issue', 'title', 'files', 'label', 'depends_on']
+
+/** One node of a `declare` call, checked, with every text on one line. Throws `RefusedGraph`. */
+function checkNode(value, at) {
+  const where = `nodes[${at}]`
+  if (!isRecord(value)) throw new RefusedGraph(`\`${where}\` is a task: an object with its \`issue\`, its \`title\`, the \`files\` it owns, its \`label\` and the tasks it \`depends_on\`, and this is ${typeOf(value)}.`)
+  const unknown = Object.keys(value).filter((key) => !NODE_KEYS.includes(key))
+  if (unknown.length) throw new RefusedGraph(`\`${where}\` takes no \`${oneLine(unknown[0]).slice(0, 40)}\`. It takes ${listed(NODE_KEYS)}.`)
+  const { issue } = value
+  if (!Number.isInteger(issue) || issue < 1 || issue > ISSUE_MAX) throw new RefusedGraph(`\`${where}.issue\` is the number of the task's GitHub issue, such as 13, and this is ${typeof issue === 'number' ? issue : typeOf(issue)}.`)
+  if (typeof value.title !== 'string' || !oneLine(value.title)) throw new RefusedGraph(`The \`title\` of #${issue} is the title of its issue, on one line, and this is ${typeof value.title === 'string' ? 'empty' : typeOf(value.title)}.`)
+  const title = oneLine(value.title)
+  if (title.length > TITLE_MAX) throw new RefusedGraph(`The \`title\` of #${issue} is ${title.length} characters, and at most ${TITLE_MAX} are kept.`)
+  let files
+  try {
+    files = filePatterns(value.files)
+  } catch (error) {
+    if (error instanceof RefusedContract) throw new RefusedGraph(`The files #${issue} owns are refused: ${error.message}`)
+    throw error
+  }
+  const label = value.label
+  if (typeof label !== 'string' || !requiredBy(label)) throw new RefusedGraph(`${quoted(typeof label === 'string' ? oneLine(label).slice(0, 40) : typeOf(label))} is not a label the harness knows. The labels are ${listed(LABEL_NAMES)}: the \`label\` of #${issue} is one of them.`)
+  const depends = value.depends_on ?? []
+  if (!Array.isArray(depends) || !depends.every((each) => Number.isInteger(each))) throw new RefusedGraph(`The \`depends_on\` of #${issue} is the list of the issue numbers of the tasks it depends on, and this is ${typeOf(depends)}.`)
+  if (depends.includes(issue)) throw new RefusedGraph(`#${issue} depends on itself.`)
+  return { issue, title, files, depends_on: [...new Set(depends)], label }
+}
+
+/** A cycle among `nodes`, as the issue numbers on it with the first again at the end, or `null`. */
+function cycleOf(nodes) {
+  const byIssue = new Map(nodes.map((node) => [node.issue, node]))
+  const done = new Set()
+  const walk = (issue, path) => {
+    if (path.includes(issue)) return [...path.slice(path.indexOf(issue)), issue]
+    if (done.has(issue)) return null
+    for (const next of byIssue.get(issue).depends_on) {
+      const found = walk(next, [...path, issue])
+      if (found) return found
+    }
+    done.add(issue)
+    return null
+  }
+  for (const node of nodes) {
+    const found = walk(node.issue, [])
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * The nodes in the arguments of a `declare` call, checked: every task once,
+ * every dependency on a task of the graph, and no cycle. Throws
+ * `RefusedGraph`.
+ */
+export function checkNodes(value) {
+  if (!Array.isArray(value) || !value.length) throw new RefusedGraph('`nodes` is the list of the tasks of the body of work, and it holds at least one task.')
+  if (value.length > NODES_MAX) throw new RefusedGraph(`\`nodes\` holds ${value.length} tasks, and at most ${NODES_MAX} are kept.`)
+  const nodes = value.map(checkNode)
+  const seen = new Set()
+  for (const node of nodes) {
+    if (seen.has(node.issue)) throw new RefusedGraph(`\`nodes\` names #${node.issue} twice. Each task is one node.`)
+    seen.add(node.issue)
+  }
+  for (const node of nodes) {
+    const unknown = node.depends_on.find((issue) => !seen.has(issue))
+    if (unknown !== undefined) throw new RefusedGraph(`#${node.issue} depends on #${unknown}, which is not a task of this graph.`)
+  }
+  const cycle = cycleOf(nodes)
+  if (cycle) throw new RefusedGraph(`The tasks depend on each other in a cycle: ${cycle.map((issue) => `#${issue}`).join(' → ')}, so none of them could ever start.`)
+  return nodes
+}
+
+const isStamp = (value) => isRecord(value) && typeof value.at === 'string'
+const isRun = (value) => isRecord(value) && isStamp(value.started) && Array.isArray(value.passes) && value.passes.every(isStamp) && Array.isArray(value.reviews)
+const isNode = (value) =>
+  isRecord(value) &&
+  Number.isInteger(value.issue) &&
+  typeof value.title === 'string' &&
+  Array.isArray(value.files) &&
+  value.files.every((file) => typeof file === 'string') &&
+  Array.isArray(value.depends_on) &&
+  typeof value.label === 'string' &&
+  Boolean(requiredBy(value.label)) &&
+  Array.isArray(value.runs) &&
+  value.runs.every(isRun)
+
+/** Whether `value` is a graph this version wrote. */
+export function isGraph(value) {
+  return isRecord(value) && value.schema === GRAPH_SCHEMA && typeof value.task === 'string' && isStamp(value.declared) && Array.isArray(value.nodes) && value.nodes.every(isNode)
+}
+
+/**
+ * The graph in `file`, or `null` when there is no file. Throws
+ * `UnreadableGraph` when there is a file and it is not a graph. Reading takes
+ * no lock: the file is only ever replaced whole.
+ */
+export function readGraph(file) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw new UnreadableGraph(`it could not be opened (${error.code ?? 'no reason given'})`)
+  }
+  let value
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new UnreadableGraph('it is not valid JSON')
+  }
+  if (!isGraph(value)) throw new UnreadableGraph('it is not a task graph this version of the harness wrote')
+  return value
+}
+
+/**
+ * Every graph file of the repository `repoName`: `{ file, record }` each, or
+ * `{ file, error }` for one that cannot be read.
+ */
+export function graphsOf(home, repoName) {
+  const dir = join(graphDir(home), ...repoFolders(repoName))
+  let names
+  try {
+    names = readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
+    throw error
+  }
+  return names.map((name) => {
+    const file = join(dir, name)
+    try {
+      return { file, record: readGraph(file) }
+    } catch (error) {
+      if (error instanceof UnreadableGraph) return { file, error }
+      throw error
+    }
+  }).filter((each) => each.error || each.record)
+}
+
+/** Who made a call, as it is stamped: the session and, for a subagent, its id and type. Never a person's name. */
+export const stampOf = (by, now) => ({ at: now, session_id: by.session_id ?? null, agent_id: by.agent_id ?? null, agent_type: by.agent_type ?? null })
+
+const shapeOf = ({ issue, title, files, depends_on, label }) => JSON.stringify({ issue, title, files, depends_on, label })
+
+/**
+ * Declare `nodes` as the graph of a task. `by` is the agent Claude Code said
+ * made the call.
+ *
+ * A graph declared again keeps what happened to its tasks. A task that has
+ * started stays in it with the files it owns and the tasks it depends on as
+ * they were, and its label is only made stricter: what has run is not
+ * reshaped after the fact. A graph that was closed is kept under `earlier`,
+ * and the new one starts with nothing run.
+ *
+ * Returns `{ record, outcome }`: `declared`, `redeclared` or `same`. Throws
+ * `RefusedGraph`.
+ */
+export function declareGraph(file, { ctx, task }, nodes, by, now = new Date().toISOString()) {
+  return withLock(file, () => {
+    const existing = readGraph(file)
+    const open = existing && !existing.closed ? existing : null
+    const kept = new Map((open?.nodes ?? []).map((node) => [node.issue, node]))
+    for (const old of kept.values()) {
+      if (!old.runs.length) continue
+      const named = nodes.find((node) => node.issue === old.issue)
+      const why = !named
+        ? 'a declaration that leaves it out'
+        : JSON.stringify(named.files) !== JSON.stringify(old.files)
+          ? `a declaration that changes the files it owns (${old.files.map(quoted).join(', ')})`
+          : JSON.stringify(named.depends_on) !== JSON.stringify(old.depends_on)
+            ? 'a declaration that changes the tasks it depends on'
+            : !asStrict(old.label, named.label)
+              ? `a label that requires less than ${quoted(old.label)} does`
+              : null
+      if (why) throw new RefusedGraph(`${nodeLabel(old)} has started, so it keeps the shape it ran with, and ${why} is refused.`)
+    }
+    const merged = nodes.map((node) => {
+      const old = kept.get(node.issue)
+      const labels = old && old.label === node.label ? old.labels : [...(old?.labels ?? []), { label: node.label, ...stampOf(by, now) }]
+      return { ...node, labels, runs: old?.runs ?? [] }
+    })
+    if (open && open.nodes.length === merged.length && open.nodes.every((node, at) => shapeOf(node) === shapeOf(merged[at]))) return { record: open, outcome: 'same' }
+    const record = {
+      schema: GRAPH_SCHEMA,
+      task: task.key,
+      issue: task.issue,
+      repo: ctx.name,
+      branch: ctx.branch,
+      declared: stampOf(by, now),
+      closed: null,
+      nodes: merged,
+      earlier: existing?.closed ? [...(existing.earlier ?? []), { ...existing, earlier: undefined }] : (existing?.earlier ?? []),
+      updated_at: now,
+    }
+    writeJsonAtomic(file, record)
+    return { record, outcome: open ? 'redeclared' : 'declared' }
+  })
+}
+
+/** The state of `node` as its runs record it (see the top of this file). */
+export function recordedState(node) {
+  const run = node.runs.at(-1)
+  if (!run) return 'waiting'
+  if (run.passes.length) return 'passed'
+  if (run.failed) return 'failed'
+  return 'running'
+}
+
+/**
+ * Where every node of the graph `record` stands: `{ nodes, startable }`.
+ * Each of `nodes` is `{ node, state, waitingFor }`, where `waitingFor` are
+ * the tasks it depends on that have not passed. `startable` are the nodes
+ * that can start now: waiting, reopened or failed, with every task they
+ * depend on passed.
+ */
+export function graphView(record) {
+  const states = new Map(record.nodes.map((node) => [node.issue, recordedState(node)]))
+  const nodes = record.nodes.map((node) => {
+    const state = states.get(node.issue)
+    const waitingFor = node.depends_on.filter((issue) => states.get(issue) !== 'passed')
+    return { node, state, waitingFor }
+  })
+  const startable = nodes.filter(({ state, waitingFor }) => ['waiting', 'reopened', 'failed'].includes(state) && !waitingFor.length)
+  return { nodes, startable }
+}
+
+const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
+
+/**
+ * The graph as a person or an agent reads it: every task with its state, the
+ * files it owns, its label and what that requires, what it depends on, then
+ * what can start now and what waits. Every text an agent declared is quoted,
+ * and said to be data.
+ */
+export function renderGraph(record, view) {
+  const byIssue = new Map(record.nodes.map((node) => [node.issue, node]))
+  const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
+  const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
+  for (const { node, state } of view.nodes) {
+    lines.push(`${nodeLabel(node)}: ${state}`)
+    lines.push(`  label ${node.label}: requires ${listed(requiredBy(node.label))}`)
+    lines.push(`  owns ${node.files.map(quoted).join(', ')}`)
+    lines.push(`  depends on ${node.depends_on.length ? named(node.depends_on) : 'nothing'}`)
+  }
+  lines.push('')
+  if (view.startable.length) {
+    lines.push('Can start now, all of them at once:')
+    for (const { node } of view.startable) lines.push(`  ${nodeLabel(node)}`)
+  } else lines.push('Nothing can start now.')
+  const waiting = view.nodes.filter(({ state, waitingFor }) => ['waiting', 'reopened', 'failed'].includes(state) && waitingFor.length)
+  if (waiting.length) {
+    lines.push('', 'Waiting on other tasks:')
+    for (const { node, waitingFor } of waiting) lines.push(`  ${nodeLabel(node)} waits for ${named(waitingFor)}`)
+  }
+  lines.push('', DECLARED_IS_DATA)
+  return lines.join('\n')
 }
