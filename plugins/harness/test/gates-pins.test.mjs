@@ -444,7 +444,7 @@ test('a repository cannot be kept out of the pins by what a copy of it holds: on
   assert.ok(unpinned.reason.includes(`this checkout's \`origin\` is local:${blog.origin}, and ${file} pins production to \`main\` of local:${shop.origin}`), unpinned.reason)
 
   // Pinned as well, both deploy.
-  writeRootFile(box, { gates: { production_pins: [{ remote: shop.origin, branch: 'main' }, { remote: blog.origin, branch: 'main' }] } })
+  writeRootFile(box, { gates: { production_pins: [{ remote: shop.origin, branch: 'main', commands: [] }, { remote: blog.origin, branch: 'main', commands: [] }] } })
   assert.equal(decide(box, shop.repo, DEPLOY).silent, true)
   assert.equal(decide(box, blog.repo, DEPLOY).silent, true)
   const both = decide(box, blog.repo, `cd ${shop.repo} && git checkout -q -b feat/y && ${DEPLOY}`)
