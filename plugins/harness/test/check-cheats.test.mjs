@@ -214,6 +214,42 @@ test('a person is not told a task is done on a result that something in front of
   assert.equal(work.stop(DONE).answer, null, 'run with nothing in front, both count')
 })
 
+test('a person is not told a task is done on a run that a variable in front of the command made fail or pass: with PATH emptied, a bogus NODE_OPTIONS, or any variable or env in front, the line is not the declared command, never a red run and never a pass', (t) => {
+  for (const line of [`PATH= ${TEST}`, `NODE_OPTIONS=--bogus ${TEST}`, `FOO=1 ${TEST}`, `env PATH=/nowhere ${TEST}`, `env ${TEST}`, `PATH= bash -c '${TEST}'`]) {
+    const { work } = agreed(t)
+    work.run(line, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
+    const { sentBack } = work.stop(DONE)
+    assert.ok(sentBack, `"done" is refused after a red run made with: ${line}`)
+    assert.match(sentBack, /State: blocked/, line)
+    assert.match(sentBack, /No red run/, line)
+    assert.match(sentBack, /A run of it could not be judged/, line)
+    assert.match(sentBack, /not the declared command/, line)
+    assert.match(sentBack, /exactly as it will be run/, line)
+  }
+
+  const { work } = agreed(t)
+  work.run(TEST, { ok: false }).edit('src/total.mjs')
+  for (const line of [`PATH=/tmp/fake-bin ${TEST}`, `CI=1 ${TEST}`, `env CI=1 ${TEST}`]) {
+    work.run(line)
+    assert.match(work.stop(DONE).sentBack, /No green run after the last edit/, line)
+  }
+  work.run(TEST)
+  for (const line of [`PATH=/tmp/fake-bin ${SUITE}`, `CI=1 ${SUITE}`, `env ${SUITE}`, `CI=1 sh -c '${SUITE}'`]) {
+    work.run(line)
+    const { sentBack } = work.stop(DONE)
+    assert.match(sentBack, /The suite was not seen passing after the last edit/, line)
+    assert.match(sentBack, /not the declared command/, line)
+    assert.doesNotMatch(sentBack, /No green run/, line)
+  }
+  work.run(SUITE)
+  assert.equal(work.stop(DONE).answer, null, 'run with exactly the declared words, both count')
+
+  // A variable the test needs is declared with it, and the run then has it too.
+  const withVariable = agreed(t, { ...CONTRACT, test_command: `CI=1 ${TEST}` })
+  withVariable.work.run(TEST, { ok: false }).run(`CI=1 ${TEST}`, { ok: false }).edit('src/total.mjs').run(`CI=1 ${TEST}`).run(SUITE)
+  assert.equal(withVariable.work.stop(DONE).answer, null, 'the command as it was declared, variable and all, counts')
+})
+
 test('a person is not told a task is done on a test that failed or passed somewhere else: run in another folder, in another checkout, in a folder that is not there, or by a session that moved out of the checkout, the declared test shows nothing about this task; after a cd to the top of the checkout it counts', (t) => {
   const elsewhere = (box) => box.folder('elsewhere')
   const reds = [
@@ -237,14 +273,14 @@ test('a person is not told a task is done on a test that failed or passed somewh
     assert.match(sentBack, /State: blocked/, line)
     assert.match(sentBack, /No red run/, line)
     assert.match(sentBack, /A run of it could not be judged/, line)
-    assert.match(sentBack, /top of the checkout|not a folder that is there/, line)
+    assert.match(sentBack, /top of the checkout|not a folder that is there|all that is inside/, line)
   }
 
   const { box, repo, work } = agreed(t)
   work.run(`cd ${repo} && ${TEST}`, { ok: false }).edit('src/total.mjs')
   work.run(`cd ${elsewhere(box)} && ${TEST}`)
   assert.match(work.stop(DONE).sentBack, /No green run after the last edit/, 'a pass in another folder is no green run')
-  work.run(`(cd ${repo} && ${TEST})`)
+  work.run(`cd ${repo} && (${TEST})`)
   work.run(`cd ${elsewhere(box)} && ${SUITE}`)
   const { sentBack } = work.stop(DONE)
   assert.match(sentBack, /The suite was not seen passing after the last edit/, 'nor is a suite that passed there')
