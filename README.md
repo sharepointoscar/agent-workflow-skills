@@ -2140,6 +2140,67 @@ person's approval of them leaves were tested with the transcript shape seen live
   that transcript (`cleanupPeriodDays`, 30 days by default) it no longer counts. A person approves
   it again. Kept so by Bear, 2026-11-12: a stored approval is one a script could copy.
 
+### Lessons
+
+When something goes wrong, the lesson is recorded once, as a constraint on the layer of the harness
+that owns it, so the same class of failure is stopped by the system next time instead of by the
+model remembering. A lesson names the failure, its class, the owning layer, the artifact of that
+layer that stops it, and the reproduction that made it happen. The artifact is one the plugin
+already has: the lessons store holds no rule of its own and refuses nothing. The lessons are kept in
+`~/.claude/harness/lessons/lessons.json` by `servers/lessons.mjs`, the fourth tool server the plugin
+ships, and `hooks/lessons.mjs` runs before every call of its tools.
+
+| Tool | What it does |
+|---|---|
+| `mcp__plugin_harness_lessons__record` | Records a lesson. Accepted only when its artifact stops its reproduction, run against the real enforcer as it is now; otherwise refused with `Not accepted: the failure still reproduces with the constraint in place`, saying why. Recorded twice, it is kept once. |
+| `mcp__plugin_harness_lessons__list` | Every lesson with its class, layer, artifact and whether its reproduction is stopped now, worked out on every call: a rule set to warn in the root-owned file moves its lesson to `Not stopped now`. |
+| `mcp__plugin_harness_lessons__baseline` | Held for a person: the result of the baseline comparison of a lesson that changes the global rules, `gain` or `no-gain`, with a note. |
+
+**The layers.** A layer that does not exist is refused, and the refusal lists these four. Each owns
+one kind of artifact, and an artifact of another kind is refused.
+
+| Layer | Artifact (`kind`) | Its reproduction, and what stops it |
+|---|---|---|
+| `harness: tools and permissions` | a mechanical rule (`rule`): `git-add-all`, `commit-on-default-branch`, `pr-squash-or-rebase` or `bare-issue-number` | a `command`, or the last `message` of a turn, run through the rule's own check with the mode the settings give it; only `block` stops it |
+| `loop: required check` | an acceptance check of the task (`check`), declared through the check server | a `message` that reports the task passed; stopped while the check is agreed by a person, as the turn is sent back until a different agent records a pass |
+| `graph: split or gate rule` | a gate of the task graph (`graph`, a `label` and the `check` it requires), or its rule that two tasks never own one file (`graph`, `rule: never-shared`) | the `label` a task had, checked against the table in `lib/graph-labels.mjs`, or the `nodes` of a graph, run through its declare check |
+| `harness: memory` | an entry in a rules file (`memory`, a `file` and the `entry` word for word) | never run: an entry refuses nothing. It counts as an artifact only in a file a mechanical check can see: the global rules, `~/.claude/CLAUDE.md`, whose version every receipt records, or an instruction file the agent's own transcript shows was loaded |
+
+`uncommitted-files` is checked against the files of a checkout, so no command or message reproduces
+it, and a lesson that names it is refused.
+
+**A refusal names the lesson.** A command refused by a rule, and a turn sent back by a rule, carry
+one line for each lesson that points at the rule: ``Lesson `lesson-1` (staging files nobody named):
+"<the failure>"``. A turn sent back because an acceptance check has no pass names the lesson beside
+the check: ``"empty-basket" (no agent has recorded a result for it; lesson `lesson-1` requires
+it: "<the failure>")``. A lessons file that cannot be read never stops a refusal; the reason goes to
+the error log.
+
+**Guidance only.** A lesson with no artifact, or whose entry is in a loaded instruction file other
+than the global rules, stops nothing. Only a person accepts it: the record call is held at Claude
+Code's approval prompt in any permission mode, saying that nothing stops the failure, and it is
+listed under `Unenforced, guidance only`. It counts only while the transcript shows that a person
+approved that one call, by the rule an agreement to a check is held to, read every time and never
+stored. A call the permission mode let through is listed as `not accepted as guidance only`.
+
+**Awaiting baseline.** A lesson whose entry is in the global rules changes the rules every session
+reads, and a change to them is kept only on a measured gain. It is listed as `awaiting baseline`
+until a person records the comparison's result with the baseline tool, at the approval prompt; then
+it moves to `Kept on a measured gain` or `Not kept`. The harness records the result only: it does
+not run the comparison.
+
+**No agent writes the lessons.** A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `lessons`
+folder, and a Bash line that names it in any letter case and could write, are refused, not held: a
+lesson is recorded through the server, which checks it, and a person changes the file from their
+own terminal. Reading it is not refused.
+
+**Things that look wrong and aren't.**
+
+- A lesson against a gate of the task graph is accepted, but the graph's own refusal does not name
+  it yet. Refusals by a mechanical rule and by an acceptance check do.
+- A lesson about a check is tied to the task it was recorded in: the check of one issue is not the
+  check of the next.
+
 ### Settings
 
 | Environment variable | Does | Default |
