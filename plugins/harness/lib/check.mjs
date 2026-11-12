@@ -142,6 +142,29 @@ export function checkContract(args) {
   return { test_command, suite_command, files, checks }
 }
 
+/** A pattern of `files` as the expression a path from the top of the repository is tested with. */
+function globPattern(glob) {
+  let source = ''
+  for (let i = 0; i < glob.length; i++) {
+    if (glob.startsWith('**/', i)) {
+      source += '(?:.*/)?' // any number of folders, none included
+      i += 2
+    } else if (glob.startsWith('**', i)) {
+      source += '.*'
+      i += 1
+    } else if (glob[i] === '*') source += '[^/]*'
+    else if (glob[i] === '?') source += '[^/]'
+    else source += glob[i].replace(/[.+^${}()|[\]\\]/, '\\$&')
+  }
+  // A folder named without a pattern stands for everything in it.
+  return new RegExp(`^${source.replace(/\/$/, '')}(?:/.*)?$`)
+}
+
+/** Whether `file`, a path from the top of the repository, is among the declared `files`. */
+export function inFiles(files, file) {
+  return files.some((glob) => globPattern(glob).test(file))
+}
+
 /** What names one contract: two contracts with the same digest say the same thing. */
 export const contractDigest = (contract) => createHash('sha256').update(JSON.stringify(contract)).digest('hex')
 
