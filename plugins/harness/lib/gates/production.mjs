@@ -74,7 +74,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { git, gitOrWhy } from '../git.mjs'
-import { mayBe, oneWord } from './commands.mjs'
+import { mayBe, oneWord, shown as asTyped } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
 import { remoteKey } from './pins.mjs'
@@ -514,6 +514,19 @@ export function unreadScriptGate(command, repos, settings) {
  * line of its own (Bear's ruling, 2026-11-11).
  */
 const NOT_ALONE = 'it is one of several commands on this line, and the others could change what it runs before it runs, so it is not run unasked: run it on a line of its own, after at most one `cd <dir> &&`.'
+
+/**
+ * The findings for the commands of a line whose program is named only when
+ * the line runs (`readCommands`): a pattern, a variable or a substitution.
+ * Once the root-owned file pins anything, each is held for a person, in
+ * every folder: what it starts may be a pinned production command, and
+ * nothing on the line says it is not (Bear's ruling, 2026-11-11). With
+ * nothing pinned, they are as before. Never throws.
+ */
+export function madeNameGate(unnamed, settings) {
+  if (!unnamed.length || settings.pins.state !== 'pins') return []
+  return unnamed.flatMap((command) => unjudged(GATE, command, `its program is named only when the line runs (\`${asTyped([command.words[0]])}\` is a pattern, a variable or a substitution the shell fills in), and ${settings.pins.file} pins production, so what it starts may be a pinned production command, which runs only typed as it is listed: type the program in full.`))
+}
 
 /** Why a command a pin lists cannot be judged when git gave no answer about the folder it would run in. */
 const notRead = (entry) => `it is a production command the pins of ${remotesNamed(entry.elsewhere)} list (\`${entry.text}\`), and git gave no answer about the folder it would run in (${entry.unsure}), so whether that folder is a checkout of that remote is not known.`

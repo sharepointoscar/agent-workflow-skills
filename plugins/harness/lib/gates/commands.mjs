@@ -91,10 +91,26 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  * @returns {Command[]}
  */
 export function commands(line, cwd) {
+  return readCommands(line, cwd).commands
+}
+
+/**
+ * What `line` would start, read once: `commands`, every program it would
+ * start, as `commands()` gives them, and `unnamed`, every command whose
+ * program is named only when the line runs. That is a program word with a
+ * variable or a substitution in it, one the shell builds from braces, and
+ * one with an unquoted `*`, `?` or `[` (see `patterned`): the shell fills
+ * each in, so what it starts cannot be read off the line. An unnamed command
+ * has `program` `''` and `madeName` set. One with a pattern is among
+ * `commands` as well, as the text it is typed as. Never throws.
+ * @returns {{ commands: Command[], unnamed: Command[] }}
+ */
+export function readCommands(line, cwd) {
   const found = []
   const fed = [] // where a shell is started with no script of its own, so that it reads one from its input
   const walked = [] // every step read, in a script a shell is handed as well as on the line itself
-  walk(readLine(line), { dir: cwd, dirRead: true, stood: [], set: new Map(), walked }, found, fed)
+  const unnamed = []
+  walk(readLine(line), { dir: cwd, dirRead: true, stood: [], set: new Map(), walked, unnamed }, found, fed)
   // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
   if (fed.length) {
     const scripts = scriptsOn(line, found)
@@ -109,7 +125,7 @@ export function commands(line, cwd) {
   }
   const alone = aloneOn(walked, found)
   for (const command of found) command.alone = alone
-  return found
+  return { commands: found, unnamed }
 }
 
 /**
@@ -279,7 +295,8 @@ function walk(steps, place, found, fed) {
 }
 
 /** One simple command, already unwrapped: `words[0]` is the program. */
-function run({ words, env }, place, found, fed) {
+function run({ words, env, unnamed }, place, found, fed) {
+  if (unnamed) addUnnamed(unnamed, env, place)
   if (!words.length) {
     // `A=b` with no command after it sets `A` for the rest of the line.
     for (const [name, value] of env) place.set.set(name, value)
@@ -329,15 +346,42 @@ function run({ words, env }, place, found, fed) {
   }
 }
 
-/** Record a command, unless there is none or its program is named only when the line runs. */
+/** Record a command, unless there is none or its program is named only when the line runs, which is recorded as unnamed. */
 function add(words, env, place, found) {
-  if (!words[0]?.exact) return
+  if (!words[0]) return
+  if (!words[0].exact || patterned(words[0].raw)) addUnnamed(words, env, place)
+  if (!words[0].exact) return
   found.push({ program: programName(words[0]), words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words) })
 }
 
 /** Record a shell that is handed a script made when the line runs. `words` are the shell's own, for quoting back. */
 function addUnread(words, env, place, found) {
   found.push({ program: '', words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words), unread: true })
+}
+
+/** Record a command whose program is named only when the line runs. */
+function addUnnamed(words, env, place) {
+  place.unnamed.push({ program: '', words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words), madeName: true })
+}
+
+/** Whether a word as typed holds a pattern the shell fills in from file names: `*`, `?` or `[`, outside quotes and not escaped. */
+function patterned(raw) {
+  let quote = null
+  for (let i = 0; i < raw.length; i += 1) {
+    const char = raw[i]
+    if (quote === "'") {
+      if (char === "'") quote = null
+    } else if (char === '\\') {
+      i += 1
+    } else if (quote === '"') {
+      if (char === '"') quote = null
+    } else if (char === "'" || char === '"') {
+      quote = char
+    } else if (char === '*' || char === '?' || char === '[') {
+      return true
+    }
+  }
+  return false
 }
 
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)
@@ -366,7 +410,7 @@ function unwrap(words) {
       i += 1
       continue
     }
-    if (!word.exact) return nothing
+    if (!word.exact) return { ...nothing, unnamed: words.slice(i) }
     const program = programName(word)
 
     if (KEYWORDS.has(program)) {

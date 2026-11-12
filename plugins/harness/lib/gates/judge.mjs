@@ -7,12 +7,12 @@
  * `main`, whatever branch the repository is on now.
  */
 
-import { commands } from './commands.mjs'
+import { readCommands } from './commands.mjs'
 import { Repos, gitGates } from './git.mjs'
 import { githubGates } from './github.mjs'
 import { kubectlGates, terraformGates } from './infra.mjs'
 import { ownSettingsGate } from './own-settings.mjs'
-import { productionGate, unreadScriptGate } from './production.mjs'
+import { madeNameGate, productionGate, unreadScriptGate } from './production.mjs'
 
 /**
  * The findings of every gate for `line`, started in `cwd`. `settings` gives
@@ -26,8 +26,8 @@ import { productionGate, unreadScriptGate } from './production.mjs'
  */
 export function findingsFor(line, cwd, settings) {
   const repos = new Repos()
-  const started = commands(line, cwd)
-  const findings = [...ownSettingsGate(line, started.filter((command) => !command.unread), cwd)]
+  const { commands: started, unnamed } = readCommands(line, cwd)
+  const findings = [...ownSettingsGate(line, started.filter((command) => !command.unread), cwd), ...madeNameGate(unnamed, settings)]
   for (const command of started) {
     // A shell handed a script made when the line runs names no program: only the production gate has something to say about it.
     if (command.unread) {
