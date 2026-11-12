@@ -2120,8 +2120,8 @@ test('a person reading a receipt can tell how each agent came to be filed in it:
   session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.', brief: 'Look at the worktree and report.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
   ended(session.subagentStop())
   ended(session.stop())
-  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { main: ['own_line', null, 'found'], subagent: ['session_line', null, 'found'] })
-  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1, session's HARNESS-TASK line ×1$/m)
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { main: ['own_line', null, 'not_found'], subagent: ['session_line', null, 'found'] }, 'the session named the repository from elsewhere; its subagent was seen in a checkout of it')
+  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1 \(1 claimed, no checkout seen\), session's HARNESS-TASK line ×1$/m)
 
   // Its directory, with no line and no commit elsewhere.
   box = sandbox(t)
