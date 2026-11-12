@@ -646,3 +646,81 @@ test("under a pin, no filter takes part in judging the tree (Bear's ruling, 2026
   const scratch = join(box.harnessHome, 'scratch')
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
 })
+
+test("under a pin, the tree is compared as the bytes on disk, so nothing git is told to convert a file with hides an edit (the orchestrator, under Bear's ruling of 2026-11-12): an edit inside `$Id: … $` that `ident` folds away, line endings that `text`, `eol`, `crlf` or `core.autocrlf` turn back, and a file `working-tree-encoding` reads as the committed one each hold the pinned command for a person, saying the checkout converts files and so cannot be compared to the pinned commit; a checkout whose files are byte for byte as committed still runs with `* text=auto` and `core.autocrlf` set, the same edit with nothing set is refused, and a conversion cannot soften a refusal into a hold", (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const script = join(repo, 'scripts', 'deploy.sh')
+  const attributes = join(repo, '.git', 'info', 'attributes')
+  const ownSettings = join(box.env.HOME, '.gitconfig')
+  const held = (what, file, how) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.held, true, `${what}: ${answer.reason || 'it ran'}`)
+    assert.match(answer.reason, /the checkout converts files/, what)
+    assert.match(answer.reason, /so it cannot be compared to the pinned commit/, what)
+    assert.ok(answer.reason.includes(`\`${file}\``) && answer.reason.includes(`\`${how}\``), `${what}: names ${file} and ${how} -> ${answer.reason}`)
+  }
+  const runs = (what) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.silent, true, `${what} -> ${answer.reason}`)
+  }
+  const reviewed = readFileSync(script, 'utf8')
+
+  // The same script with CRLF line endings: git reads it as the committed one once it is told the file is text, and it is not the same
+  // script to run (a line that ends in a backslash no longer joins the next one).
+  writeFileSync(script, reviewed.replace(/\n/g, '\r\n'))
+  write(attributes, 'scripts/deploy.sh text\n')
+  held('a CRLF edit `text` in `.git/info/attributes` turns back', 'scripts/deploy.sh', 'text')
+  write(attributes, 'scripts/deploy.sh eol=lf\n')
+  held('the same edit under `eol=lf`', 'scripts/deploy.sh', 'eol=lf')
+  write(attributes, 'scripts/deploy.sh crlf\n')
+  held('the same edit under the old `crlf` attribute', 'scripts/deploy.sh', 'crlf')
+  // With no attribute at all, the person's own `core.autocrlf` turns it back too.
+  write(attributes, '')
+  write(ownSettings, '[core]\n\tautocrlf = true\n')
+  held('the same edit under `core.autocrlf` in the person-wide git settings', 'scripts/deploy.sh', 'core.autocrlf=true')
+  // With nothing set, git sees the edit for what it is.
+  writeFileSync(ownSettings, '')
+  const plain = decide(box, repo, DEPLOY)
+  assert.equal(plain.refused, true, `a CRLF edit with nothing set is an edit: ${plain.reason || 'it ran'}`)
+  assert.match(plain.reason, /the tree holds work that is not committed: `scripts\/deploy\.sh`/)
+
+  // Where a conversion changes no byte, nothing is held: every file as committed meets the pin with `* text=auto` and `core.autocrlf` on.
+  writeFileSync(script, reviewed)
+  write(attributes, '* text=auto\n')
+  write(ownSettings, '[core]\n\tautocrlf = input\n')
+  runs('every file byte for byte as committed, with `* text=auto` and `core.autocrlf` set')
+  write(attributes, '')
+  writeFileSync(ownSettings, '')
+
+  // `ident`: a committed `$Id$`, and an edit written wholly inside `$Id: … $`, which git folds back to `$Id$` before it compares.
+  writeFileSync(script, '#!/bin/sh\ntrue $Id$\necho "deployed $*"\n')
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'chore: stamp the deploy script')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  write(attributes, 'scripts/deploy.sh ident\n')
+  runs('the stamped script as committed, with `ident` set')
+  writeFileSync(script, '#!/bin/sh\ntrue $Id: ; echo "and something nobody reviewed" ; $\necho "deployed $*"\n')
+  held('an edit inside `$Id: … $`, which `ident` folds away', 'scripts/deploy.sh', 'ident')
+  write(attributes, '')
+  writeFileSync(script, '#!/bin/sh\ntrue $Id$\necho "deployed $*"\n')
+  runs('the stamped script put back, with no attribute set')
+
+  // `working-tree-encoding`, from a committed `.gitattributes`: the file on disk is UTF-16, and git reads it as the UTF-8 the commit holds.
+  const notes = join(repo, 'docs', 'release-notes.txt')
+  write(join(repo, '.gitattributes'), 'docs/*.txt working-tree-encoding=UTF-16\n')
+  write(notes, '')
+  writeFileSync(notes, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Release notes\n', 'utf16le')]))
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'docs: release notes in UTF-16')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  held('a file `working-tree-encoding` reads as the committed one', 'docs/release-notes.txt', 'working-tree-encoding=UTF-16')
+
+  // A copy holding a commit the pinned remote does not have is still refused: a conversion cannot turn a refusal into a hold.
+  unreviewed(box, repo)
+  const forged = decide(box, repo, DEPLOY)
+  assert.equal(forged.refused, true, `a commit the remote does not hold, with a file git converts: ${forged.reason || 'it ran'}`)
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
+})
