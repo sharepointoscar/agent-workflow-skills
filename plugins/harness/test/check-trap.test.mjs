@@ -87,3 +87,27 @@ test('a person can always get on where nothing names a task: on a detached HEAD,
     assert.deepEqual(attempts.map((attempt) => [attempt.sentBack, attempt.reason, attempt.toldPerson]), [[false, null, null]], `${what}: the first stop ends, with nothing said`)
   }
 })
+
+test('a person can always get on when the harness home cannot be read: with a home that is locked, or that is a file, a turn that says done ends within two attempts, and the agent is told at most once that the check could not be read', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  agreedCheck(box, repo)
+  const work = new Work(box, repo)
+  work.edit('src/total.mjs')
+
+  chmodSync(box.harnessHome, 0o000)
+  let locked
+  try {
+    locked = stops(box, work)
+  } finally {
+    chmodSync(box.harnessHome, 0o700)
+  }
+  endsWithinTwo(locked, 'a harness home that is locked')
+  for (const attempt of locked.filter((each) => each.sentBack)) assert.match(attempt.reason, /The check file could not be read/)
+
+  const notAFolder = join(box.root, 'home-that-is-a-file')
+  writeFileSync(notAFolder, 'not a folder\n')
+  const file = stops(box, work, { HARNESS_HOME: notAFolder })
+  endsWithinTwo(file, 'a harness home that is a file')
+  for (const attempt of file.filter((each) => each.sentBack)) assert.match(attempt.reason, /The check file could not be read/)
+})
