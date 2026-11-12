@@ -11,6 +11,10 @@
     "state": {
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/servers/state.mjs"]
+    },
+    "check": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/servers/check.mjs"]
     }
   },
   "commands": {

@@ -91,7 +91,7 @@ test('a person can rely on a declared check being one that can be judged: a test
   refused({ files: ['../elsewhere/**'] }, /`files`.*inside the repository/s)
   refused({ files: ['/etc/passwd'] }, /`files`/)
   refused({ checks: [] }, /`checks`.*at least one/s)
-  refused({ checks: [{ id: 'a', action: 'Open the page' }] }, /`observation`/)
+  refused({ checks: [{ id: 'a', action: 'Open the page' }] }, /observation`.*missing/)
   refused({ checks: [{ id: 'a', action: 'x', observation: 'y' }, { id: 'a', action: 'x', observation: 'z' }] }, /twice/)
   assert.equal(existsSync(checkFile(box, 'shop', '14')), false)
 })
