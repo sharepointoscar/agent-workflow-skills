@@ -13,7 +13,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
-import { BUILDER, callGraph, canStart, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { Work, agreedCheck } from './helpers/check.mjs'
+import { BUILDER, callGraph, canStart, node, nodeContract, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
 
 const SHAPE = [node(13, 'total'), node(14, 'basket'), node(15, 'checkout', { depends_on: [13, 14] })]
 const short = (sha) => sha.slice(0, 7)
@@ -32,10 +33,16 @@ function started(t) {
 }
 
 test('a person can trust that a task passes only on the verified check of its issue: before the check is verified, the pass is refused and nothing is recorded', (t) => {
-  const { box, repo } = started(t)
+  const { box, repo, w13 } = started(t)
+  const unchecked = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(unchecked.isError, true, unchecked.text)
+  assert.match(unchecked.text, /#13 · "The total is shown" cannot pass: no check is declared for issue #13/)
+
+  agreedCheck(box, w13, nodeContract('total'), { sessionId: BUILDER })
+  new Work(box, w13, { sessionId: BUILDER, branch: 'wt/13-work' }).run(nodeContract('total').test_command, { ok: false })
   const early = callGraph(box, repo, 'pass', { node: 13 })
   assert.equal(early.isError, true, early.text)
-  assert.match(early.text, /#13 · "The total is shown" cannot pass: the check of issue #13 is \w+, not verified/)
+  assert.match(early.text, /#13 · "The total is shown" cannot pass: the check of issue #13 is building, not verified/)
   assert.match(early.text, /Nothing was recorded\./)
   assert.deepEqual(readGraphFile(box, 'shop', '6').nodes[0].runs[0].passes, [])
 
