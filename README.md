@@ -1135,8 +1135,11 @@ is compared with them seen wherever its filesystem keeps them. The gate tries th
 the way `git init` does, in a folder it makes there and removes after: the harness scratch folder,
 or the repository's git folder when the scratch folder is on another disk. Where it keeps them,
 a changed exec bit, or a link replaced by a file that holds its target, counts as a change, and
-the command is refused as not committed. On one that keeps neither (FAT, a Windows checkout),
-the checkout's setting stands. Where no folder can be made on it, the command is held for a person,
+the command is refused as not committed. The refusal then says how to put such a file back: run
+`git config core.fileMode true` for an exec bit, or `git config core.symlinks true` for a link,
+then `git checkout --` the files it names, each quoted for a shell. It never names
+a file that also holds an edit, since checking that out would throw the edit away.
+On one that keeps neither (FAT, a Windows checkout), the checkout's setting stands. Where no folder can be made on it, the command is held for a person,
 and the prompt reads `the checkout is set not to see exec bits or links …`.
 
 What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
@@ -1240,6 +1243,13 @@ What listing a command in a pin costs:
   larger, the tree is not compared, and the pinned command is held for a person. The prompt reads
   `the checkout is too large to compare to the pinned commit: …` and names the git command. The
   gate still asks the remote, so a commit the remote does not hold is still refused.
+- **A checkout that cannot be compared in time.** All the `git` calls of one gates hook together
+  have `HARNESS_GIT_BUDGET_MS`, 15 seconds unless set, so the hook answers before Claude Code's 30
+  seconds run out. Where the time is spent before a pinned checkout is compared, the pinned command
+  is held for a person, and the prompt reads
+  `the checkout could not be compared to the pinned commit in time: …` and names the git command
+  that was not asked. Once the time is spent no `git` call is made, so the remote is not asked,
+  and a commit the remote does not hold is held too, not refused. It never runs.
 
 **A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
 A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
@@ -1599,7 +1609,7 @@ Things that look wrong and aren't:
 |---|---|---|
 | `HARNESS_HOME` | Where receipts, the error log and your settings are kept | `~/.claude/harness` |
 | `HARNESS_GIT_TIMEOUT_MS` | How long one `git` call may take before the hook gives up | `5000` |
-| `HARNESS_GIT_BUDGET_MS` | How long all of a rules hook's `git` calls together may take | `15000` |
+| `HARNESS_GIT_BUDGET_MS` | How long all of one hook's `git` calls together may take, for the rules hooks and the gates hook | `15000` |
 
 ### Things that look wrong and aren't
 
