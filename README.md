@@ -787,8 +787,9 @@ it with the root-owned file:
 With `warn` the command runs, or the turn ends, and the same words are shown as a warning: to the
 agent and to you for a command, to you alone for a turn, since the agent has stopped. With `off`
 nothing is said. A settings file that is wrong never switches a rule off: broken JSON, a rule name
-that does not exist, or a mode that is not one of the three leaves the rule at `block`, and the next
-refusal says what is wrong with the file and tells the agent to tell you.
+that does not exist, or a mode that is not one of the three changes no mode, so the rule stays at
+`block` or at what the root-owned file set, and the next refusal or warning names the file, says
+what is wrong with it and the mode the rule is at, and tells the agent to tell you.
 
 **A command is read the way a shell reads it.** `git` and `gh` are found wherever they sit on the
 line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`, `command`, `time`,
