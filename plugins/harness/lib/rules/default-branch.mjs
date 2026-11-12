@@ -2,8 +2,9 @@
  * The rule that no work lands on a repository's default branch.
  *
  * The default branch is the one the repository names: the branch
- * `origin/HEAD` points to, else `init.defaultBranch`, else git's own default,
- * `main`. Work lands on it in two ways, and both are refused:
+ * `origin/HEAD` points to, else the first the repository has of the branch
+ * `init.defaultBranch` names, `main` and `master` (see `readDefaultBranch`).
+ * Work lands on it in two ways, and both are refused:
  *
  * - while the repository is on it, by a command that adds to the branch it is
  *   on: `commit`, `merge`, `cherry-pick`, `revert`, `rebase`, `am`, and
@@ -208,13 +209,28 @@ function branchAfter(call, root, previous) {
   return isBranch(root, named[0].text) && !held(named[0].text) ? named[0].text : null
 }
 
-/** The default branch of the repository at `root`, and the words that say where it was read. */
+/**
+ * The default branch of the repository at `root`, and the words that say where it was read.
+ *
+ * `origin/HEAD` names it where there is one: a clone has it, and so has a
+ * repository that fetched from its origin. Without it, the default branch is
+ * the first of these the repository has as a branch: the one
+ * `init.defaultBranch` names, `main`, `master`. So a repository started with
+ * a plain `git init`, which git 2 puts on `master`, is held on `master`, and
+ * an `init.defaultBranch` that names a branch the repository does not have
+ * frees nothing. A repository with none of them has no commits yet, and its
+ * default branch is the one `init.defaultBranch` names, else `main`.
+ */
 function readDefaultBranch(root) {
   const fromOrigin = git(root, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
   if (fromOrigin?.startsWith('origin/') && fromOrigin.length > 'origin/'.length) return { name: fromOrigin.slice('origin/'.length), source: '`origin/HEAD` points to it' }
   const fromConfig = git(root, 'config', '--get', 'init.defaultBranch')
+  if (fromConfig && isBranch(root, fromConfig)) return { name: fromConfig, source: '`init.defaultBranch` names it' }
+  for (const name of ['main', 'master']) {
+    if (isBranch(root, name)) return { name, source: `neither \`origin/HEAD\` nor \`init.defaultBranch\` names one the repository has, and of \`main\` and \`master\` it has \`${name}\`` }
+  }
   if (fromConfig) return { name: fromConfig, source: '`init.defaultBranch` names it' }
-  return { name: 'main', source: "neither `origin/HEAD` nor `init.defaultBranch` names one, so it is git's own default" }
+  return { name: 'main', source: 'neither `origin/HEAD` nor `init.defaultBranch` names one, and the repository has no `main` or `master` yet' }
 }
 
 const MOVE_ELSEWHERE = 'move to the branch this work belongs on, then run it there: `git switch <branch>`, or `git switch -c <new-branch>` to start one. Name the directory in the command if it was not read.'

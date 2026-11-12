@@ -511,7 +511,9 @@ Found: git add .
 Instead: add each file by its path, as in `git add path/to/file`.
 ```
 
-**The default branch** is the one `origin/HEAD` points to, then `init.defaultBranch`, then `main`.
+**The default branch** is the one `origin/HEAD` points to. A repository with no `origin/HEAD` (it
+was started with `git init` and never cloned or fetched) is held on the first of these it has as a
+branch: the one `init.defaultBranch` names, `main`, `master`.
 `git pull` on it runs, and so do `git commit --dry-run`, `-h` and `--help`. The first commit of a
 repository with no commits runs, so a new repository can be started. `commit-on-default-branch` was
 called `commit-on-main`; the old name still works in settings.
