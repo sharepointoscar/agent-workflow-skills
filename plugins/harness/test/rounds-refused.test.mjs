@@ -23,6 +23,8 @@ test('a person can rely on no agent setting the count: a file tool or a shell co
   const { box, repo, builder } = atTheLimit(t)
   const file = roundsFile(box)
   const folder = join(box.harnessHome, 'rounds')
+  // The hook brings the rounds up to date before any call it lets through: one such call first, so what follows starts from a record that is up to date.
+  assert.equal(beforeBash(box, builder, 'git status').denied, null)
   const before = readFileSync(file, 'utf8')
 
   for (const [tool, path] of [['Write', file], ['Edit', file], ['MultiEdit', file], ['NotebookEdit', file], ['Write', relative(repo, file)], ['Write', join(folder, 'shop', '7.json')]]) {
