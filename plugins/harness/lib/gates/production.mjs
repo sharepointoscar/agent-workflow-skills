@@ -269,7 +269,7 @@ function filterOn(ask, settings) {
 }
 
 /** Why a checkout where git would run a filter on a committed file cannot be judged (Bear's ruling, 2026-11-12). */
-const usesFilters = ({ name, file }) => `the checkout uses filters: git would run ${named(`filter.${name}`)} on ${named(file)}, a file the pinned commit holds, and a filter can hand git the committed bytes for a file that was edited, so it cannot be compared to the pinned commit. A checkout that uses filters (one with Git LFS does) does not meet a pin, and a person decides`
+const usesFilters = ({ name, file }) => `the checkout uses filters: git would run ${named(`filter.${name}`)} on ${named(file)}, a file the pinned commit holds, and a filter can hand git the committed bytes for a file that was edited, so it cannot be compared to the pinned commit. A checkout that uses filters (one with Git LFS does) does not meet a pin, and a person decides.`
 
 /** The attributes that have git convert a file's bytes on their way in and out, short of a filter. */
 const CONVERTING = ['ident', 'working-tree-encoding', 'text', 'eol', 'crlf']
