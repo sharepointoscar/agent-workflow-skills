@@ -114,7 +114,7 @@ test('a person on a branch that names no task is told nothing was declared, and 
 
 test('Claude Code starts the check server from the plugin manifest and runs the check hook before each call of its tools', () => {
   const manifest = readJson('.claude-plugin', 'plugin.json')
-  assert.deepEqual(manifest.mcpServers.check, { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/check.mjs'] })
+  assert.deepEqual(manifest.mcpServers.check, { command: '/bin/sh', args: ['${CLAUDE_PLUGIN_ROOT}/runtime/run', '${CLAUDE_PLUGIN_ROOT}/servers/check.mjs'] })
   const groups = readJson('hooks', 'hooks.json').hooks.PreToolUse.filter((group) => group.hooks.some((hook) => hook.args?.some((arg) => arg.endsWith('/hooks/check.mjs'))))
   assert.equal(groups.length, 1, 'one registration before tool calls')
   assert.ok(new RegExp(`^(?:${groups[0].matcher})$`).test(`${CHECK_PREFIX}declare`), 'it runs before the tools of the check server')

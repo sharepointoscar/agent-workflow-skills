@@ -276,7 +276,7 @@ test('a use case whose first sentence is long is still quoted whole', (t) => {
 function typeReceiptCommand(box, cwd, typed) {
   const { content } = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).commands.receipt
   const lines = content.split('\n')
-  const start = lines.findIndex((line) => line.startsWith('node '))
+  const start = lines.findIndex((line) => line.startsWith('/bin/sh '))
   const blank = lines.findIndex((line, i) => i > start && line.trim() === '')
   const commandLine = lines.slice(start, blank === -1 ? undefined : blank).join('\n').replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replaceAll('$ARGUMENTS', typed)
   return spawnSync('/bin/sh', ['-c', commandLine], { cwd, env: box.env, encoding: 'utf8' })

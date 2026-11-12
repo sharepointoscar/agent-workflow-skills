@@ -168,14 +168,14 @@ test('the shell command keeps show only: a word that used to record is refused, 
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'])
 })
 
-test('the plugin declares its three tool servers in its manifest, the state server started through node with the plugin folder, under the name that gives its tools the ids the session is told', () => {
+test('the plugin declares its three tool servers in its manifest, the state server started through runtime/run with the plugin folder, under the name that gives its tools the ids the session is told', () => {
   // Seen live on Claude Code 2.1.311 (2026-11-11): `mcpServers` in plugin.json starts the
   // server, and its tools reach the model as mcp__plugin_<plugin>_<server>__<tool>.
   const manifest = readJson('.claude-plugin', 'plugin.json')
   assert.equal(manifest.name, 'harness')
   assert.deepEqual(Object.keys(manifest.mcpServers ?? {}), ['state', 'check', 'graph'], 'three servers: state, whose tools are mcp__plugin_harness_state__<tool>, check, whose tools are mcp__plugin_harness_check__<tool>, and graph, whose tools are mcp__plugin_harness_graph__<tool>')
-  assert.equal(manifest.mcpServers.state.command, 'node', 'run through node directly, so no shell reads the path')
-  assert.deepEqual(manifest.mcpServers.state.args, ['${CLAUDE_PLUGIN_ROOT}/servers/state.mjs'])
+  assert.equal(manifest.mcpServers.state.command, '/bin/sh', 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
+  assert.deepEqual(manifest.mcpServers.state.args, ['${CLAUDE_PLUGIN_ROOT}/runtime/run', '${CLAUDE_PLUGIN_ROOT}/servers/state.mjs'])
   assert.ok(existsSync(join(PLUGIN_ROOT, 'servers', 'state.mjs')))
   assert.equal(existsSync(join(PLUGIN_ROOT, '.mcp.json')), false, 'declared once, in the manifest')
 
@@ -186,7 +186,7 @@ test('the plugin declares its three tool servers in its manifest, the state serv
   assert.equal(before.length, 1, 'one PreToolUse group runs the state hook before the state tools')
   for (const tool of ['record', 'show']) assert.ok(matches(before[0], `${TOOL_PREFIX}${tool}`), `the hook runs before ${tool}`)
   for (const tool of ['Bash', 'mcp__plugin_other_state__record']) assert.ok(!groups.some((group) => matches(group, tool)), `and not before ${tool}`)
-  assert.equal(before[0].hooks[0].command, 'node')
+  assert.deepEqual([before[0].hooks[0].command, before[0].hooks[0].args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'])
   assert.notEqual(before[0].hooks[0].async, true, 'the note must be there before the call reaches the server')
 })
 

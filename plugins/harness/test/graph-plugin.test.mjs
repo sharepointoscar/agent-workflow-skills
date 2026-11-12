@@ -42,7 +42,7 @@ test('a person can see the task graph of the work on their branch with /harness:
 
 test('the plugin ships the graph: its server, a hook that runs before every edit, command and graph tool call, and /harness:graph, which pre-approves nothing', () => {
   const server = manifest().mcpServers?.graph
-  assert.deepEqual(server, { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs'] })
+  assert.deepEqual(server, { command: '/bin/sh', args: ['${CLAUDE_PLUGIN_ROOT}/runtime/run', '${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs'] })
 
   const groups = hooks().PreToolUse.filter((group) => group.hooks.some((hook) => hook.args?.some((arg) => arg.endsWith('/hooks/graph.mjs'))))
   assert.equal(groups.length, 1, 'one registration before tool calls')

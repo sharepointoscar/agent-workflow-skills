@@ -136,7 +136,7 @@ test('a person who types /harness:receipt --compare with two homes under ~ gets 
   const { box, repo } = twoRuns(t)
   const { content } = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).commands.receipt
   const lines = content.split('\n')
-  const start = lines.findIndex((line) => line.startsWith('node '))
+  const start = lines.findIndex((line) => line.startsWith('/bin/sh '))
   const blank = lines.findIndex((line, i) => i > start && line.trim() === '')
   const commandLine = lines.slice(start, blank === -1 ? undefined : blank).join('\n').replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replaceAll('$ARGUMENTS', '--compare ~/harness-before ~/harness-after --offline')
 

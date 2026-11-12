@@ -47,7 +47,7 @@ test("Claude Code runs the retry hook before every Bash command, after it, faile
     if (handler.event === 'UserPromptSubmit') assert.equal(handler.matcher, null, 'a prompt has nothing to match on: the hook runs for every one')
     else assert.equal(handler.matcher, 'Bash', `${handler.event}: for Bash commands and nothing else, so no other tool starts it`)
     assert.equal(handler.type, 'command')
-    assert.equal(handler.command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+    assert.deepEqual([handler.command, handler.args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
     assert.notEqual(handler.async, true, 'a hook that is not waited for cannot refuse anything, and would count out of order')
     assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 20, 'it is given time to wait its turn at the record')
   }
