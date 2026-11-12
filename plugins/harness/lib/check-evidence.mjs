@@ -282,6 +282,45 @@ export function callsOf(path, { sessionId = null, agentId = null } = {}) {
   return done
 }
 
+/**
+ * What the transcripts given, and those of their subagents, hold of tool
+ * call `id`: `{ name, result, decided, refused }`, where `name` is the tool,
+ * `result` whether its result was written, `decided` the `permissionDecision`
+ * on the line of the result (who let the call through, or refused it) or
+ * `null` when there is none, and `refused` whether that line marks the call
+ * as refused. `null` when no transcript holds a call with that id. A refused
+ * call is kept: it is what shows that nobody approved it.
+ */
+export function callRecordOf(transcripts, id) {
+  let found = null
+  const seen = new Set()
+  const read = (path) => {
+    if (typeof path !== 'string' || seen.has(path)) return
+    seen.add(path)
+    readTranscript(path, (entry) => {
+      const blocks = [].concat(entry.message?.content ?? [])
+      if (!found && entry.type === 'assistant') {
+        const use = blocks.find((block) => block?.type === 'tool_use' && block.id === id && typeof block.name === 'string')
+        if (use) found = { name: use.name, result: false, decided: null, refused: false }
+      } else if (found && entry.type === 'user' && blocks.some((block) => block?.type === 'tool_result' && block.tool_use_id === id)) {
+        const decided = entry.permissionDecision
+        Object.assign(found, { result: true, decided: decided && typeof decided === 'object' && !Array.isArray(decided) ? decided : null, refused: entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use' })
+        return false
+      }
+      return undefined
+    })
+  }
+  for (const { path } of transcripts) {
+    if (found?.result) break
+    read(path)
+    for (const sub of typeof path === 'string' ? listSubagents(path) : []) {
+      if (found?.result) break
+      read(sub.path)
+    }
+  }
+  return found
+}
+
 /** Every tool call of the sessions whose transcripts are given, and of their subagents. */
 function allCalls(transcripts) {
   const calls = []

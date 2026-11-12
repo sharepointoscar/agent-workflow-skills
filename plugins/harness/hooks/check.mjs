@@ -38,7 +38,7 @@ import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck
 import { runOf } from '../lib/check-evidence.mjs'
 import { treeOf } from '../lib/check-tree.mjs'
 import { checkFileCommand, checkFileWrite, heldAgree, heldReplace, heldRestart } from '../lib/check-hold.mjs'
-import { evaluate } from '../lib/check-state.mjs'
+import { agreementOf, evaluate, transcriptsOf } from '../lib/check-state.mjs'
 import { stopFinding } from '../lib/check-stop.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { askToolCall, guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
@@ -79,8 +79,8 @@ function beforeCheckTool(input) {
   const caller = callerOf(input)
   if (input.tool_name === AGREE_TOOL) {
     const found = checkOf(input)
-    // A proposal is agreed by a person. With none declared, or one agreed already, there is nothing to ask them.
-    if (found?.record && !found.record.agreed) {
+    // A proposal is agreed by a person. With none declared, or one a transcript shows they agreed to, there is nothing to ask them.
+    if (found?.record && !agreementOf(found.record, transcriptsOf(found.record, caller.transcript_path)).counts) {
       leaveTicket(harnessHome(), input.tool_use_id, { ...caller, held: 'agree', digest: found.record.digest })
       return askToolCall(heldAgree(found.record, found.label, found.ctx.name))
     }

@@ -88,7 +88,7 @@ function checkPointer(ctx, task) {
   try {
     const check = readCheck(file)
     if (!check) return null
-    return `This task has a check, kept by the harness plugin: what "done" means for it, declared ${check.declared.at} and ${check.agreed ? 'agreed by a person' : 'not agreed yet'}. Read it with the \`${SHOW_TOOL}\` tool before you work: a turn that reports the task done is sent back until the record shows the proof.`
+    return `This task has a check, kept by the harness plugin: what "done" means for it, declared ${check.declared.at} and ${check.agreed ? 'recorded as agreed by a person' : 'not agreed yet'}. Read it with the \`${SHOW_TOOL}\` tool before you work: a turn that reports the task done is sent back until the record shows the proof.`
   } catch (error) {
     if (!(error instanceof UnreadableCheck)) throw error
     logError('state', error, { event: 'SessionStart', file })

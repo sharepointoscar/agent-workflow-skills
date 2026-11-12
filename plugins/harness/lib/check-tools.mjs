@@ -11,7 +11,7 @@
 import { join } from 'node:path'
 import { AGREE_TOOL, CHECKS_MAX, CHECK_TEXT_MAX, COMMAND_MAX, DECLARE_TOOL, FILES_MAX, NOTE_MAX, RESULTS, RefusedContract, SHOW_TOOL, TOOL_PREFIX, UnreadableCheck, VERIFY_TOOL, addVerification, agreeCheck, checkContract, checkPath, contractDigest, declareCheck, quoted, readCheck } from './check.mjs'
 import { callsOf } from './check-evidence.mjs'
-import { checksSummary, evaluate, renderCheck, sameAgent } from './check-state.mjs'
+import { agreementOf, checksSummary, evaluate, renderCheck, sameAgent, transcriptsOf } from './check-state.mjs'
 import { harnessHome } from './home.mjs'
 import { oneLine } from './state.mjs'
 import { subagentsDir } from './transcript.mjs'
@@ -158,9 +158,11 @@ function agreeFor(caller) {
   const { ctx, label, file } = where
   const record = readFor(where, 'agree')
   if (!record) throw new Refusal(`No check is declared for ${label} in ${ctx.name}, so there is nothing to agree to. Declare it with the ${DECLARE_TOOL} tool first.`)
-  if (record.agreed) return { text: `The check of ${label} in ${ctx.name} was already agreed (${record.agreed.by}, ${record.agreed.at}): nothing changed.`, isError: false }
+  // An agreement is read against the transcripts every time: one stored that no transcript shows a person gave can be given again.
+  const agreement = agreementOf(record, transcriptsOf(record, caller.transcript_path))
+  if (agreement.counts) return { text: `The check of ${label} in ${ctx.name} was already agreed (${record.agreed.by}, ${record.agreed.at}): nothing changed.`, isError: false }
   if (caller.held !== 'agree' || typeof caller.digest !== 'string') throw new Refusal(`Only a person agrees to a check, at the approval prompt this call is held at, and this call was not held there. Nothing was agreed. Call the ${AGREE_TOOL} tool again.`)
-  const { outcome } = agreeCheck(file, caller.digest, caller)
+  const { outcome } = agreeCheck(file, caller.digest, caller, { over: Boolean(record.agreed) })
   if (outcome === 'changed') throw new Refusal(`The check of ${label} in ${ctx.name} changed since the person was shown it, so their approval was for another check. Nothing was agreed. Call the ${AGREE_TOOL} tool again, and they are shown the check as it is now.`)
   if (outcome !== 'agreed') throw new Refusal(`The check of ${label} in ${ctx.name} changed while it was being agreed. Nothing was agreed. Call the ${AGREE_TOOL} tool again.`)
   return { text: `Check agreed for ${label} in ${ctx.name}, by a person at the approval prompt. An agent can no longer change it.`, isError: false }
@@ -192,7 +194,8 @@ function verifyFor(caller, args) {
 
   const record = readFor(where, 'verify')
   if (!record) throw new Refusal(`No check is declared for ${label} in ${ctx.name}, so there is nothing to verify. ${nothing}`)
-  if (!record.agreed) throw new Refusal(`The check of ${label} in ${ctx.name} is not agreed: it is a proposal until a person agrees to it, and a proposal is not verified. ${nothing}`)
+  const agreement = agreementOf(record, transcriptsOf(record, caller.transcript_path))
+  if (!agreement.counts) throw new Refusal(`The check of ${label} in ${ctx.name} is not agreed${agreement.why ? ` by a person: ${agreement.why}` : ''}. It is a proposal until a person agrees to it, and a proposal is not verified. ${nothing}`)
   const check = record.contract.checks.find((each) => each.id === args.check)
   if (!check) throw new Refusal(`The check of ${label} in ${ctx.name} has no acceptance check "${named(oneLine(args.check))}". Its checks are ${record.contract.checks.map((each) => quoted(each.id)).join(', ')}. ${nothing}`)
   if (!ctx.root) throw new Refusal(`No checkout of ${ctx.name} was found where this agent works, so the commit a result belongs to is not known. ${nothing}`)
@@ -240,7 +243,9 @@ export function callCheckTool(tool, args, meta) {
   const ticket = takeTicket(harnessHome(), meta['claudecode/toolUseId'])
   try {
     const checked = checkArguments(CHECK_TOOLS, tool, args)
-    return CARRY_OUT[tool](callerOf(tool, ticket), checked)
+    // The id of the call goes with the caller: an agreement names the call a person approved, for the transcript to be read against.
+    const id = meta['claudecode/toolUseId']
+    return CARRY_OUT[tool]({ ...callerOf(tool, ticket), tool_use_id: typeof id === 'string' && id ? id : null }, checked)
   } catch (error) {
     if (error instanceof Refusal || error instanceof NoPlace) return { text: error.message, isError: true }
     throw error

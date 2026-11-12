@@ -223,6 +223,14 @@ function withTranscript(transcripts, by) {
   return [...transcripts, { session_id: by.session_id ?? null, path: by.transcript_path }]
 }
 
+/**
+ * A person's agreement, as it is stamped: at the prompt of the session `by`
+ * names, and the tool call they approved there, so that the transcript's own
+ * record of that approval can be read whenever the agreement is
+ * (`agreementOf()` in `lib/check-state.mjs`).
+ */
+const agreedStamp = (by, now) => ({ by: AGREED_BY, session_id: by.session_id ?? null, at: now, tool_use_id: typeof by.tool_use_id === 'string' && by.tool_use_id ? by.tool_use_id : null })
+
 /** Who made a call, as it is stamped: the session and, for a subagent, its id and type. Never a person's name. */
 const stampOf = (by, now) => ({ at: now, session_id: by.session_id ?? null, agent_id: by.agent_id ?? null, agent_type: by.agent_type ?? null })
 
@@ -266,7 +274,7 @@ export function declareCheck(file, { ctx, task }, contract, by, { approved = fal
       contract,
       digest,
       declared: stampOf(by, now),
-      agreed: existing?.agreed ? { by: AGREED_BY, session_id: by.session_id ?? null, at: now } : null,
+      agreed: existing?.agreed ? agreedStamp(by, now) : null,
       verifications: [],
       trees: files ? [{ at: now, tool_use_id: null, files }] : [],
       transcripts: withTranscript(existing?.transcripts ?? [], by),
@@ -280,17 +288,20 @@ export function declareCheck(file, { ctx, task }, contract, by, { approved = fal
 
 /**
  * Record that a person agreed to the contract with `digest`, at the approval
- * prompt of the session `by` names. Returns `{ record, outcome }`: `agreed`,
- * `already`, `none` when no check is declared, or `changed` when the contract
- * in the file is not the one the person was shown.
+ * prompt of the session `by` names, by approving the tool call
+ * `by.tool_use_id`. Returns `{ record, outcome }`: `agreed`, `already`,
+ * `none` when no check is declared, or `changed` when the contract in the
+ * file is not the one the person was shown. With `over`, an agreement that
+ * is stored is replaced: the caller sets it when the stored one does not
+ * count, because no transcript shows a person gave it.
  */
-export function agreeCheck(file, digest, by, now = new Date().toISOString()) {
+export function agreeCheck(file, digest, by, { over = false } = {}, now = new Date().toISOString()) {
   return withLock(file, () => {
     const existing = readCheck(file)
     if (!existing) return { record: null, outcome: 'none' }
-    if (existing.agreed) return { record: existing, outcome: 'already' }
+    if (existing.agreed && !over) return { record: existing, outcome: 'already' }
     if (existing.digest !== digest) return { record: existing, outcome: 'changed' }
-    const record = { ...existing, agreed: { by: AGREED_BY, session_id: by.session_id ?? null, at: now }, transcripts: withTranscript(existing.transcripts, by), updated_at: now }
+    const record = { ...existing, agreed: agreedStamp(by, now), transcripts: withTranscript(existing.transcripts, by), updated_at: now }
     writeJsonAtomic(file, record)
     return { record, outcome: 'agreed' }
   })

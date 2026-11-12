@@ -7,7 +7,9 @@
  * commit the work is at). So it cannot be set by an agent: it can only be
  * earned.
  *
- *   proposed      declared, and no person has agreed yet
+ *   proposed      declared, and no person has agreed yet: no agreement is
+ *                 stored, or the one stored is not a person's approval of
+ *                 that call as the transcript records it (`agreementOf()`)
  *   ready         agreed, and nothing has run
  *   building      the proof is incomplete
  *   blocked       the proof cannot be completed: the declared test cannot
@@ -21,7 +23,7 @@
  */
 
 import { AGREE_TOOL, DECLARED_IS_DATA, DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, contractLines, inFiles, quoted, readCheck } from './check.mjs'
-import { evidenceOf } from './check-evidence.mjs'
+import { callRecordOf, evidenceOf } from './check-evidence.mjs'
 import { EMPTY_TREE, changedSince, treeOf } from './check-tree.mjs'
 import { git } from './git.mjs'
 import { harnessHome } from './home.mjs'
@@ -59,12 +61,60 @@ function noGreen(what, last, unknown, lastEdit, declared) {
   return `${what} was not run after the last edit: it last exited 0 at ${last.at}, and ${quoted(lastEdit.file)} ${since}.${later} ${rerun}`
 }
 
+/** The transcripts a check is read from: those its record names, and that of the session that asks. */
+export const transcriptsOf = (record, transcriptPath = null) => [...record.transcripts, ...(transcriptPath ? [{ session_id: null, path: transcriptPath }] : [])]
+
+/** Where a person's approval of one tool call at the prompt is recorded, as seen live on Claude Code 2.1.311 (2026-11-12). */
+const PERSON = 'user'
+const PERSON_REFUSED = 'user_reject'
+const ONE_CALL = 'once'
+const LET_THROUGH_BY = { mode: 'the permission mode', classifier: 'the classifier' }
+
+/**
+ * Whether the agreement stored in `record` counts, read against the
+ * transcripts `transcripts`: `{ counts, why }`. It counts only when the
+ * transcript holds the tool call that made it, a call of the agree tool or,
+ * for a check replaced or started over, of the declare tool, and the line of
+ * its result says a person approved that one call at the prompt:
+ * `permissionDecision` with `decision` "accept", a `source` that starts with
+ * "user" and is not "user_reject", and `grantScope` "once". Those are the
+ * values seen live; a call let through by the permission mode or the
+ * classifier has `source` "config", and a grant that outlives the call has
+ * not been seen, so it does not count. `why` says why it does not count, or
+ * is `null` when none is stored.
+ *
+ * It is read every time, never stored: an agreement the server was made to
+ * store with nobody at the prompt, by a replay of the call, counts for
+ * nothing.
+ */
+export function agreementOf(record, transcripts) {
+  const stamp = record.agreed
+  if (!stamp) return { counts: false, why: null }
+  const id = stamp.tool_use_id
+  if (typeof id !== 'string' || !id) return { counts: false, why: 'the agreement names no tool call, so no transcript can show that a person approved it' }
+  const call = callRecordOf(transcripts, id)
+  const not = (why) => ({ counts: false, why })
+  if (!call) return not(`the tool call that agreed to it, ${id}, is not in the transcripts of the task`)
+  if (call.name !== AGREE_TOOL && call.name !== DECLARE_TOOL) return not(`the tool call it names, ${id}, is a call of ${quoted(call.name)}, not of the agree or declare tool`)
+  if (!call.result) return not(`the tool call that agreed to it, ${id}, has no result in the transcript`)
+  const decided = call.decided
+  if (!decided) return not(`the transcript has no record of who let the tool call ${id} through`)
+  const source = typeof decided.source === 'string' ? decided.source : null
+  if (call.refused || decided.decision === 'reject') return not(`the transcript records the tool call ${id} as refused${source ? ` (${quoted(source)})` : ''}, so no person approved it`)
+  if (decided.decision !== 'accept') return not(`the transcript records the tool call ${id} with the decision ${quoted(String(decided.decision))}, which is not an approval`)
+  if (source === 'config') return not(`the transcript records the tool call ${id} as let through by the settings (${LET_THROUGH_BY[decided.reasonType] ?? `reason ${quoted(String(decided.reasonType ?? 'not given'))}`}), not by a person at the prompt`)
+  if (!source || !source.startsWith(PERSON) || source === PERSON_REFUSED) return not(`the transcript records the tool call ${id} as let through by ${quoted(String(source ?? 'nothing named'))}, not by a person at the prompt`)
+  if (decided.grantScope !== ONE_CALL) return not(`the transcript records the tool call ${id} as approved by a person with ${typeof decided.grantScope === 'string' ? `grantScope ${quoted(decided.grantScope)}` : 'no grantScope'}, and only an approval of that one call (grantScope "once") counts until another grant is seen and ruled on`)
+  return { counts: true, why: null }
+}
+
 /** What is missing for the builder's "done", in the order it is said: `{ code, text }` each. */
-function missingOf(record, evidence, scope) {
+function missingOf(record, evidence, scope, agreement) {
   const { contract } = record
   const missing = []
   const add = (code, text) => missing.push({ code, text })
-  if (!record.agreed) add('not-agreed', `The check is not agreed. It is a proposal until a person agrees to it, through the ${AGREE_TOOL} tool, which is held for their approval.`)
+  const how = `It is a proposal until a person agrees to it, through the ${AGREE_TOOL} tool, which is held for their approval.`
+  if (!agreement.counts) add('not-agreed', agreement.why ? `The check is not agreed by a person: ${agreement.why}. ${how}` : `The check is not agreed. ${how}`)
   if (evidence.cannot_fail) {
     add('cannot-fail', `The declared test cannot fail: it exited 0 (tool call ${evidence.cannot_fail.tool_use_id}, ${evidence.cannot_fail.at}) before any declared file was edited, so its passing shows nothing about the change. A person has to agree to a new check, declared with the ${DECLARE_TOOL} tool. To recover: declare a check whose test fails on the code as it is before the change, where a person is asked to agree to it, then run that test and see it fail before the change is made.`)
   } else if (!evidence.red) {
@@ -109,29 +159,31 @@ function checksOf(record, evidence, head, clean) {
  * transcript of the session that asks, read besides the ones the record
  * names.
  *
- * Returns `{ state, missing, evidence, scope, checks, head, clean }`.
+ * Returns `{ state, missing, evidence, scope, checks, head, clean,
+ * agreement }`; `agreement` is what `agreementOf()` makes of the agreement.
  * `missing` is what stands between the work and the builder's "done", each
  * as `{ code, text }`.
  */
 export function evaluate(record, { root, transcriptPath = null }) {
-  const transcripts = [...record.transcripts, ...(transcriptPath ? [{ session_id: null, path: transcriptPath }] : [])]
+  const transcripts = transcriptsOf(record, transcriptPath)
+  const agreement = agreementOf(record, transcripts)
   // The declared files as they are now, compared with the notes made before each run of the test (`lib/check-tree.mjs`).
   const current = root ? treeOf(root, record.base_commit, (file) => inFiles(record.contract.files, file)) : null
   const evidence = evidenceOf({ contract: record.contract, since: record.declared.at, root, transcripts, trees: record.trees ?? [], current })
   const scope = scopeOf(root, record)
   const head = root ? git(root, 'rev-parse', '--verify', '--quiet', 'HEAD') : null
   const clean = root ? git(root, 'status', '--porcelain') === '' : false
-  const missing = missingOf(record, evidence, scope)
+  const missing = missingOf(record, evidence, scope, agreement)
   const checks = checksOf(record, evidence, head, clean)
 
   let state
-  if (!record.agreed) state = 'proposed'
+  if (!agreement.counts) state = 'proposed'
   else if (evidence.cannot_fail || (!evidence.red && evidence.first_edit)) state = 'blocked'
   else if (missing.length) state = evidence.red || evidence.last_edit || evidence.last_test || evidence.last_suite ? 'building' : 'ready'
   else if (checks.some((check) => check.result === 'fail')) state = 'failed'
   else if (checks.every((check) => check.result === 'pass')) state = 'verified'
   else state = 'needs_review'
-  return { state, missing, evidence, scope, checks, head, clean }
+  return { state, missing, evidence, scope, checks, head, clean, agreement }
 }
 
 /** One line on how far the acceptance checks are. */
@@ -146,7 +198,7 @@ export function checksSummary(checks) {
  * declared or recorded is quoted, and said to be data.
  */
 export function renderCheck({ label, repo }, record, evaluation) {
-  const { state, missing, evidence, scope, checks } = evaluation
+  const { state, missing, evidence, scope, checks, agreement } = evaluation
   const by = (stamp) => `session ${stamp.session_id ?? 'not known'}${stamp.agent_id ? `, subagent ${stamp.agent_id}${stamp.agent_type ? ` (${stamp.agent_type})` : ''}` : ''}`
   const run = (name, found, last) => `    ${name}: ${found ? runShown(found) : last ? `none that counts (the last run: ${runShown(last)})` : 'none seen'}`
   const checkLine = (check, i) => {
@@ -159,7 +211,11 @@ export function renderCheck({ label, repo }, record, evaluation) {
     DECLARED_IS_DATA,
     '',
     `- Declared ${record.declared.at} by ${by(record.declared)}`,
-    record.agreed ? `- Agreed by ${record.agreed.by}, ${record.agreed.at} (session ${record.agreed.session_id ?? 'not known'})` : `- Not agreed: a person agrees through the ${AGREE_TOOL} tool, which is held for their approval`,
+    agreement.counts
+      ? `- Agreed by ${record.agreed.by}, ${record.agreed.at} (session ${record.agreed.session_id ?? 'not known'}, tool call ${record.agreed.tool_use_id})`
+      : agreement.why
+        ? `- Not agreed by a person: ${agreement.why}. A person agrees through the ${AGREE_TOOL} tool, which is held for their approval`
+        : `- Not agreed: a person agrees through the ${AGREE_TOOL} tool, which is held for their approval`,
     ...contractLines(record.contract),
     '- What the transcripts show, from the declaration on:',
     run('red run', evidence.red, null),
@@ -200,12 +256,13 @@ export function checkResult({ ctx, task, transcriptPath = null, home = harnessHo
     return { schema: RESULT_SCHEMA, state: 'unreadable', error: error.message }
   }
   if (!record) return null
-  const { state, missing, evidence, scope, checks } = evaluate(record, { root: ctx.root, transcriptPath })
+  const { state, missing, evidence, scope, checks, agreement } = evaluate(record, { root: ctx.root, transcriptPath })
   return {
     schema: RESULT_SCHEMA,
     state,
     declared_at: record.declared.at,
-    agreed: record.agreed,
+    // An agreement the transcript does not show a person gave is not kept as one.
+    agreed: agreement.counts ? record.agreed : null,
     red_run: keptRun(evidence.red),
     green_run: keptRun(evidence.green),
     suite_run: keptRun(evidence.suite),
