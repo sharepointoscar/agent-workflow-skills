@@ -41,6 +41,7 @@ import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { checkResult } from '../lib/check-state.mjs'
+import { roundsResult } from '../lib/rounds.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
 import { NoTask, TASK_LINE_FORMS, parseTaskLine, taskFor } from '../lib/task.mjs'
@@ -324,10 +325,21 @@ function checkOf(ctx, task, transcriptPath) {
   }
 }
 
+/** What the task's repair rounds stand at, for the receipt: `undefined` when they cannot be read, so the receipt keeps what it had of them. */
+function roundsOf(ctx, task, transcriptPath) {
+  if (ctx.left) return undefined
+  try {
+    return roundsResult({ ctx, task, transcriptPath: typeof transcriptPath === 'string' && transcriptPath ? transcriptPath : null })
+  } catch (error) {
+    logError('receipt', error, { note: 'the repair rounds of the task could not be read, and the receipt keeps what it had of them' })
+    return undefined
+  }
+}
+
 /** Fold the runs into the task's receipt on disk, and say which file that is. `transcriptPath` is the session's transcript, read for the check. */
 function save(ctx, task, runs, transcriptPath = null) {
   const file = receiptPath(harnessHome(), ctx.name, task.key)
-  const facts = { rules: rulesVersion(), ...gitFacts(ctx), check: checkOf(ctx, task, transcriptPath), now: new Date().toISOString() }
+  const facts = { rules: rulesVersion(), ...gitFacts(ctx), check: checkOf(ctx, task, transcriptPath), rounds: roundsOf(ctx, task, transcriptPath), now: new Date().toISOString() }
   for (const run of runs) localize(run, ctx.root)
 
   const fresh = () => mergeReceipt(null, { ctx, task, runs, ...facts })

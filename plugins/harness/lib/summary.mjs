@@ -79,6 +79,13 @@ function checkLines(check) {
   ]
 }
 
+/** The repair rounds the task used, out of its limit, and how many a person released: nothing for a receipt that holds no rounds. */
+function roundsLines(rounds) {
+  if (rounds === undefined || rounds === null) return []
+  const released = rounds.releases?.length ?? 0
+  return [`- Rounds: ${rounds.used} of ${rounds.limit} used${released > 0 ? `, released ${released}` : ''}`]
+}
+
 /**
  * Render `receipt` as text. `issue` is what `issueInfo()` returned for the
  * receipt's issue, or `null` when GitHub was not asked.
@@ -117,6 +124,7 @@ export function renderSummary(receipt, issue = null) {
     `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed${counts.tests_unknown ? `, ${counts.tests_unknown} result unknown` : ''} (${runners.join(', ')})` : 'none run'}`,
     ...checkLines(receipt.check),
     `- Retries: ${counts.retries}`,
+    ...roundsLines(receipt.rounds),
     `- Handoffs: ${handoffText(receipt, subagents)}`,
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,
     ...(counts.malformed_lines ? [`- Malformed transcript lines skipped: ${counts.malformed_lines}`] : []),
