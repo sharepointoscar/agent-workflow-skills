@@ -38,17 +38,19 @@ test('the README says where the root-owned file is on each system and that Windo
   assert.match(PART, /No environment variable, argument or settings key moves it, `HARNESS_HOME`\s+included/)
 
   // The commands, as a person pastes them: the folder and the file made root's, with a mode only root can write through.
+  // Each program after `sudo` is written by its full path, so no `PATH` decides what runs as root (Bear's ruling 5 on #16).
   const shell = blocks('bash').join('\n')
   assert.ok(shell.includes(`ROOT_FILE="${MAC}"   # Linux and WSL: ${LINUX}`), 'the one path the commands use is the one the hook reads')
-  assert.ok(shell.includes('sudo install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"'), 'the folder: root\'s, and not writable by group or others')
-  assert.ok(shell.includes(`echo '{}' | sudo tee "$ROOT_FILE" >/dev/null`), 'the file, empty')
-  assert.ok(shell.includes('sudo chown 0:0 "$ROOT_FILE" && sudo chmod 644 "$ROOT_FILE"'), 'the file: root\'s, and not writable by group or others')
+  assert.ok(shell.includes('sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"'), 'the folder: root\'s, and not writable by group or others')
+  assert.ok(shell.includes(`echo '{}' | sudo /usr/bin/tee "$ROOT_FILE" >/dev/null`), 'the file, empty')
+  assert.ok(shell.includes('sudo /usr/sbin/chown 0:0 "$ROOT_FILE" && sudo /bin/chmod 644 "$ROOT_FILE"   # Linux and WSL: /bin/chown'), 'the file: root\'s, and not writable by group or others, and where `chown` is on Linux')
   for (const line of shell.split('\n').filter((text) => /\bsudo\b/.test(text))) {
-    for (const [, program] of line.matchAll(/\bsudo\s+(\S+)/g)) assert.ok(['install', 'tee', 'chown', 'chmod'].includes(program), `only a program the system came with is run as root, not \`${program}\``)
+    for (const [, program] of line.matchAll(/\bsudo\s+(\S+)/g)) assert.ok(['/usr/bin/install', '/usr/bin/tee', '/usr/sbin/chown', '/bin/chmod'].includes(program), `only a program the system came with, by its full path, is run as root, not \`${program}\``)
   }
+  assert.doesNotMatch(PART, /\bsudo\s+(install|tee|chown|chmod)\b/, 'and no sentence of the part names one by its bare name after `sudo`')
 
   // What the commands write is a file the hook counts, with the mode the commands give it.
-  const written = [...shell.matchAll(/sudo tee "\$ROOT_FILE" >\/dev\/null <<'EOF'\n([\s\S]*?)\nEOF/g)].map((match) => match[1])
+  const written = [...shell.matchAll(/sudo \/usr\/bin\/tee "\$ROOT_FILE" >\/dev\/null <<'EOF'\n([\s\S]*?)\nEOF/g)].map((match) => match[1])
   assert.equal(written.length, 2, 'one command softens a gate, one pins a repository')
   const box = sandbox(t)
   const [soften, pin] = written.map((text) => readRootSettings(writeRootFile(box, text), ROOT_OWNS))
@@ -97,7 +99,7 @@ test('the sentences the README says a person will see are the ones the hook says
   assert.ok(PART.includes(`- ${asInTheReadme(softer)}\n`), `the README shows this line of the prompt: ${asInTheReadme(softer)}`)
 
   // A root-owned file that others can write, after the `chmod` the README names.
-  assert.ok(PART.includes('After `sudo chmod o+w "$ROOT_FILE"`'))
+  assert.ok(PART.includes('After `sudo /bin/chmod o+w "$ROOT_FILE"`'))
   chmodSync(file, 0o646)
   const [writable] = readRootSettings(file, ROOT_OWNS).problems
   assert.ok(PART.includes(`- ${asInTheReadme(writable)}\n`), `the README shows this line of the prompt: ${asInTheReadme(writable)}`)
@@ -212,9 +214,59 @@ test('the README shows what a checkout gets when git is made to speak for other 
   // What a pin does not see, said where the README lists what the gates do not see.
   const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
   assert.match(unseen, /\*\*A file changed after the gate has looked\.\*\*/, 'a line that changes a file and then runs the production command')
-  assert.match(unseen, /\*\*What the checkout's own git is told not to look at\.\*\*/, 'files git is told to take as unchanged, or to leave out')
+  assert.match(unseen, /\*\*What the checkout's own git is told to do with a file's contents\.\*\*/, 'a filter git is told to run on a file, and, without a pin, files git is told to take as unchanged or to leave out')
   for (const words of ['`git update-index --skip-worktree`', '`--assume-unchanged`', '`.git/info/exclude`', '`core.excludesFile`']) assert.ok(unseen.includes(words), `the README names ${words}`)
   assert.match(unseen, /\*\*The programs the hook itself starts with\.\*\*/, 'what the hook rests on in its own environment')
   for (const words of ['`PATH`', '`NODE_OPTIONS`']) assert.ok(unseen.includes(words), `the README names ${words}`)
   assert.match(unseen, /a pattern the shell fills in/, 'and a production command spelled with a pattern')
+})
+
+test("the README says what Bear's rulings on #16 · [Task] Only a root-owned file can soften an approval gate changed, in the words the hook uses: a pinned command runs unasked only on a line of its own, a program named when the line runs is held, nothing uncommitted is judged on an index the gate builds, and what still gets through, with the task that owns it", () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const asker = readFileSync(join(PLUGIN_ROOT, 'lib', 'git.mjs'), 'utf8')
+  const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
+  const pinning = PART.slice(PART.indexOf('\n**Pinning production.**'), PART.indexOf('\n**Changing a gate.**'))
+  const said = (text, words, what) => assert.ok(text.includes(words), `${what}: "${words}"`)
+
+  // Ruling 1: alone on its line, after at most one `cd <dir> &&`; on a line with others, held, a build before it included.
+  assert.match(pinning, /A pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`/)
+  said(pinning, '`npm run build && ./scripts/deploy.sh prod` is held too', 'the README says a build before the deploy is held')
+  said(pinning, 'run it on a line of its own, after at most one `cd <dir> &&`', 'and quotes the prompt')
+  said(production, 'run it on a line of its own, after at most one `cd <dir> &&`.', 'as the production gate says it')
+  for (const line of ['`cd scripts; ./deploy.sh prod`', '`pushd scripts && ./deploy.sh prod`']) said(pinning, line, 'only `cd` and only `&&` count')
+  assert.match(PART, /\*\*`npm run build && \.\/scripts\/deploy\.sh prod` was held, and each command on its own line runs\.\*\*/, 'and says so among the things that look wrong and are not')
+
+  // Ruling 2: a program named only when the line runs is held once anything is pinned; a pattern among the arguments is not.
+  said(pinning, 'its program is named only when the line runs', 'the README says why')
+  said(production, 'its program is named only when the line runs', 'as the production gate says it')
+  for (const line of ['`./scripts/deploy.s[h] prod`', '`"$S" prod`', '`$(echo ./scripts/deploy.sh) prod`', '`bash "$SCRIPT" prod`', '`ls *.md` runs']) said(pinning, line, 'the README shows what is held and what runs')
+
+  // Ruling 3: an index of the gate's own, built from the pinned commit, removed after, and only a committed `.gitignore` counted.
+  assert.match(pinning, /judged on an index the gate builds from the pinned commit/)
+  for (const words of ['`git update-index --skip-worktree`', '`--assume-unchanged`', 'an edit of the same size with its time put back', '`.git/info/exclude`', '`core.excludesFile`', 'a `.gitignore` nobody committed counts as a new file itself']) said(pinning, words, 'what no longer hides a change under a pin')
+  for (const words of ['GIT_INDEX_FILE', "'--exclude-per-directory=.gitignore'", "'read-tree', commit", 'rmSync(made']) said(production, words, 'as the production gate builds it')
+  assert.ok(!production.includes('--exclude-standard'), 'and no exclude file of the checkout is read')
+  said(asker, '{ ...process.env, ...added, LC_ALL: ', 'the shared git asker adds what it is handed, before what it sets itself')
+
+  // Ruling 4: how git reaches the remote and how the hook starts are stated, and named as the work of #18 · [Task] The harness itself
+  // cannot be switched off without sudo, under which a person can rely on the harness being there.
+  for (const words of ['`GIT_SSH_COMMAND`', '`core.sshCommand`', '`PATH`', '`NODE_OPTIONS`', '#18 · [Task] The harness itself cannot be switched off without sudo']) said(unseen, words, 'what the hook rests on, and the task that owns it')
+
+  // What still gets through, each form named: a filter git runs, and the wrappers rulings 1 and 2 do not hold.
+  for (const words of ['`filter.<name>.clean`', '`.git/info/attributes`']) said(unseen, words, 'a filter that hands git the committed bytes')
+  for (const words of [
+    '`printf … > /tmp/w.sh && sh /tmp/w.sh`',
+    '`ln -s scripts/deploy.sh d && ./d prod`',
+    '`cp scripts/deploy.sh /tmp/x.sh && /tmp/x.sh prod`',
+    "`alias d='./scripts/deploy.sh prod'; d`",
+    '`PATH=./scripts:$PATH deploy.sh prod`',
+    '`eval "$(cat cmds)"`',
+    '`./scripts/deploy.sh pro?`',
+    '`(sleep 30; echo … >> scripts/deploy.sh) &`',
+  ]) said(unseen, words, 'a form that still gets through')
+
+  // What the README said before the rulings, and is no longer true under a pin.
+  assert.doesNotMatch(unseen, /typed in a\s+checkout that meets its pin, is judged on the files as they were and runs/)
+  assert.doesNotMatch(unseen, /\*\*What the checkout's own git is told not to look at\.\*\*/)
+  assert.doesNotMatch(unseen, /production command\s+spelled with a pattern the shell fills in \(`\.\/scripts\/deploy\.s\[h\] prod`/)
 })
