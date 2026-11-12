@@ -170,3 +170,25 @@ test('the README tells a person which sentences count as a report of done, which
   for (const word of HEDGES.source.match(/[a-z]+(?:'t)?/g).filter((each) => each.length > 1 && each !== 'n')) assert.ok(new RegExp(`\\b${word}\\b`).test(hedged), `the README lists "${word}"`)
   for (const said of ['opens with "done"', 'tests pass', 'the suite is green', 'every / all / each check(s) passed', 'mcp__plugin_harness_check__declare', 'a person, at the approval prompt', 'needs_review', 'What it cannot see', 'sed -i']) assert.ok(part.includes(said), `the README says: ${said}`)
 })
+
+test('the README tells a person that the plugin ships two tool servers, how a wrapped command and a shell write are read, how a blocked task is recovered, what the receipt keeps of the check, and what has not been seen live yet', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  assert.match(readme, /The plugin ships two tool servers/)
+  const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
+  for (const said of [
+    'the second of the two tool servers',
+    "`bash -c 'npm test'`",
+    '`CI=1 npm test`',
+    '**What counts as an edit.**',
+    '`git apply`',
+    'a digest per file and never their text',
+    '**An edit before the red run blocks the task.**',
+    'the same check will',
+    'passed, verified or certified',
+    '- Check: needs_review, red run exit 1, green run exit 0, suite run exit 0',
+    '- Check: none declared',
+    '**Not yet seen live.**',
+    'What the transcript records for an `agree` call a person approved at the prompt',
+  ]) assert.ok(part.includes(said), `the README says: ${said}`)
+  assert.match(readme, /\| `check` \| What the check of the task showed at that moment/)
+})
