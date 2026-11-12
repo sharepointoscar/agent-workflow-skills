@@ -56,7 +56,7 @@ test("the first record for an issue stores the issue's title and use case, and e
   const repo = checkout(box)
   box.fakeGh({ issue: ISSUE })
 
-  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias').text, `Decision recorded for issue #41 in ${NAME}.`)
+  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias').text, `Decision recorded for issue #41 · "[Task] Rename the receipt command" in ${NAME}.`)
 
   const stored = readState(box, '41')
   assert.deepEqual(Object.keys(stored.issue_info), ['title', 'use_case', 'error', 'looked_up_at'])
@@ -100,7 +100,7 @@ test('when gh cannot answer, the state is still recorded, and every later sessio
   const repo = checkout(box)
   box.fakeGh({ issue: null })
 
-  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias').text, `Decision recorded for issue #41 in ${NAME}.`)
+  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias').text, `Decision recorded for issue #41 (its title and use case are not known: gh could not read the issue when this record was started) in ${NAME}.`)
 
   const stored = readState(box, '41')
   assert.deepEqual(stored.decisions.map((entry) => entry.text), ['Keep the old name as an alias'], 'the entry is recorded all the same')
@@ -159,7 +159,7 @@ test('an agent that records while gh hangs and does not stop when it is asked to
   let started = Date.now()
   const inCheckout = callTool(box, repo, 'record', { kind: 'decision', text: 'Recorded in the checkout while gh hangs' })
   assert.ok(Date.now() - started < WAIT_MS, `in the checkout the call came back after ${Date.now() - started} ms`)
-  assert.equal(inCheckout.text, `Decision recorded for issue #41 in ${NAME}.`)
+  assert.equal(inCheckout.text, `Decision recorded for issue #41 (its title and use case are not known: gh could not read the issue when this record was started) in ${NAME}.`)
 
   // And for a HARNESS-TASK line that names the host, with no checkout, where gh is asked by the repository's name.
   const elsewhere = box.folder('elsewhere')
@@ -168,7 +168,7 @@ test('an agent that records while gh hangs and does not stop when it is asked to
   started = Date.now()
   const byName = callTool(box, elsewhere, 'record', { kind: 'decision', text: 'Recorded by name while gh hangs' }, { transcriptPath: paths.main, sessionId: SESSION })
   assert.ok(Date.now() - started < WAIT_MS, `by name the call came back after ${Date.now() - started} ms`)
-  assert.equal(byName.text, `Decision recorded for issue #42 in ${NAME}.`)
+  assert.equal(byName.text, `Decision recorded for issue #42 (its title and use case are not known: gh could not read the issue when this record was started) in ${NAME}.`)
 
   for (const task of ['41', '42']) {
     assert.equal(readState(box, task).issue_info.title, null, task)

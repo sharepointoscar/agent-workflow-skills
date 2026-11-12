@@ -52,8 +52,8 @@ test('an agent that records the same decision twice finds it stored once, and th
   const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
   const second = record(box, repo, 'decision', 'Keep one state file per task, not one per session')
 
-  assert.equal(first, 'Decision recorded for issue #10 in shop.')
-  assert.equal(second, 'Already recorded for issue #10 in shop: nothing changed.')
+  assert.equal(first, 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(second, 'Already recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop: nothing changed.')
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Keep one state file per task, not one per session'])
   assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before, 'the file is byte for byte what the first call left, its updated time included')
 
@@ -74,10 +74,10 @@ test('an agent can record a failure, an artifact and something waiting for appro
   const repo = box.repo('shop', 'feat/10-state-probe')
   box.fakeGh({ issue: null }) // the tests may not talk to GitHub
 
-  assert.equal(record(box, repo, 'failure', 'The suite hung on the lock test until the stale lock was removed'), 'Failure recorded for issue #10 in shop.')
-  assert.equal(record(box, repo, 'artifact', 'plugins/harness/lib/state.mjs, the record and its rules'), 'Artifact recorded for issue #10 in shop.')
-  assert.equal(record(box, repo, 'approval', 'Merging the branch into main'), 'Pending approval recorded for issue #10 in shop.')
-  assert.equal(record(box, repo, 'step', 'Waiting for the merge to be approved'), 'Step set for issue #10 in shop.')
+  assert.equal(record(box, repo, 'failure', 'The suite hung on the lock test until the stale lock was removed'), 'Failure recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(record(box, repo, 'artifact', 'plugins/harness/lib/state.mjs, the record and its rules'), 'Artifact recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(record(box, repo, 'approval', 'Merging the branch into main'), 'Pending approval recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(record(box, repo, 'step', 'Waiting for the merge to be approved'), 'Step set for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
 
   const stored = readState(box, 'shop', '10')
   // Ruling of 2026-11-11: the issue's title and use case are stored with the state, as issue_info (state-issue.test.mjs).
@@ -120,7 +120,7 @@ test('setting the step again replaces the current step, and setting the same ste
 
   assert.equal(JSON.parse(before).current_step.text, 'Making the tests pass')
   assert.doesNotMatch(before, /Writing the tests/, 'only the current step is kept')
-  assert.equal(again, 'Already recorded for issue #10 in shop: nothing changed.')
+  assert.equal(again, 'Already recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop: nothing changed.')
   assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before)
 })
 
@@ -165,7 +165,7 @@ test('the state is kept under the host, the owner and the name of the repository
   assert.match(none.stderr, /^No state recorded yet for issue #10 in github\.com\/acme\/shop\. /)
   assert.ok(none.stderr.includes(stateFile(box, 'github.com/acme/shop', '10')), 'and the person is told where it was looked for')
 
-  assert.equal(record(box, acme, 'decision', 'Decided in the first repository'), 'Decision recorded for issue #10 in github.com/acme/shop.')
+  assert.equal(record(box, acme, 'decision', 'Decided in the first repository'), 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in github.com/acme/shop.')
   record(box, globex, 'decision', 'Decided in the second repository')
 
   assert.deepEqual(box.files(), ['state/github.com/acme/shop/10.json', 'state/github.com/globex/shop/10.json', 'state/shop/10.json'])
@@ -421,7 +421,7 @@ test('recording into a state file that can no longer be read keeps the damaged f
   assert.equal(aside.length, 1, 'the damaged file is kept beside the new one')
   assert.equal(readFileSync(join(box.harnessHome, 'state', 'shop', aside[0]), 'utf8'), damaged, 'with every byte it had')
   assert.ok(recorded.includes(`It was kept as ${join(box.harnessHome, 'state', 'shop', aside[0])} and a new record was started.`), 'and the agent is told where')
-  assert.match(recorded, /Decision recorded for issue #10 in shop\.$/)
+  assert.match(recorded, /Decision recorded for issue #10 \(its title and use case are not known: gh could not read the issue when this record was started\) in shop\.$/)
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['A decision recorded after the file was damaged'])
   assert.match(readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8'), /was set aside/)
 })
@@ -459,7 +459,7 @@ test('an agent that puts quotes around its text finds it stored without them, as
   const bare = record(box, repo, 'decision', 'Keep one state file per task, not one per session')
 
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Keep one state file per task, not one per session'])
-  assert.equal(bare, 'Already recorded for issue #10 in shop: nothing changed.')
+  assert.equal(bare, 'Already recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop: nothing changed.')
 
   // Quotes that are part of the text are text.
   record(box, repo, 'decision', '"old" is renamed to "new"')

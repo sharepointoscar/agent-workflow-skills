@@ -152,7 +152,7 @@ test('an agent recording state for a task whose lock is blocked is told so in a 
 
     assert.ok(Date.now() - started < LIMIT_MS, `${what}: the call ended by itself within ${LIMIT_MS} ms`)
     assert.equal(run.isError, true, what)
-    assert.match(run.text, /^Nothing was recorded for issue #10 in shop: /, what)
+    assert.match(run.text, /^Nothing was recorded for issue #10 \(its title is not known: no state is recorded for it yet\) in shop: /, what)
     assert.match(run.text, /not a lock/, what)
     assert.doesNotMatch(run.text, /\n\s+at /, `${what}: said in a sentence, not as a stack trace`)
     assert.equal(existsSync(file), false, what)
