@@ -99,26 +99,34 @@ const filedByLine = new Set()
 /**
  * The filings of a hook run as they are filed: each whose host nothing told
  * under the host found for it. The agents filed by a line are noted, for
- * `settle()`.
+ * `settle()`. Each entry says where its host came from, `host_from`:
+ * `harness_home` when nothing but the harness home told it, else `null`.
  */
 function hosted(filings) {
   for (const filing of filings) if (filing.named) filedByLine.add(runKey(filing.run))
-  return filings.map((filing) => withHost(filing, filings, 'receipts'))
+  return filings.map((filing) => {
+    const under = withHost(filing, filings, 'receipts')
+    return { ...under, run: { ...under.run, host_from: under.ctx.lookedUp ? 'harness_home' : null } }
+  })
 }
 
 /**
  * Where a run is filed: a list of `{ ctx, task, run }`, one for each task it
- * worked on, empty when nothing names a task for it. `session` is what is
+ * worked on, empty when nothing names a task for it. Each run says how it
+ * came to be filed there, `filed_by`: `own_line`, `commits`, `session_line`
+ * or `directory`, the four ways above, so work an agent claims by a line can
+ * be told from work seen in a checkout. `session` is what is
  * known of the session it belongs to: its directory `cwd`, that directory's
  * repository `ctx`, the task `line` of its first prompt, `startRoot`, the
  * work tree it started in, and `placeOf`, which gives the repository of a
  * directory.
  */
 function filingsOf(built, isMain, session) {
-  const whole = (filing) => (filing ? [{ ...filing, run: built.run }] : [])
+  const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how } })
+  const whole = (filing, how) => (filing ? [filedBy(how)({ ...filing, run: built.run })] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")
-  if (own) return whole(byLine(own, dirs, { contextOf }))
+  if (own) return whole(byLine(own, dirs, { contextOf }), 'own_line')
 
   if (!isMain) {
     // No line of its own: the work tree its last commit landed in, when that
@@ -127,17 +135,17 @@ function filingsOf(built, isMain, session) {
     const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
     if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
       const ctx = contextOf(landed)
-      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) })
+      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) }, 'commits')
     }
 
     const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-    if (here && session.line) return whole(byLine(session.line, dirs, { contextOf }))
+    if (here && session.line) return whole(byLine(session.line, dirs, { contextOf }), 'session_line')
   }
   const place = isMain ? session.ctx : session.placeOf(built.cwd)
   if (!place) return []
   // A subagent that ended outside any repository falls to the session's task, and is not in its work tree.
   const ranIn = isMain ? place.root : workTreeOf(built.cwd ?? session.cwd)
-  return byBranch(built, place, ranIn === session.startRoot ? session.startRoot : null)
+  return byBranch(built, place, ranIn === session.startRoot ? session.startRoot : null).map(filedBy('directory'))
 }
 
 /**

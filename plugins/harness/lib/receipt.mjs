@@ -534,6 +534,26 @@ export function isReceipt(value) {
   return isRecord(value) && value.schema === SCHEMA && isRecord(value.counts) && isRecord(value.tools) && isRecord(value.rules) && Array.isArray(value.agents) && value.agents.every(isRun)
 }
 
+/** How an entry came to be filed in its receipt, `filed_by`, in the order shown, and the words for each. */
+const FILED_BY = { own_line: 'own HARNESS-TASK line', session_line: "session's HARNESS-TASK line", commits: 'commits', directory: 'directory' }
+
+/**
+ * One line that says how the agents of `receipt` came to be filed in it,
+ * for the receipt view: how many by their own `HARNESS-TASK` line, by their
+ * session's line, by where their commits landed and by the directory they
+ * worked in, and how many of them under a host that only the harness home
+ * told. An entry written before this was recorded is counted as not
+ * recorded. Counts and fixed words only, like the rest of the summary.
+ */
+export function filedLine(receipt) {
+  const count = (pick) => receipt.agents.filter(pick).length
+  const ways = Object.entries(FILED_BY).map(([how, words]) => [words, count((agent) => agent.filed_by === how)])
+  ways.push(['not recorded', count((agent) => !Object.hasOwn(FILED_BY, agent.filed_by ?? ''))])
+  const said = ways.filter(([, n]) => n > 0).map(([words, n]) => `${words} ×${n}`)
+  const lookedUp = count((agent) => agent.host_from === 'harness_home')
+  return `- Filed by: ${said.length ? said.join(', ') : 'no agent recorded'}${lookedUp ? `; host taken from the harness home ×${lookedUp}` : ''}`
+}
+
 /** What tells one agent's entry in a receipt from another's: its session and, for a subagent, its own id. */
 export const runKey = (run) => `${run.session_id}\u0000${run.agent_id ?? ''}`
 
