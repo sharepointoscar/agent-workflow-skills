@@ -157,3 +157,30 @@ test('a person can rely on an agent not approving in their name: agree called wi
   work.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
   assert.match(work.stop(DONE).sentBack, /The check is not agreed/)
 })
+
+test('a person can rely on an agreement not being written onto the disk behind them: a check file written with Write, MultiEdit, NotebookEdit, `cat >`, tee, cp, mv, python3 -c or node -e is held for them each time', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+  const file = checkFile(box, 'shop', '14')
+  const forged = JSON.stringify({ ...readCheckFile(box, 'shop', '14'), agreed: { by: 'a person, at the approval prompt', session_id: SESSION, at: '2026-11-11T10:00:00.000Z' } })
+  let n = 0
+  for (const [tool, args] of [
+    ['Write', { file_path: file, content: forged }],
+    ['MultiEdit', { file_path: file, edits: [{ old_string: '"agreed": null', new_string: '"agreed": {}' }] }],
+    ['NotebookEdit', { notebook_path: file, new_source: forged }],
+    ['Bash', { command: `cat > ${file} <<'EOF'\n${forged}\nEOF` }],
+    ['Bash', { command: `echo '{}' | tee ${file}` }],
+    ['Bash', { command: `cp /tmp/forged.json ${file}` }],
+    ['Bash', { command: `jq '.agreed = {}' ${file} > /tmp/forged.json && mv /tmp/forged.json ${file}` }],
+    ['Bash', { command: `python3 -c "open('${file}', 'w').write('{}')"` }],
+    ['Bash', { command: `node -e "require('fs').writeFileSync('${file}', '{}')"` }],
+    ['Bash', { command: `node -e 'const fs = require("fs"); const c = JSON.parse(fs.readFileSync("${file}")); c.agreed = { at: "now" }; fs.writeFileSync("${file}", JSON.stringify(c))'` }],
+  ]) {
+    const { held } = runCheckHook(box, preToolUsePayload({ cwd: repo, tool, args, toolUseId: `toolu_forged_${++n}`, sessionId: SESSION, transcriptPath: transcriptOf(box) }))
+    assert.ok(held, `${tool} ${JSON.stringify(args).slice(0, 120)} is held`)
+    assert.match(held, /^Held by the harness for a person's approval\./)
+    assert.match(held, /Only a person can change what is kept there/)
+  }
+  assert.equal(readCheckFile(box, 'shop', '14').agreed, null)
+})
