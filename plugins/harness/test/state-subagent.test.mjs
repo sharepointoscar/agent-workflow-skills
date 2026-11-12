@@ -38,20 +38,20 @@ function shop(box) {
   return repo
 }
 
-const transcriptPath = (box) => join(box.projects, 'project', `${SESSION}.jsonl`)
+const transcriptPath = (box, session = SESSION) => join(box.projects, 'project', `${session}.jsonl`)
 
 /** The session's agent calls the Agent tool with `brief`: the hook that runs before it, which says nothing. */
-function launch(box, cwd, brief, type = 'general-purpose') {
+function launch(box, cwd, brief, type = 'general-purpose', session = SESSION) {
   const toolInput = { description: 'delegate', prompt: brief }
   if (type) toolInput.subagent_type = type
-  const run = runHook(box, { session_id: SESSION, transcript_path: transcriptPath(box), cwd, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: toolInput, tool_use_id: `toolu_agent_${++calls}` })
+  const run = runHook(box, { session_id: session, transcript_path: transcriptPath(box, session), cwd, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: toolInput, tool_use_id: `toolu_agent_${++calls}` })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout, '', 'the hook before an Agent call never decides whether it may go ahead')
 }
 
 /** A subagent starts: what the hook hands it, or `null` for nothing. */
-function starts(box, cwd, agentId, type = 'general-purpose') {
-  const run = runHook(box, { session_id: SESSION, transcript_path: transcriptPath(box), cwd, prompt_id: 'prompt-1', agent_id: agentId, agent_type: type, hook_event_name: 'SubagentStart' })
+function starts(box, cwd, agentId, type = 'general-purpose', session = SESSION) {
+  const run = runHook(box, { session_id: session, transcript_path: transcriptPath(box, session), cwd, prompt_id: 'prompt-1', agent_id: agentId, agent_type: type, hook_event_name: 'SubagentStart' })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stderr, '')
   if (!run.stdout) return null
@@ -119,4 +119,40 @@ test('a subagent briefed on a task with no state yet is handed nothing, and the 
   assert.equal(onStart.length, 1, 'and when every subagent starts')
   assert.equal(onStart[0].matcher ?? null, null, 'whatever its type')
   assert.notEqual(onStart[0].hooks[0].async, true, 'the state must be there before the subagent begins')
+})
+
+test('a subagent is handed the state its own session briefed it on, never that of a brief another session wrote at the same moment', (t) => {
+  // Independent QA, 2026-11-11. A person with two sessions open in one
+  // repository, each delegating: the briefs of both are kept in one harness
+  // home, and each session's subagent starts a moment after its own brief
+  // and, as likely as not, after the other session's. Paired with the newest
+  // brief of any session, a subagent would be handed the state of a task
+  // nobody briefed it on.
+  const box = sandbox(t)
+  const repo = shop(box)
+  const OTHER = 'eeeeeeee-ffff-4000-8111-222222222222'
+  const type = 'general-purpose'
+
+  // Each session briefs a subagent on its own task; the other session's brief is the newer.
+  launch(box, repo, 'HARNESS-TASK acme/shop#42\nFix the rounding of the total.', type, SESSION)
+  launch(box, repo, 'HARNESS-TASK acme/shop#41\nRename the command.', type, OTHER)
+  const first = starts(box, repo, 'b1111111111111111', type, SESSION)
+  assert.match(first, /^This subagent's brief starts with `HARNESS-TASK acme\/shop#42`/, "the first session's subagent is handed its own task")
+  assert.ok(!first.includes('Renaming the receipt command'), "and nothing of the other session's")
+  const second = starts(box, repo, 'b2222222222222222', type, OTHER)
+  assert.match(second, /^This subagent's brief starts with `HARNESS-TASK acme\/shop#41`/, "the other session's subagent is handed its own task too")
+  assert.ok(!second.includes('Fixing the total on the receipt'))
+
+  // One session briefs a subagent on no task; the other session's brief, on a task, is the newer.
+  launch(box, repo, 'Read the README and say what it covers.', type, OTHER)
+  launch(box, repo, 'HARNESS-TASK acme/shop#42\nFix the rounding of the total.', type, SESSION)
+  assert.equal(starts(box, repo, 'b3333333333333333', type, OTHER), null, "a subagent briefed on no task is not handed the task of another session's brief")
+  assert.match(starts(box, repo, 'b4444444444444444', type, SESSION), /`HARNESS-TASK acme\/shop#42`/, 'which is still there for the subagent it was written for')
+
+  // A session that briefed nobody has nothing to hand a subagent, whatever another session keeps.
+  launch(box, repo, 'HARNESS-TASK acme/shop#41\nRename the command.', type, OTHER)
+  assert.equal(starts(box, repo, 'b5555555555555555', type, SESSION), null)
+  assert.match(starts(box, repo, 'b6666666666666666', type, OTHER), /`HARNESS-TASK acme\/shop#41`/)
+
+  assert.deepEqual(box.files().filter((file) => !file.startsWith('state/')), [], 'what was kept of the briefs of both sessions is used up')
 })
