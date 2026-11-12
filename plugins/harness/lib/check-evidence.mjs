@@ -34,7 +34,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { inFiles, quoted } from './check.mjs'
 import { treeChanges } from './check-tree.mjs'
 import { commands } from './gates/commands.mjs'
-import { walked } from './gates/reach.mjs'
+import { reach, samePlace, walked } from './gates/reach.mjs'
 import { readLine } from './rules/shell.mjs'
 import { listSubagents, readTranscript } from './transcript.mjs'
 
@@ -140,11 +140,26 @@ function cdOf(item) {
  * shell function, an alias, `export PATH=…`), or can decide the exit status
  * of the line (`trap`, `ulimit`): the result is then not known to be the
  * declared command's own.
+ *
+ * And the command must run at the top of the checkout at `root`, where the
+ * files of the task are: a test that fails in another folder or in another
+ * checkout shows nothing about them. `cwd` is the folder the call was made
+ * in, and each `cd` in front is followed from there. One that leads to a
+ * folder that is not there did not move the shell, and joined by `&&` it
+ * ended the line before the command ran, so its line is not judged at all.
  */
-function misplaced(front) {
-  for (const { item } of front) {
-    if (cdOf(item) === null) return `${shownStep(item)} runs before it on the same line, so the result of the line may not be the declared command's own: only a cd may stand in front of it, to a folder that is typed out`
+function misplaced(front, { cwd, root }) {
+  let dir = cwd
+  for (const { item, then } of front) {
+    const to = cdOf(item)
+    if (to === null) return `${shownStep(item)} runs before it on the same line, so the result of the line may not be the declared command's own: only a cd may stand in front of it, to a folder that is typed out`
+    if (then !== '&&' && then !== ';') return `the cd in front of it (${shownStep(item)}) is piped, put in the background or joined by ||, so where the command ran is not known`
+    // Not tidied: `a/missing/..` is a folder to a program that tidies paths, and to the shell it is not there.
+    const next = isAbsolute(to) ? to : `${dir}/${to}`
+    if (!isDirectory(next)) return `the cd in front of it (${shownStep(item)}) leads to what is not a folder that is there, so whether the command ran, and where, is not known`
+    dir = next
   }
+  if (!samePlace(reach(dir), reach(root))) return `it ran in ${quoted(resolve(dir))}, and a declared command counts only at the top of the checkout, ${quoted(root)}: a run anywhere else shows nothing about the files of this task`
   return null
 }
 
@@ -164,9 +179,10 @@ function misplaced(front) {
  * followed by another command, run in the background, or run only when
  * another command fails.
  *
- * With `at`, the line is judged as a run for a task, and what stands in
- * front of the declared command is judged too (`misplaced()`). Without it
- * only the shape of the line is read.
+ * With `at`, `{ cwd, root }`, the line is judged as a run for a task made
+ * in the folder `cwd` for the checkout at `root`: what stands in front of the
+ * declared command is judged too, and where the command ran
+ * (`misplaced()`). Without it only the shape of the line is read.
  */
 export function runOf(line, declared, at = null) {
   const wanted = listOf(declared)
@@ -198,7 +214,7 @@ export function runOf(line, declared, at = null) {
   if (!found.length) return { runs: false, known: false }
   // The last time the line runs it decides: a run whose result is the line's own is the last thing the line does.
   const last = found.at(-1)
-  const why = last.why ?? (at ? misplaced(last.front) : null)
+  const why = last.why ?? (at ? misplaced(last.front, at) : null)
   return why === null ? { runs: true, known: true } : { runs: true, known: false, why }
 }
 
