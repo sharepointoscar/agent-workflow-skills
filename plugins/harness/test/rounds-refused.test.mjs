@@ -91,7 +91,8 @@ test('a person can lower the limit: a limit of 1 in the repository settings hold
 })
 
 // A guard more than a red-first test: no such tool exists before this task either, and this fails the day one is added.
-test('a person can rely on no agent setting the count or the limit through a tool: no tool server of the plugin offers a tool or an argument for them', (t) => {
+// It covers the record of which task a checkout is filed under too (#20 · [Task] A checkout keeps the task it was filed under, whatever its branch is renamed to).
+test('a person can rely on no agent setting the count, the limit or the task a checkout is filed under through a tool: no tool server of the plugin offers a tool or an argument for them', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/19-rounds')
   for (const server of [STATE_SERVER, CHECK_SERVER, GRAPH_SERVER]) {
@@ -99,8 +100,8 @@ test('a person can rely on no agent setting the count or the limit through a too
     const tools = answer(2)?.result?.tools
     assert.ok(Array.isArray(tools) && tools.length, `the server lists its tools: ${server}`)
     for (const tool of tools) {
-      assert.doesNotMatch(tool.name, /round|limit|count/i, `no tool for the rounds: ${tool.name}`)
-      for (const name of Object.keys(tool.inputSchema?.properties ?? {})) assert.doesNotMatch(name, /round|limit|count/i, `no argument for the rounds: ${tool.name} ${name}`)
+      assert.doesNotMatch(tool.name, /round|limit|count|checkout/i, `no tool for the rounds or the checkout record: ${tool.name}`)
+      for (const name of Object.keys(tool.inputSchema?.properties ?? {})) assert.doesNotMatch(name, /round|limit|count|checkout/i, `no argument for the rounds or the checkout record: ${tool.name} ${name}`)
     }
   }
 })
