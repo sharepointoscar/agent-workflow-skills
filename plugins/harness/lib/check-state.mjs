@@ -22,11 +22,10 @@
 
 import { AGREE_TOOL, DECLARED_IS_DATA, DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, contractLines, inFiles, quoted, readCheck } from './check.mjs'
 import { evidenceOf } from './check-evidence.mjs'
+import { EMPTY_TREE, changedSince, treeOf } from './check-tree.mjs'
 import { git } from './git.mjs'
 import { harnessHome } from './home.mjs'
 
-/** The tree git compares against when the work started from no commit at all. */
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 7) : 'none')
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 const NAMED_FILES = 10
@@ -42,10 +41,8 @@ export const sameAgent = (a, b) => (a.session_id ?? null) === (b.session_id ?? n
 function scopeOf(root, record) {
   if (!root) return { known: false, why: 'no checkout of the repository was found here', changed: [], outside: [] }
   const base = record.base_commit ?? EMPTY_TREE
-  const differing = git(root, 'diff', '--name-only', '--no-renames', '-z', base)
-  const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z')
-  if (differing === null || untracked === null) return { known: false, why: `git could not compare the work with the commit it started from (${short(base)})`, changed: [], outside: [] }
-  const changed = [...new Set(`${differing}\0${untracked}`.split('\0').filter(Boolean))].sort()
+  const changed = changedSince(root, base)
+  if (changed === null) return { known: false, why: `git could not compare the work with the commit it started from (${short(base)})`, changed: [], outside: [] }
   return { known: true, changed, outside: changed.filter((file) => !inFiles(record.contract.files, file)) }
 }
 
@@ -58,7 +55,8 @@ function noGreen(what, last, unknown, lastEdit, declared) {
   const rerun = `Run it as declared, with nothing after it: ${quoted(declared)}.`
   if (!last) return `${what} has not been seen running${lastEdit ? ' since the check was declared' : ''}.${later} ${rerun}`
   if (last.exit !== 0) return `${what} last exited ${last.exit} (tool call ${last.tool_use_id}, ${last.at}).${later}`
-  return `${what} was not run after the last edit: it last exited 0 at ${last.at}, and ${quoted(lastEdit.file)} was edited after that (${lastEdit.at}).${later} ${rerun}`
+  const since = lastEdit.unseen ? 'was changed after that, by a command the harness could not read as an edit' : `was edited after that (${lastEdit.at})`
+  return `${what} was not run after the last edit: it last exited 0 at ${last.at}, and ${quoted(lastEdit.file)} ${since}.${later} ${rerun}`
 }
 
 /** What is missing for the builder's "done", in the order it is said: `{ code, text }` each. */
@@ -117,7 +115,9 @@ function checksOf(record, evidence, head, clean) {
  */
 export function evaluate(record, { root, transcriptPath = null }) {
   const transcripts = [...record.transcripts, ...(transcriptPath ? [{ session_id: null, path: transcriptPath }] : [])]
-  const evidence = evidenceOf({ contract: record.contract, since: record.declared.at, root, transcripts })
+  // The declared files as they are now, compared with the notes made before each run of the test (`lib/check-tree.mjs`).
+  const current = root ? treeOf(root, record.base_commit, (file) => inFiles(record.contract.files, file)) : null
+  const evidence = evidenceOf({ contract: record.contract, since: record.declared.at, root, transcripts, trees: record.trees ?? [], current })
   const scope = scopeOf(root, record)
   const head = root ? git(root, 'rev-parse', '--verify', '--quiet', 'HEAD') : null
   const clean = root ? git(root, 'status', '--porcelain') === '' : false

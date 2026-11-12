@@ -19,6 +19,11 @@
  * checks are kept in (`lib/check-hold.mjs`): once a check is agreed, only a
  * person changes it.
  *
+ * Before a Bash command that runs the declared test or the suite of a task
+ * it notes the declared files as they are, as a digest per file. A file that
+ * differs from one note to the next changed between the two runs, whatever
+ * changed it.
+ *
  * When a turn ends (`Stop`, `SubagentStop`) it sends the agent back to work
  * if the last message reports the task done and the record does not show it
  * (`lib/check-stop.mjs`), once per turn: the stop after a send-back always
@@ -29,11 +34,13 @@
  * `<harness home>/logs/errors.log`.
  */
 
-import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, readCheck } from '../lib/check.mjs'
+import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, inFiles, noteTree, readCheck } from '../lib/check.mjs'
+import { runOf } from '../lib/check-evidence.mjs'
+import { treeOf } from '../lib/check-tree.mjs'
 import { checkFileCommand, checkFileWrite, heldAgree, heldReplace, heldRestart } from '../lib/check-hold.mjs'
 import { evaluate } from '../lib/check-state.mjs'
 import { stopFinding } from '../lib/check-stop.mjs'
-import { harnessHome } from '../lib/home.mjs'
+import { harnessHome, logError } from '../lib/home.mjs'
 import { askToolCall, guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
 import { NoPlace, placeOf } from '../lib/state-place.mjs'
 import { taskLabel } from '../lib/state.mjs'
@@ -106,11 +113,40 @@ function contractIn(args) {
   }
 }
 
-/** Before a shell command or a file write: hold one that would write where the checks are kept. */
+/**
+ * Before a shell command or a file write: hold one that would write where
+ * the checks are kept, and before a run of the declared test or of the suite
+ * note the declared files as they are.
+ */
 function beforeWrite(input) {
   const cwd = input.cwd ?? process.cwd()
   const held = input.tool_name === 'Bash' ? checkFileCommand(input.tool_input?.command, cwd) : checkFileWrite(input.tool_name, input.tool_input, cwd)
+  if (input.tool_name === 'Bash') {
+    // A note that could not be made must not cost the hold: it is logged, and the run then shows what the transcript shows.
+    try {
+      noteTreeBefore(input)
+    } catch (error) {
+      logError('check', error, { event: 'PreToolUse', note: 'the declared files were not noted before this command' })
+    }
+  }
   return held ? askToolCall(held) : pass()
+}
+
+/**
+ * Note the declared files of the task as they are, when the Bash command
+ * about to run is a run of its declared test or of its suite. Comparing one
+ * note with the next shows a file that changed between two runs by something
+ * no transcript shows as an edit (`lib/check-tree.mjs`).
+ */
+function noteTreeBefore(input) {
+  const line = input.tool_input?.command
+  if (typeof line !== 'string' || !textOf(input.tool_use_id)) return
+  const found = checkOf(input)
+  if (!found?.record || !found.ctx.root) return
+  const { contract } = found.record
+  if (!runOf(line, contract.test_command).runs && !runOf(line, contract.suite_command).runs) return
+  const files = treeOf(found.ctx.root, found.record.base_commit, (path) => inFiles(contract.files, path))
+  if (files) noteTree(found.file, found.record.digest, { tool_use_id: input.tool_use_id, at: new Date().toISOString(), files }, callerOf(input))
 }
 
 /**

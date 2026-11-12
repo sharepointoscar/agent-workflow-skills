@@ -17,13 +17,23 @@
  * What a transcript cannot show is not guessed. A command whose exit status
  * is not the declared command's own (piped, followed by `||`, by `;` or by
  * another command) has an unknown result and is never a pass or a failure.
- * An edit made by a shell command (`sed -i`, a redirection) is not seen as an
- * edit, so the moment of it is not known here; the file it changed still
- * shows in the diff, which is checked apart from this.
+ *
+ * A file is edited by a file tool, or by a shell command whose line spells
+ * the write out: a redirection, `sed -i`, `tee`, `cp`, `mv`, `rm`,
+ * `git checkout -- <file>`, `git restore`, `git mv`, `git rm`. Whether any
+ * other command (a script, `git apply`, a code generator) wrote a declared
+ * file is not guessed from its line. The hook notes the declared files
+ * before every run of the test and of the suite (`lib/check-tree.mjs`), and
+ * a file that differs from one note to the next, with no edit seen in
+ * between, changed between those two runs: it counts as an edit that
+ * happened somewhere between them.
  */
 
-import { isAbsolute, relative } from 'node:path'
+import { statSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { inFiles } from './check.mjs'
+import { treeChanges } from './check-tree.mjs'
+import { commands } from './gates/commands.mjs'
 import { walked } from './gates/reach.mjs'
 import { readLine } from './rules/shell.mjs'
 import { listSubagents, readTranscript } from './transcript.mjs'
@@ -159,7 +169,8 @@ function resultText(content) {
 
 /**
  * Every tool call of one transcript that ran and came back, in order:
- * `{ id, name, input, started, finished, failed, exit, session_id, agent_id }`.
+ * `{ id, name, input, started, finished, failed, exit, cwd, session_id, agent_id }`.
+ * `cwd` is the directory the transcript says the agent was in.
  * `exit` is the exit code of a Bash call: 0 when it did not fail, the code
  * Claude Code wrote in front of its output when it did, and `null` when it
  * failed with none (stopped, timed out, or not run at all). A call a person
@@ -177,7 +188,7 @@ export function callsOf(path, { sessionId = null, agentId = null } = {}) {
     const blocks = [].concat(entry.message?.content ?? [])
     if (entry.type === 'assistant') {
       for (const block of blocks) {
-        if (block?.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' && !open.has(block.id)) open.set(block.id, { id: block.id, name: block.name, input: block.input ?? {}, started: clock })
+        if (block?.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' && !open.has(block.id)) open.set(block.id, { id: block.id, name: block.name, input: block.input ?? {}, started: clock, cwd: typeof entry.cwd === 'string' && entry.cwd ? entry.cwd : null })
       }
     } else if (entry.type === 'user' && typeof entry.message?.content !== 'string') {
       const refused = entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use'
@@ -218,6 +229,159 @@ function inRepo(root, path) {
   return null
 }
 
+/**
+ * The words after `>`, `>>` and `&>` on a line, outside quotes: the files a
+ * redirection writes. Not `>&2`, not `>(…)`, not `/dev/null`, and not a
+ * target made when the line runs.
+ */
+function redirectTargets(line) {
+  const targets = []
+  let quote = null
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i]
+    if (quote) {
+      if (c === '\\' && quote === '"') i += 1
+      else if (c === quote) quote = null
+      continue
+    }
+    if (c === '\\') i += 1
+    else if (c === "'" || c === '"') quote = c
+    if (c !== '>') continue
+    let j = i + 1
+    if (line[j] === '>') j += 1
+    if (line[j] === '|') j += 1
+    if (line[j] === '&' || line[j] === '(') {
+      i = j
+      continue
+    }
+    while (line[j] === ' ' || line[j] === '\t') j += 1
+    let word = ''
+    let made = false
+    for (; j < line.length; j += 1) {
+      const d = line[j]
+      if (d === "'") {
+        const close = line.indexOf("'", j + 1)
+        const end = close === -1 ? line.length : close
+        word += line.slice(j + 1, end)
+        j = end
+      } else if (d === '"') {
+        for (j += 1; j < line.length && line[j] !== '"'; j += 1) {
+          if (line[j] === '\\') j += 1
+          else if (line[j] === '$' || line[j] === '`') made = true
+          word += line[j] ?? ''
+        }
+      } else if (d === '\\') {
+        word += line[j + 1] ?? ''
+        j += 1
+      } else if (/[\s;&|<>()]/.test(d)) {
+        break
+      } else {
+        if (d === '$' || d === '`') made = true
+        word += d
+      }
+    }
+    if (word && !made && word !== '/dev/null') targets.push(word)
+    i = j - 1
+  }
+  return targets
+}
+
+/** The options of `sed` that take the next word as their value. */
+const SED_VALUED = new Set(['-e', '--expression', '-f', '--file', '-l', '--line-length'])
+/** The options of git that stand before its command and take the next word as their value. */
+const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+const isDirectory = (path) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The files the Bash line `line`, run in `cwd`, spells out a write to, as
+ * absolute paths, in the order the line names them: where a redirection
+ * points, and what `sed -i`, `tee`, `cp`, `mv`, `rm`, `truncate`,
+ * `git checkout -- <file>`, `git restore`, `git mv` and `git rm` are handed.
+ * A path made when the line runs, or one that starts from a directory the
+ * line does not spell out, is left out: what such a command changed is found
+ * by comparing the declared files between runs, not guessed.
+ */
+export function writesOf(line, cwd) {
+  const run = commands(line, cwd)
+  const paths = []
+  const typed = (word) => word.exact && word.text !== '' && !/^~|[*?[]/.test(word.text)
+  const at = (command, word) => (typed(word) && (isAbsolute(word.text) || command.dirRead) ? resolve(command.dir, word.text) : null)
+  const add = (command, words) => {
+    for (const word of words) {
+      const path = at(command, word)
+      if (path) paths.push(path)
+    }
+  }
+  const operands = (args, valued = new Set()) => {
+    const out = []
+    let ended = false
+    for (let i = 0; i < args.length; i += 1) {
+      const text = args[i].text
+      if (!ended && text === '--') ended = true
+      else if (!ended && args[i].exact && text.startsWith('-') && text !== '-') i += valued.has(text) ? 1 : 0
+      else out.push(args[i])
+    }
+    return out
+  }
+  /** `cp a b`, `mv a b`: the last operand is written, or the files of that name inside it when it is a folder. */
+  const copied = (command, words, moved) => {
+    if (words.length < 2) return
+    const [sources, to] = [words.slice(0, -1), at(command, words.at(-1))]
+    if (moved) add(command, sources)
+    if (!to) return
+    if (isDirectory(to)) for (const source of sources) if (typed(source)) paths.push(join(to, basename(source.text)))
+    if (!isDirectory(to)) paths.push(to)
+  }
+
+  for (const command of run) {
+    const { program, args } = command
+    if (program === 'sed' || program === 'gsed') {
+      const inPlace = args.findIndex((arg) => arg.exact && /^(?:-[A-Za-z]*i|--in-place)/.test(arg.text))
+      if (inPlace === -1) continue
+      // BSD sed takes the backup suffix as a word of its own: `sed -i '' …`.
+      const rest = args.filter((arg, i) => !(i === inPlace + 1 && args[inPlace].text === '-i' && arg.raw !== arg.text && arg.text === ''))
+      const files = operands(rest, SED_VALUED)
+      const scripted = rest.some((arg) => arg.exact && /^(?:-[A-Za-z]*[ef]$|--expression|--file)/.test(arg.text))
+      add(command, scripted ? files : files.slice(1))
+    } else if (program === 'tee') {
+      add(command, operands(args))
+    } else if (program === 'cp' || program === 'mv' || program === 'install') {
+      copied(command, operands(args), program === 'mv')
+    } else if (program === 'rm' || program === 'unlink' || program === 'truncate') {
+      add(command, operands(args, new Set(['-s', '--size'])))
+    } else if (program === 'git') {
+      let i = 0
+      let moved = false
+      while (args[i]?.exact && args[i].text.startsWith('-')) {
+        if (args[i].text === '-C' || args[i].text.startsWith('--work-tree') || args[i].text.startsWith('--git-dir')) moved = true
+        i += GIT_VALUED.has(args[i].text) ? 2 : 1
+      }
+      if (moved || !args[i]?.exact) continue // which checkout it writes in is not read off the line
+      const [sub, rest] = [args[i].text, args.slice(i + 1)]
+      const dashes = rest.findIndex((arg) => arg.exact && arg.text === '--')
+      if (sub === 'checkout' && dashes !== -1) add(command, rest.slice(dashes + 1))
+      else if (sub === 'restore') add(command, operands(rest, new Set(['-s', '--source'])))
+      else if (sub === 'rm') add(command, operands(rest))
+      else if (sub === 'mv') copied(command, operands(rest), true)
+    }
+  }
+
+  // A redirection belongs to one command of the line; which is not read, so it is tried from every directory the line runs a command in.
+  const dirs = [...new Set(run.filter((command) => command.dirRead).map((command) => command.dir))]
+  for (const target of redirectTargets(line)) {
+    if (/^~/.test(target)) continue
+    if (isAbsolute(target)) paths.push(resolve(target))
+    else for (const dir of dirs.length ? dirs : run.length ? [] : [cwd]) paths.push(resolve(dir, target))
+  }
+  return [...new Set(paths)]
+}
+
 const iso = (ms) => new Date(ms).toISOString()
 const who = ({ session_id, agent_id }) => ({ session_id, agent_id })
 const asRun = (call) => ({ tool_use_id: call.id, ...who(call), command: clip(call.input.command), exit: call.exit, started: iso(call.started), at: iso(call.finished) })
@@ -237,11 +401,14 @@ const asRun = (call) => ({ tool_use_id: call.id, ...who(call), command: clip(cal
  *   with no edit to a declared file before it. A test that passes on the
  *   code as it was cannot show the change works.
  * - `first_edit`, `last_edit`: the first edit to a declared file, and the
- *   last edit to any file of the repository.
- * - `builders`: every agent that edited a file of the repository or made the
- *   red run, as `{ session_id, agent_id }`: the agents that built the work.
+ *   last edit to any file of the repository. One with `unseen` was found by
+ *   comparing the notes of the declared files: `trees` are the notes kept in
+ *   the check file, and `current` the declared files as they are now.
+ * - `builders`: every agent that edited a file of the repository, with a
+ *   file tool or a write its shell command spells out, or made the red run,
+ *   as `{ session_id, agent_id }`: the agents that built the work.
  */
-export function evidenceOf({ contract, since, root, transcripts }) {
+export function evidenceOf({ contract, since, root, transcripts, trees = [], current = null }) {
   const from = Date.parse(since)
   const calls = allCalls(transcripts)
     .filter((call) => !(call.started < from))
@@ -252,11 +419,18 @@ export function evidenceOf({ contract, since, root, transcripts }) {
   const edits = []
   for (const call of calls) {
     if (call.name === 'Bash' && typeof call.input.command === 'string') {
+      let ran = false
       for (const [kind, declared] of [['test', contract.test_command], ['suite', contract.suite_command]]) {
         const run = runOf(call.input.command, declared)
         if (!run.runs) continue
+        ran = true
         if (run.known && call.exit !== null) runs[kind].push(call)
         else unknown[kind] = { ...asRun(call), why: run.known ? 'the call failed with no exit code: it was stopped, timed out or not run' : run.why }
+      }
+      // What the line spells out a write to is edited by it. On a line that also runs the declared test, the write came first: a run whose result is known is the last thing its line does.
+      for (const path of root ? writesOf(call.input.command, call.cwd ?? root) : []) {
+        const file = inRepo(root, path)
+        if (file) edits.push({ ...call, file, finished: ran ? call.started : call.finished })
       }
     } else if (EDITS[call.name] && !call.failed) {
       const file = root ? inRepo(root, call.input[EDITS[call.name]]) : null
@@ -264,7 +438,28 @@ export function evidenceOf({ contract, since, root, transcripts }) {
     }
   }
 
-  const asEdit = (edit) => (edit ? { file: edit.file, tool_use_id: edit.id, ...who(edit), started: iso(edit.started), at: iso(edit.finished) } : null)
+  // A declared file that differs from one note to the next, with no edit seen in between, changed between the two: after the run the first note was made before, and before the run of the second.
+  const byId = new Map(calls.map((call) => [call.id, call]))
+  const marks = []
+  for (const tree of trees) {
+    if (tree.tool_use_id === null) marks.push({ started: from, finished: from, files: tree.files })
+    else if (byId.has(tree.tool_use_id)) marks.push({ started: byId.get(tree.tool_use_id).started, finished: byId.get(tree.tool_use_id).finished, files: tree.files })
+  }
+  marks.sort((a, b) => a.started - b.started)
+  if (current && marks.length) marks.push({ started: Infinity, finished: Infinity, files: current, now: true })
+  const unseen = []
+  for (let i = 1; i < marks.length; i += 1) {
+    const [a, b] = [marks[i - 1], marks[i]]
+    for (const file of treeChanges(a.files, b.files)) {
+      if (edits.some((edit) => edit.file === file && edit.started >= a.started && edit.started < b.started)) continue
+      unseen.push({ file, id: null, session_id: null, agent_id: null, started: a.finished, finished: b.now ? Math.max(Date.now(), a.finished + 1) : b.started, unseen: true })
+    }
+  }
+  const seenBy = [...edits]
+  edits.push(...unseen)
+  edits.sort((a, b) => a.finished - b.finished || a.started - b.started)
+
+  const asEdit = (edit) => (edit ? { file: edit.file, tool_use_id: edit.id, ...who(edit), started: iso(edit.started), at: iso(edit.finished), ...(edit.unseen ? { unseen: true } : {}) } : null)
   const firstOwned = edits.filter((edit) => inFiles(contract.files, edit.file)).sort((a, b) => a.started - b.started)[0] ?? null
   const lastEdit = edits.at(-1) ?? null
   const beforeWork = (run) => !firstOwned || run.finished <= firstOwned.started
@@ -276,7 +471,7 @@ export function evidenceOf({ contract, since, root, transcripts }) {
   const lastSuite = runs.suite.at(-1) ?? null
 
   const builders = []
-  for (const call of [...edits, ...(red ? [red] : [])].sort((a, b) => a.started - b.started)) {
+  for (const call of [...seenBy, ...(red ? [red] : [])].sort((a, b) => a.started - b.started)) {
     if (!builders.some((known) => known.session_id === call.session_id && known.agent_id === call.agent_id)) builders.push(who(call))
   }
 

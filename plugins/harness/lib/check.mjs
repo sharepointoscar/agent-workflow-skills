@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { TREES_MAX, treeOf } from './check-tree.mjs'
 import { oneLine } from './state.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
 import { fileSafe, repoFolders } from './task.mjs'
@@ -251,6 +252,9 @@ export function declareCheck(file, { ctx, task }, contract, by, { approved = fal
     const restarted = Boolean(existing?.agreed) && existing.digest === digest && approved
     if (existing && existing.digest === digest && !restarted) return { record: existing, outcome: 'same' }
     if (existing?.agreed && !approved) return { record: existing, outcome: 'agreed-already' }
+    const base = existing ? existing.base_commit : ctx.head
+    // The declared files as they are now: what a later run of the test is compared with (`lib/check-tree.mjs`).
+    const files = ctx.root ? treeOf(ctx.root, base, (path) => inFiles(contract.files, path)) : null
     const record = {
       schema: SCHEMA,
       task: task.key,
@@ -258,12 +262,13 @@ export function declareCheck(file, { ctx, task }, contract, by, { approved = fal
       repo: ctx.name,
       branch: ctx.branch,
       // The commit the work starts from: the diff of the task is what differs from it.
-      base_commit: existing ? existing.base_commit : ctx.head,
+      base_commit: base,
       contract,
       digest,
       declared: stampOf(by, now),
       agreed: existing?.agreed ? { by: AGREED_BY, session_id: by.session_id ?? null, at: now } : null,
       verifications: [],
+      trees: files ? [{ at: now, tool_use_id: null, files }] : [],
       transcripts: withTranscript(existing?.transcripts ?? [], by),
       replaced: existing ? [...(existing.replaced ?? []), { contract: existing.contract, declared: existing.declared, agreed: existing.agreed, verifications: existing.verifications, replaced_at: now }] : [],
       updated_at: now,
@@ -301,6 +306,27 @@ export function noteTranscript(file, by) {
     const transcripts = withTranscript(existing.transcripts, by)
     if (transcripts === existing.transcripts) return existing
     const record = { ...existing, transcripts }
+    writeJsonAtomic(file, record)
+    return record
+  })
+}
+
+/**
+ * Keep the note of the declared files made before the tool call
+ * `tool_use_id`, a run of the declared test or of the suite, with the
+ * session whose call it is. The contract must still be the one with
+ * `digest`. One note per call; the note made at the declaration and the last
+ * `TREES_MAX` are kept.
+ */
+export function noteTree(file, digest, { tool_use_id, at, files }, by) {
+  return withLock(file, () => {
+    const existing = readCheck(file)
+    if (!existing || existing.digest !== digest) return null
+    const trees = existing.trees ?? []
+    if (trees.some((tree) => tree.tool_use_id === tool_use_id)) return existing
+    const declared = trees.filter((tree) => tree.tool_use_id === null)
+    const runs = [...trees.filter((tree) => tree.tool_use_id !== null), { at, tool_use_id, files }].slice(-TREES_MAX)
+    const record = { ...existing, trees: [...declared, ...runs], transcripts: withTranscript(existing.transcripts, by) }
     writeJsonAtomic(file, record)
     return record
   })
