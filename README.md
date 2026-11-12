@@ -1366,11 +1366,20 @@ way. A check is never quietly reduced to make a failure pass.
 - the suite command exiting zero after the last edit.
 
 "The same command" is the declared one as a shell reads it, so quoting and spacing do not matter.
-It is recognised with variables set in front (`CI=1 npm test`, `env CI=1 npm test`), inside
-parentheses (`(npm test)`) and as the script of a shell (`bash -c 'npm test'`). Its result must be
-the exit status of the line, so it has to be the last thing the line, the subshell and the script
-each run: `npm test | tail`, `(npm test) | tail`, `bash -c 'npm test || true'`, `npm test &` and
-`npm test; echo ok` ran the test with an unknown result, which is never a pass.
+It is recognised by itself, inside parentheses (`(npm test)`) and as the script of a shell
+(`bash -c 'npm test'`). Its result must be the exit status of the line, so it has to be the last
+thing the line, the subshell and the script each run: `npm test | tail`, `(npm test) | tail`,
+`bash -c 'npm test || true'`, `npm test &` and `npm test; echo ok` ran the test with an unknown
+result, which is never a pass.
+
+A run counts only when its words are exactly the declared ones. Declare the command exactly as it
+will be run. With a variable set in front of it, by itself or through `env`, it is another command:
+`CI=1 npm test`, `env CI=1 npm test`, `FOO=1 npm test` and `CI=1 bash -c 'npm test'` are seen as a
+run of the test with an unknown result, never a red run and never a pass, because `PATH= npm test`
+fails without running the test and `PATH=/somewhere/else npm test` can pass without running it. A
+test that needs a variable is declared with it (`CI=1 npm test`), and then counts only with it.
+Inside parentheses or a script a run counts only when the declared command is all that is inside:
+`(cd api && npm test)`, `bash -c 'export CI=1; npm test'` and `(true; npm test)` do not count.
 
 A run counts only at the top of the checkout, with nothing but a `cd` in front of it on its line.
 The folder a call was made in is read from the transcript, which follows a `cd` made in an earlier
@@ -1495,10 +1504,8 @@ told so in one line beside the recorded state: that it has one, whether a person
   are seen.
 - A declared command run through a script file, a Makefile target, or with a wrapper in front
   (`time npm test`, `rtk npm test`, `xargs`) is not recognised as a run of it. Run it as declared.
-- A variable set in front of the declared command is read as part of the same command, whatever
-  the variable is. `PATH= npm test` and `NODE_OPTIONS=--bogus npm test` fail without running the
-  test and count as a red run; `PATH=/somewhere/else npm test` can pass without running it and
-  count as a green one.
+- Only what is typed on the line of the run is compared with the declared command. What the
+  environment already holds when the line runs is not seen.
 - A program that writes into the `check` folder without naming it on its command line, or a link
   to the folder under another name, is not held. The file is a record, not a lock: whoever can run
   any program as the person can write it.
