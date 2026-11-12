@@ -6,7 +6,12 @@
  * An agreed acceptance contract: a declared check is a proposal until a
  * person agrees to it, and the agreement comes from a person, not from an
  * agent. The call that agrees is held at Claude Code's approval prompt, and
- * what is recorded is that a person answered it, in which session and when.
+ * what is recorded is that a person answered it, in which session, when, and
+ * which tool call it was.
+ *
+ * Settled by the owner on 2026-11-12: the agreement names the tool call that
+ * made it, so that whenever the agreement is read the transcript's own record
+ * of who approved that call is checked (`check-cheats.test.mjs`).
  */
 
 import { test } from 'node:test'
@@ -33,7 +38,8 @@ test('a person can rely on being asked before a check counts as agreed: the call
   assert.match(agreed.text, /^Check agreed for issue #14 in shop/)
 
   const stored = readCheckFile(box, 'shop', '14')
-  assert.deepEqual(Object.keys(stored.agreed).sort(), ['at', 'by', 'session_id'])
+  assert.deepEqual(Object.keys(stored.agreed).sort(), ['at', 'by', 'session_id', 'tool_use_id'])
+  assert.equal(stored.agreed.tool_use_id, agreed.toolUseId, 'the tool call the person approved')
   assert.equal(stored.agreed.by, 'a person, at the approval prompt')
   assert.equal(stored.agreed.session_id, SESSION)
   assert.ok(Date.parse(stored.agreed.at) >= before)
