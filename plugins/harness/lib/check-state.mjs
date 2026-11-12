@@ -93,11 +93,23 @@ export function agreementOf(record, transcripts) {
   if (!stamp) return { counts: false, why: null }
   const id = stamp.tool_use_id
   if (typeof id !== 'string' || !id) return { counts: false, why: 'the agreement names no tool call, so no transcript can show that a person approved it' }
+  return personApproval(transcripts, id, { tools: [AGREE_TOOL, DECLARE_TOOL], toolsSaid: 'the agree or declare tool', did: 'agreed to it', where: 'the transcripts of the task' })
+}
+
+/**
+ * Whether the transcripts `transcripts` show that a person approved the one
+ * tool call `id` at the prompt, a call of one of `tools`: `{ counts, why,
+ * tool }`, by the rule `agreementOf()` states. `toolsSaid` names the tools
+ * for a person, `did` says what the call did ("agreed to it") and `where`
+ * which transcripts were read. The task graph holds a reopen and a close of
+ * a graph to the same rule (`lib/graph-state.mjs`).
+ */
+export function personApproval(transcripts, id, { tools, toolsSaid, did, where }) {
   const call = callRecordOf(transcripts, id)
   const not = (why) => ({ counts: false, why, tool: call?.name ?? null })
-  if (!call) return not(`the tool call that agreed to it, ${id}, is not in the transcripts of the task`)
-  if (call.name !== AGREE_TOOL && call.name !== DECLARE_TOOL) return not(`the tool call it names, ${id}, is a call of ${quoted(call.name)}, not of the agree or declare tool`)
-  if (!call.result) return not(`the tool call that agreed to it, ${id}, has no result in the transcript`)
+  if (!call) return not(`the tool call that ${did}, ${id}, is not in ${where}`)
+  if (!tools.includes(call.name)) return not(`the tool call it names, ${id}, is a call of ${quoted(call.name)}, not of ${toolsSaid}`)
+  if (!call.result) return not(`the tool call that ${did}, ${id}, has no result in the transcript`)
   const decided = call.decided
   if (!decided) return not(`the transcript has no record of who let the tool call ${id} through`)
   const source = typeof decided.source === 'string' ? decided.source : null
