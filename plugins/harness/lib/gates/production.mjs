@@ -32,16 +32,24 @@
  * checkout itself, and a copy of a repository answers as it likes. Once the
  * root-owned file pins a production remote and branch, the answer is taken
  * from there instead: the command runs only in a checkout whose `origin` is
- * a pinned remote, on the branch pinned for it and level with that branch.
- * A checkout of a remote that is not pinned is refused, and so is one with no
- * `origin`: see `pins.mjs` for why no repository is left out. When the
- * root-owned file is there and cannot be relied on, what it pins is not
- * known, and a command that would otherwise run is held for a person.
+ * a pinned remote, on the branch pinned for it, at the commit the pinned
+ * remote has as that branch. That commit is asked of the remote itself, each
+ * time, by the address in the root-owned file (`git ls-remote`). What the
+ * checkout remembers of the remote (`refs/remotes/origin/*`) is one
+ * `git update-ref` away from saying anything, so it is not asked. A remote
+ * that gives no answer (it cannot be reached, it does not answer in time,
+ * this account may not read it) is a refusal that says so and names it, not
+ * a reason to fall back on the checkout. A checkout of a remote that is not
+ * pinned is refused, and so is one with no `origin`: see `pins.mjs` for why
+ * no repository is left out. When the root-owned file is there and cannot be
+ * relied on, what it pins is not known, and a command that would otherwise
+ * run is held for a person.
  *
- * "Level" is judged against the default branch as the remote holds it and as
- * it was last fetched (`refs/remotes/origin/<default>`): the gate does not
- * fetch. The upstream the local branch is set to track is not what counts: it
- * is a setting, and pointing it at another branch moves nothing on the remote. "Everything committed" is judged on the tree as it is
+ * Without a pin, "level" is judged against the default branch as the remote
+ * holds it and as it was last fetched (`refs/remotes/origin/<default>`): the
+ * gate does not fetch. The upstream the local branch is set to track is not
+ * what counts: it is a setting, and pointing it at another branch moves
+ * nothing on the remote. "Everything committed" is judged on the tree as it is
  * before the line runs: a tracked file that is changed, staged or removed
  * counts, and so does a new file the repository does not ignore, because a
  * build takes its files from the disk and not from the branch. An ignored
@@ -169,15 +177,19 @@ function offDefault(root, branch) {
 
 /** How many pins a refusal names. The rest are counted. */
 const PINS_NAMED_MAX = 5
+/** How much of a commit's name a refusal shows. */
+const COMMIT_SHOWN = 12
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const shown = (commit) => commit.slice(0, COMMIT_SHOWN)
 
 /**
- * What keeps the repository at `root`, on `branch`, from being a checkout of
- * a pinned remote on its pinned branch, level with it. `pins` is what the
- * root-owned file pins. Nothing the checkout says of its own default branch
- * is asked: the address of its `origin` picks the pin, and the pin says the
- * rest.
+ * The pin the repository at `root`, on `branch`, has to meet: `{ pin }`, or
+ * `{ refusal }` when its `origin` is no pinned remote or it is not on the
+ * branch pinned for it. `pins` is what the root-owned file pins. Nothing the
+ * checkout says of its own default branch is asked: the address of its
+ * `origin` picks the pin, and the pin says the rest.
  */
-function offPin(root, branch, pins) {
+function pinOf(root, branch, pins) {
   // The address git would fetch from, after any rewriting its settings ask for.
   const address = git(root, 'remote', 'get-url', 'origin')
   const key = remoteKey(address)
@@ -187,16 +199,57 @@ function offPin(root, branch, pins) {
     const more = pins.pins.length - named.length
     const pinned = named.length ? `${pins.file} pins production to ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : `${pins.file} pins production, and none of its pins can be used`
     const origin = address === null ? 'this checkout has no `origin`' : key === null ? "this checkout's `origin` is not an address the harness can read" : `this checkout's \`origin\` is ${key}`
-    return `${origin}, and ${pinned}: a production command runs only in a checkout of a pinned remote, on its pinned branch`
+    return { refusal: `${origin}, and ${pinned}: a production command runs only in a checkout of a pinned remote, on its pinned branch` }
   }
+  if (branch !== pin.branch) return { refusal: `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on \`${pin.branch}\`, the branch ${pins.file} pins for ${pin.key}` }
+  return { pin }
+}
 
-  const pinnedFor = `the branch ${pins.file} pins for ${pin.key}`
-  if (branch !== pin.branch) return `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on \`${pin.branch}\`, ${pinnedFor}`
-  const copy = `refs/remotes/origin/${pin.branch}`
-  if (git(root, 'rev-parse', '--verify', '--quiet', `${copy}^{commit}`) === null) return `this checkout holds no \`origin/${pin.branch}\`, ${pinnedFor}, to be level with`
-  const { ahead, behind } = apart(root, branch, copy)
-  if (ahead || behind) return `\`${branch}\` is not level with \`origin/${pin.branch}\`, ${pinnedFor}: ${behind} behind, ${ahead} ahead`
+/**
+ * What keeps the repository at `root`, on the pinned branch `branch`, from
+ * being at the commit the pinned remote has as that branch: a sentence, or
+ * `null` when it is at that very commit.
+ *
+ * The remote is asked now, by the address the root-owned file gives for it.
+ * The address is handed to git and to nothing else: the sentences name the
+ * remote by its key, which holds no password and no token. No answer is a
+ * refusal, whatever kept the answer away.
+ */
+function offRemote(root, branch, pin, file) {
+  const remote = `the pinned remote ${pin.key}`
+  const silent = (why) => `${remote} gave no answer (${why}), so where its \`${pin.branch}\` is cannot be known: a production command runs only from the commit the pinned remote itself holds`
+  const ref = `refs/heads/${pin.branch}`
+  let goesTo
+  let said
+  try {
+    // Git's settings can answer for an address from another place: a `url.<base>.insteadOf` rule, or a remote set up
+    // under the address as its name. `--get-url` says where git would really go for it, and talks to nobody.
+    goesTo = git(root, 'ls-remote', '--get-url', '--', pin.address)
+    if (goesTo !== null && remoteKey(goesTo) !== pin.key) {
+      return `git on this machine is set to ask another place than ${remote} when it is given that remote's address (a \`url.<base>.insteadOf\` rule, or a remote set up under that address), so its answer would not be the pinned remote's. Take that setting out, then run the production command again`
+    }
+    said = goesTo === null ? null : git(root, 'ls-remote', '--', pin.address, ref)
+  } catch (error) {
+    return silent(error.message)
+  }
+  if (said === null) return silent('git could not read from it: it cannot be reached from here, or this account may not read it')
+  // Asked for `refs/heads/main`, git also answers with any branch whose name ends that way. Only the branch of that exact name counts.
+  const held = said.split('\n').map((line) => line.split('\t')).find(([, name]) => name === ref)?.[0]
+  if (held === undefined) return `${remote} has no branch \`${pin.branch}\`, the branch ${file} pins for it`
+  if (!COMMIT.test(held)) return silent('what git answered for it does not name a commit')
+
+  const here = git(root, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)
+  if (here === null) return `\`${branch}\` holds no commit here, and ${remote} has \`${pin.branch}\` at ${shown(held)}`
+  if (here !== held) return `\`${branch}\` is at ${shown(here)} here, and ${remote} has \`${pin.branch}\` at ${shown(held)}: a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it`
   return null
+}
+
+/** What in the tree at `root` is not committed, as a sentence, or `null` when everything is. */
+function notCommitted(root) {
+  const files = uncommitted(root)
+  if (!files.length) return null
+  const more = files.length - FILES_NAMED_MAX
+  return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 /**
@@ -213,14 +266,13 @@ function obstacle(root, repos, pins) {
   if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
     throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
   }
-  const off = pins.state === 'pins' ? offPin(root, branch, pins) : offDefault(root, branch)
-  if (off) return off
-
-  const files = uncommitted(root)
-  if (files.length) {
-    const more = files.length - FILES_NAMED_MAX
-    return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  if (pins.state === 'pins') {
+    // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
+    const { pin, refusal } = pinOf(root, branch, pins)
+    return refusal ?? notCommitted(root) ?? offRemote(root, branch, pin, pins.file)
   }
+  const off = offDefault(root, branch) ?? notCommitted(root)
+  if (off) return off
   // Fit to deploy from as far as the checkout says, and the file that may pin it elsewhere cannot be relied on.
   if (pins.state === 'unknown') throw new Unsure(`whether this repository is pinned to a production remote and branch is not known: ${pins.why}`)
   return null

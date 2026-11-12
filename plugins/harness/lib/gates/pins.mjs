@@ -18,7 +18,10 @@
  * production runs only in a checkout whose `origin` is one of the pinned
  * remotes, on the branch pinned for it. The address of `origin` then only
  * picks which pin has to be met, and a checkout that names a pinned remote
- * still has to be on its pinned branch and level with it (`production.mjs`).
+ * still has to be on its pinned branch, at the commit the pinned remote says
+ * that branch is at when it is asked (`production.mjs`). The remote is asked
+ * by the address written here, in the root-owned file, never by the one the
+ * checkout gives for its `origin`.
  * A repository that lists production commands and is not pinned is refused
  * until it is pinned too, which is the price of there being no way out.
  *
@@ -114,7 +117,11 @@ function isBranchName(name) {
  * - `state` `'pins'`: the file lists pins. `pins` are the ones that can be
  *   used, `{ key, branch }` each, `key` as `remoteKey` gives it. An entry that
  *   cannot be used is a sentence in `problems` and matches nothing, so a list
- *   with a mistake in it never becomes no list.
+ *   with a mistake in it never becomes no list. Each pin also carries
+ *   `address`, the remote as the file writes it, which is what git is handed
+ *   to ask the remote. It may hold a password or a token, so it is kept out
+ *   of everything that lists a pin's properties: it is not printed, not
+ *   copied and not compared, and nothing shows it.
  * - `state` `'unknown'`: the file is there and does not count, or its list is
  *   not a list. What it meant to pin cannot be known, and `why` says so.
  */
@@ -145,7 +152,7 @@ export function pinsOf(root) {
     if (!isBranchName(entry.branch)) return wrong('cannot be used: its `branch` is not the plain name of a branch')
     if (pinnedBy.has(key)) return wrong(`names ${key}, which entry ${pinnedBy.get(key)} pins already`)
     pinnedBy.set(key, i + 1)
-    pins.push({ key, branch: entry.branch })
+    pins.push(Object.defineProperty({ key, branch: entry.branch }, 'address', { value: entry.remote.trim(), enumerable: false }))
   })
   return { state: 'pins', pins, problems, why: null }
 }
