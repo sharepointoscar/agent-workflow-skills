@@ -236,16 +236,20 @@ const stampOf = (by, now) => ({ at: now, session_id: by.session_id ?? null, agen
  * replacement at a prompt: the new contract is then stored as agreed by that
  * approval, and the one it replaces is kept, with what was verified against
  * it, under `replaced`. Declaring the contract that is already there changes
- * nothing.
+ * nothing, unless it was agreed and a person approved declaring it again:
+ * the check then starts over, agreed from now, and the proof is counted from
+ * now. That is how a blocked task is recovered.
  *
- * Returns `{ record, outcome }`: `declared`, `same`, `replaced`, or
- * `agreed-already` when an agreed check was not replaced.
+ * Returns `{ record, outcome }`: `declared`, `same`, `replaced`,
+ * `restarted`, or `agreed-already` when an agreed check was not replaced.
  */
 export function declareCheck(file, { ctx, task }, contract, by, { approved = false } = {}, now = new Date().toISOString()) {
   const digest = contractDigest(contract)
   return withLock(file, () => {
     const existing = readCheck(file)
-    if (existing && existing.digest === digest) return { record: existing, outcome: 'same' }
+    // The contract that is already there changes nothing, unless a person approved starting it over: the way a blocked task is recovered.
+    const restarted = Boolean(existing?.agreed) && existing.digest === digest && approved
+    if (existing && existing.digest === digest && !restarted) return { record: existing, outcome: 'same' }
     if (existing?.agreed && !approved) return { record: existing, outcome: 'agreed-already' }
     const record = {
       schema: SCHEMA,
@@ -265,7 +269,7 @@ export function declareCheck(file, { ctx, task }, contract, by, { approved = fal
       updated_at: now,
     }
     writeJsonAtomic(file, record)
-    return { record, outcome: existing ? 'replaced' : 'declared' }
+    return { record, outcome: restarted ? 'restarted' : existing ? 'replaced' : 'declared' }
   })
 }
 

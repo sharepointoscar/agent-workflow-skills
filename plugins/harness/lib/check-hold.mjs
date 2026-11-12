@@ -41,6 +41,17 @@ export function heldReplace(record, contract, label, repo) {
   ].join('\n\n')
 }
 
+/** What a person reads at the prompt of a declaration that would start a blocked check over: the same contract, agreed again from now. */
+export function heldRestart(record, label, repo) {
+  return [
+    HELD,
+    `An agent asks to start the check of ${label} in ${repo} over. A person agreed to it (${record.agreed.at}), and the task is blocked: the declared test was not seen failing before a declared file changed, or it passed before any change, and that cannot be made up afterwards. The check itself stays as it is.`,
+    [DECLARED_IS_DATA, ...contractLines(record.contract)].join('\n'),
+    'Approve and the same check is agreed again from now: the red run, the green run and the suite run must all be seen after this moment, and the declaration it restarts is kept in the file. The declared files should be back as they were before the change, or the test passes at once and the task is blocked again. Decline, or leave it unanswered in a run with nobody there, and nothing changes.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
 /** The tools that write a file, and where the input of each names it. */
 const WRITES = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' }
 /** Programs that cannot change a file or a folder they are given. Anything else that names one is taken to be able to. */

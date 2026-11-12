@@ -147,6 +147,7 @@ function declareFor(caller, args) {
   const { record, outcome } = declareCheck(file, { ctx, task }, contract, caller, { approved })
   if (outcome === 'same') return { text: `Already declared for ${label} in ${ctx.name}: nothing changed.`, isError: false }
   if (outcome === 'agreed-already') throw new Refusal(`The check of ${label} in ${ctx.name} was agreed by a person (${record.agreed.at}), and only a person can change it: a new declaration is held at their approval prompt, and this call was not approved there. Call the ${DECLARE_TOOL} tool again if the check has to change, and say why to the person. Nothing was declared.`)
+  if (outcome === 'restarted') return { text: `The check of ${label} in ${ctx.name} was declared again and is agreed by a person at the approval prompt: the proof is counted from now (${record.declared.at}). Run the declared test and see it fail before any declared file is edited. The declaration it restarts is kept in the file.`, isError: false }
   if (record.agreed) return { text: `The check of ${label} in ${ctx.name} was replaced, and the new one is agreed by a person at the approval prompt. The one it replaces is kept in the file.`, isError: false }
   return { text: `Check declared for ${label} in ${ctx.name}. It is proposed, not agreed: "done" is refused until a person agrees to it. ${HOW_TO_AGREE}.`, isError: false }
 }

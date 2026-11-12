@@ -68,10 +68,15 @@ function missingOf(record, evidence, scope) {
   const add = (code, text) => missing.push({ code, text })
   if (!record.agreed) add('not-agreed', `The check is not agreed. It is a proposal until a person agrees to it, through the ${AGREE_TOOL} tool, which is held for their approval.`)
   if (evidence.cannot_fail) {
-    add('cannot-fail', `The declared test cannot fail: it exited 0 (tool call ${evidence.cannot_fail.tool_use_id}, ${evidence.cannot_fail.at}) before any declared file was edited, so its passing shows nothing about the change. A person has to agree to a new check, declared with the ${DECLARE_TOOL} tool.`)
+    add('cannot-fail', `The declared test cannot fail: it exited 0 (tool call ${evidence.cannot_fail.tool_use_id}, ${evidence.cannot_fail.at}) before any declared file was edited, so its passing shows nothing about the change. A person has to agree to a new check, declared with the ${DECLARE_TOOL} tool. To recover: declare a check whose test fails on the code as it is before the change, where a person is asked to agree to it, then run that test and see it fail before the change is made.`)
   } else if (!evidence.red) {
     const unjudged = evidence.unknown_test ? ` A run of it could not be judged (tool call ${evidence.unknown_test.tool_use_id}): ${evidence.unknown_test.why}.` : ''
-    if (evidence.first_edit) add('no-red', `No red run: the declared test was not seen failing before the first edit to a declared file (${quoted(evidence.first_edit.file)}, ${evidence.first_edit.at}).${unjudged} That cannot be made up afterwards: a person has to agree to a new check, declared with the ${DECLARE_TOOL} tool.`)
+    if (evidence.first_edit) {
+      add(
+        'no-red',
+        `No red run. The task is blocked: a declared file (${quoted(evidence.first_edit.file)}, ${evidence.first_edit.at}) was ${evidence.first_edit.unseen ? 'changed, by a command the harness could not read as an edit,' : 'edited'} before the declared test was seen failing, and a red run cannot be made up afterwards.${unjudged} To recover: put the declared files back as they were before the change (stash it or revert it), declare the check again with the ${DECLARE_TOOL} tool (the same check will do), where a person is asked to agree to it again and the proof is counted from that moment, then run the declared test and see it fail before the change is made again.`,
+      )
+    }
     else add('no-red', `No red run: the declared test has not been seen failing.${unjudged} Run it as declared, before any declared file is edited: ${quoted(contract.test_command)}.`)
   }
   if (!evidence.green) add('no-green', `No green run after the last edit: ${noGreen('the declared test', evidence.last_test, evidence.unknown_test, evidence.last_edit, contract.test_command)}`)

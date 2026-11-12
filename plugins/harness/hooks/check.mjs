@@ -13,7 +13,8 @@
  * The ticket says the call was held and which contract the person was shown,
  * and the server agrees to nothing else.
  *
- * So is a declaration that would replace a check a person agreed to, and so
+ * So is a declaration that would replace a check a person agreed to, or
+ * start a blocked one over with the same contract, and so
  * is a shell command or a file write that would write into the folder the
  * checks are kept in (`lib/check-hold.mjs`): once a check is agreed, only a
  * person changes it.
@@ -29,7 +30,8 @@
  */
 
 import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, readCheck } from '../lib/check.mjs'
-import { checkFileCommand, checkFileWrite, heldAgree, heldReplace } from '../lib/check-hold.mjs'
+import { checkFileCommand, checkFileWrite, heldAgree, heldReplace, heldRestart } from '../lib/check-hold.mjs'
+import { evaluate } from '../lib/check-state.mjs'
 import { stopFinding } from '../lib/check-stop.mjs'
 import { harnessHome } from '../lib/home.mjs'
 import { askToolCall, guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
@@ -83,6 +85,11 @@ function beforeCheckTool(input) {
     if (contract && contractDigest(contract) !== found.record.digest) {
       leaveTicket(harnessHome(), input.tool_use_id, { ...caller, held: 'replace', digest: contractDigest(contract) })
       return askToolCall(heldReplace(found.record, contract, found.label, found.ctx.name))
+    }
+    // The same check declared again on a blocked task asks to start it over, which is a person's to grant too.
+    if (contract && evaluate(found.record, { root: found.ctx.root, transcriptPath: caller.transcript_path }).state === 'blocked') {
+      leaveTicket(harnessHome(), input.tool_use_id, { ...caller, held: 'replace', digest: found.record.digest })
+      return askToolCall(heldRestart(found.record, found.label, found.ctx.name))
     }
   }
   leaveTicket(harnessHome(), input.tool_use_id, caller)

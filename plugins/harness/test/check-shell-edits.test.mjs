@@ -86,7 +86,7 @@ test('a person is not told a task is done when a declared file was written throu
   work.shell(`sed -i '' 's/1/2/' ${FILE}`, { wrote: () => work.write(FILE) })
   work.shell(TEST, { ok: false }).shell(TEST).shell(SUITE)
   assert.equal(resultOf(box, repo).state, 'blocked')
-  assert.match(work.stop(DONE).sentBack, /No red run: the declared test was not seen failing before the first edit to a declared file \("src\/total\.mjs"/)
+  assert.match(work.stop(DONE).sentBack, /The task is blocked: a declared file \("src\/total\.mjs", [^)]+\) was edited before the declared test was seen failing/)
 })
 
 test('a person can rely on a change no command line shows being found: the declared files are compared from one run of the test to the next, so a change made by git apply or a script between the red run and the green run is an edit, and "done" is accepted', (t) => {
@@ -137,5 +137,5 @@ test('a person is not told a task is done when a declared file changed before th
   work.shell('python3 tools/generate.py', { wrote: () => work.write(FILE) })
   work.shell(TEST, { ok: false }).shell(TEST).shell(SUITE)
   assert.equal(resultOf(box, repo, OTHER_SESSION).state, 'blocked')
-  assert.match(work.stop(DONE).sentBack, /before the first edit to a declared file \("src\/total\.mjs"/)
+  assert.match(work.stop(DONE).sentBack, /The task is blocked: a declared file \("src\/total\.mjs", [^)]+\) was changed, by a command the harness could not read as an edit, before the declared test was seen failing/)
 })
