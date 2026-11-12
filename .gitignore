@@ -1,1 +1,3 @@
 .DS_Store
+# The Node.js a sudo install copies into the harness: never committed.
+plugins/harness/runtime/node

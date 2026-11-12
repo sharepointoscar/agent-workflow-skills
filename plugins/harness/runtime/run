@@ -1,0 +1,25 @@
+#!/bin/sh
+# Every hook, tool server and command of the harness is started as
+#
+#   /bin/sh <plugin>/runtime/run <plugin>/<script>.mjs [arguments]
+#
+# Installed with sudo, the plugin holds a root-owned copy of Node.js beside
+# this file, runtime/node, and that copy runs every script: no node the
+# person's account can write, or put first on PATH, runs a hook. A checkout
+# run with `claude --plugin-dir plugins/harness` has no such copy, so the node
+# on PATH runs it, as before.
+#
+# A runtime/node that is there but cannot be started is not passed over for
+# the one on PATH: the hook fails, and the gates hook, registered to fail
+# closed, holds every call until the install is repaired.
+#
+# It runs no other program. Its folder is found by trimming its own path, so
+# nothing on PATH stands in for a step of it.
+case $0 in
+  */*) here=${0%/*} ;;
+  *) here=. ;;
+esac
+if [ -e "$here/node" ] || [ -L "$here/node" ]; then
+  exec "$here/node" "$@"
+fi
+exec node "$@"
