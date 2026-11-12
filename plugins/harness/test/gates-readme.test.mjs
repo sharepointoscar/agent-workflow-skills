@@ -185,3 +185,36 @@ test('the sentences the README says a person will see are the ones the hook says
   assert.doesNotMatch(PART, /The gate does not ask the remote\./, 'and no longer says the remote is not asked')
   assert.doesNotMatch(PART, /level with `origin\/<that branch>` as last fetched/)
 })
+
+test('the README shows what a checkout gets when git is made to speak for other files, in the words the hook uses, and says what a pin still does not see: a ref only named like the branch, replacements, a folder git answers for from elsewhere', () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const refusals = PART.split('\n').filter((line) => line.startsWith('Found: ./scripts/deploy.sh prod ('))
+  const pinned = `listed as a production command of github.com/acme/shop in ${MAC}: \`./scripts/deploy.sh prod\``
+
+  // A ref that is only named like the pinned branch is no branch, and a tag of that name hides none.
+  assert.match(PART, /A ref outside `refs\/heads\/` is not a\s+branch, whatever it is called/)
+  assert.match(PART, /a tag called `main` takes no checkout off its branch/)
+
+  // Replacements: the refusal as the hook gives it.
+  const replaced = refusals.find((line) => line.includes('holds replacements'))
+  assert.ok(replaced, 'the README shows the refusal of a checkout that holds replacements')
+  assert.ok(replaced.endsWith(`(${pinned}; this checkout holds replacements (\`refs/replace/\`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote github.com/acme/shop holds says nothing of the files here. Take them out (\`git replace -d\`), then run the production command again)`), replaced)
+
+  // A folder git answers for from somewhere else: the same.
+  const elsewhere = refusals.find((line) => line.includes('git answers there for the files in'))
+  assert.ok(elsewhere, 'the README shows the refusal of a folder where git answers for files kept somewhere else')
+  assert.ok(elsewhere.endsWith(`(${pinned}; it would run in /Users/you/copy, and git answers there for the files in /Users/you/shop, which that folder is not in (a \`core.worktree\` setting, or \`GIT_WORK_TREE\`), so nothing git says there is about the files this command would use)`), elsewhere)
+  for (const words of [
+    'this checkout holds replacements (\\`refs/replace/\\`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote ${pin.key} holds says nothing of the files here. Take them out (\\`git replace -d\\`), then run the production command again',
+    'it would run in ${folder}, and git answers there for the files in ${top}, which that folder is not in (a \\`core.worktree\\` setting, or \\`GIT_WORK_TREE\\`), so nothing git says there is about the files this command would use',
+  ]) assert.ok(production.includes(words), `the production gate says "${words}"`)
+
+  // What a pin does not see, said where the README lists what the gates do not see.
+  const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
+  assert.match(unseen, /\*\*A file changed after the gate has looked\.\*\*/, 'a line that changes a file and then runs the production command')
+  assert.match(unseen, /\*\*What the checkout's own git is told not to look at\.\*\*/, 'files git is told to take as unchanged, or to leave out')
+  for (const words of ['`git update-index --skip-worktree`', '`--assume-unchanged`', '`.git/info/exclude`', '`core.excludesFile`']) assert.ok(unseen.includes(words), `the README names ${words}`)
+  assert.match(unseen, /\*\*The programs the hook itself starts with\.\*\*/, 'what the hook rests on in its own environment')
+  for (const words of ['`PATH`', '`NODE_OPTIONS`']) assert.ok(unseen.includes(words), `the README names ${words}`)
+  assert.match(unseen, /a pattern the shell fills in/, 'and a production command spelled with a pattern')
+})
