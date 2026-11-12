@@ -114,3 +114,29 @@ test('a checkout is on the pinned branch when HEAD is on that branch and on noth
   assert.match(push.reason, /lands on `main`: the default branch/)
 })
 
+test('a commit that git is told to read as another commit is not the pinned commit: a checkout with a replacement under `refs/replace/` is refused, and runs again once the replacement is taken out', (t) => {
+  const box = sandbox(t)
+  const { repo, key } = pinned(box)
+  const reviewed = box.git(repo, 'rev-parse', 'HEAD')
+
+  // `main` keeps the name of the commit the pinned remote holds. A replacement tells git to read that name as a commit nobody
+  // reviewed, so the files, the index and what git calls HEAD's tree are all the unreviewed ones, and git sees nothing to commit.
+  box.git(repo, 'checkout', '-q', '-b', 'side')
+  const forged = unreviewed(box, repo)
+  box.git(repo, 'replace', reviewed, forged)
+  box.git(repo, 'checkout', '-q', 'main')
+  box.git(repo, 'reset', '-q', '--hard', 'main')
+  box.git(repo, 'branch', '-q', '-D', 'side')
+  assert.equal(box.git(repo, 'rev-parse', 'refs/heads/main'), reviewed, '`main` is at the commit the remote holds, by name')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'and git says everything is committed')
+  assert.match(box.git(repo, 'show', 'HEAD:scripts/deploy.sh'), /nobody reviewed/, 'while what it reads under that name is the unreviewed script')
+
+  const replaced = decide(box, repo, DEPLOY)
+  assert.equal(replaced.refused, true, `refused, not run: ${replaced.reason}`)
+  assert.ok(replaced.reason.includes(`this checkout holds replacements (\`refs/replace/\`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote ${key} holds says nothing of the files here`), replaced.reason)
+
+  box.git(repo, 'replace', '-d', reviewed)
+  box.git(repo, 'reset', '-q', '--hard', 'main')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'with the replacement taken out and the files put back, it runs')
+})
+
