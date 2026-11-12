@@ -249,3 +249,30 @@ test("which pin a checkout falls under is the remote its `origin` names, however
   assert.doesNotMatch(second.reason, new RegExp(`origin\` is ${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
 })
 
+test('the pinned commit is the pinned commit in a shallow clone too, a checkout one commit behind is not at it, and a detached HEAD at it is on no branch', (t) => {
+  const box = sandbox(t)
+  const { repo, origin, file, key } = pinned(box)
+  write(join(repo, 'second.txt'), 'second\n')
+  box.git(repo, 'add', 'second.txt')
+  box.git(repo, ...COMMIT, '-m', 'feat: a second commit')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+
+  const shallow = join(box.root, 'shallow')
+  box.git(box.root, 'clone', '-q', '--depth', '1', `file://${origin}`, shallow)
+  assert.equal(box.git(shallow, 'rev-parse', '--is-shallow-repository'), 'true')
+  const atTip = decide(box, shallow, DEPLOY)
+  assert.equal(atTip.silent, true, `a shallow clone at the commit the remote holds runs: ${atTip.reason}`)
+
+  const behind = join(box.root, 'behind')
+  box.git(box.root, 'clone', '-q', origin, behind)
+  box.git(behind, 'reset', '-q', '--hard', 'HEAD~1')
+  const stale = decide(box, behind, DEPLOY)
+  assert.equal(stale.refused, true)
+  assert.ok(stale.reason.includes(`the pinned remote ${key} has \`main\` at ${box.git(origin, 'rev-parse', 'main').slice(0, 12)}`), stale.reason)
+
+  box.git(repo, 'checkout', '-q', '--detach')
+  const detached = decide(box, repo, DEPLOY)
+  assert.equal(detached.refused, true)
+  assert.ok(detached.reason.includes(`the repository is on no branch, not on \`main\`, the branch ${file} pins for ${key}`), detached.reason)
+})
+
