@@ -1601,7 +1601,9 @@ you approve one.
 added to. A new session, a new subagent or the branch named again for the same issue starts nothing
 over, and putting the work back to an earlier commit gives no round back. A file tool or a shell
 command that would write into `rounds/` is refused, and no tool of the plugin takes the count or the
-limit as an argument. You change the file from your own terminal.
+limit as an argument. You change the file from your own terminal. When the file cannot be read, the
+hook counts the rounds again from the fails QA recorded and writes them over it, and the error log
+says why, once for each call that found it.
 
 **The limit** is lowered in `~/.claude/harness/config.json` or a repository's `.claude/harness.json`,
 to a whole number of 0 or more:
