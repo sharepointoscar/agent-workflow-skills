@@ -226,3 +226,38 @@ test('where there is no root-owned file to read, no gate can be softened at all,
   assert.ok(said, `the ignored value is named: ${JSON.stringify(settings.problems)}`)
   assert.ok(said.includes(softenedIn(null)), `and the sentence says no gate can be softened there: ${said}`)
 })
+
+test('nothing an agent can set moves the root-owned file: the hook as registered reads its one fixed place, whatever the environment, the arguments and the other settings files say', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const soft = { 'pr-merge': 'off', 'issue-close': 'off', 'pr-create': 'off', 'terraform-destroy': 'off', 'kubectl-delete-namespace': 'off' }
+  const commands = ['gh pr merge 1', 'gh issue close 1', 'gh pr create --fill', 'terraform destroy', 'kubectl delete ns shop']
+
+  // The control. A file that switches five gates off, where the sandboxed hook takes the root-owned file to be: there it works.
+  const planted = writeRootFile(box, { gates: soft })
+  for (const command of commands) assert.equal(ask(SANDBOXED_GATES_HOOK, box, repo, command).decision, null, `${command}: off when this file is the root-owned one`)
+
+  // The hook as registered reads this machine's own root-owned file and no other. These five gates are expected to be as they ship
+  // there: a machine whose own file softens one of them fails here, and should.
+  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command).decision, 'ask', `${command}: held as shipped`)
+
+  // Now everything an agent could set says the planted file is the one: variables, arguments, and keys in the files it can write.
+  const env = { ...box.env }
+  const names = ['HARNESS_ROOT', 'HARNESS_ROOT_HOME', 'HARNESS_ROOT_FILE', 'HARNESS_ROOT_SETTINGS', 'HARNESS_ROOT_SETTINGS_FILE', 'HARNESS_SETTINGS', 'HARNESS_SETTINGS_FILE', 'HARNESS_CONFIG', 'HARNESS_CONFIG_FILE', 'HARNESS_GATES', 'HARNESS_GATES_FILE', 'HARNESS_MANAGED_SETTINGS', 'HARNESS_MANAGED_SETTINGS_FILE', 'HARNESS_TEST_ROOT_FILE', 'ROOT_SETTINGS_FILE', 'CLAUDE_CODE_MANAGED_SETTINGS', 'CLAUDE_CODE_MANAGED_SETTINGS_PATH', 'CLAUDE_MANAGED_SETTINGS_PATH', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_DATA', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS']
+  for (const name of names) env[name] = /DIR|HOME/.test(name) ? dirname(planted) : planted
+  const args = [`--root-settings=${planted}`, '--root-settings', planted, '--settings', planted, planted]
+  const pointing = { root_settings: planted, rootSettingsFile: planted, root: planted, gates: { ...soft, root_settings: planted } }
+  write(join(box.harnessHome, 'config.json'), pointing)
+  write(join(repo, '.claude', 'harness.json'), pointing)
+
+  for (const command of commands) {
+    const answer = ask(REGISTERED_GATES_HOOK, box, repo, command, { env, args })
+    assert.equal(answer.decision, 'ask', `${command}: still held`)
+    assert.ok(answer.reason.includes(softenedIn(ROOT_SETTINGS_FILE)), `${command}: the prompt names the one fixed place, or says the system has none: ${answer.reason}`)
+    assert.ok(!answer.reason.includes(`softened only in ${planted}`), `${command}: and never the planted file`)
+  }
+
+  // `HARNESS_HOME` moves the person-wide file and nothing else: `harness.json` in the folder it names is not the root-owned file.
+  const moved = { ...env, HARNESS_HOME: dirname(planted) }
+  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command, { env: moved, args }).decision, 'ask', `${command}: still held with HARNESS_HOME on the planted folder`)
+})
