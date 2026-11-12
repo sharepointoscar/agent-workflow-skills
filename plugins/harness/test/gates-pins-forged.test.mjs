@@ -726,3 +726,16 @@ test("under a pin, the tree is compared as the bytes on disk, so nothing git is 
   const scratch = join(box.harnessHome, 'scratch')
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
 })
+
+test('a large pinned checkout is compared like any other (the orchestrator, 2026-11-12): 30,000 committed files, more names than one megabyte of git output holds, every one as committed, and the pinned command runs unasked', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const names = Array.from({ length: 30000 }, (_, i) => `src/module-${String(i % 300).padStart(3, '0')}/component-file-${String(i).padStart(5, '0')}.js`)
+  for (const name of names) write(join(repo, name), 'export {}\n')
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'feat: thirty thousand files')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  assert.ok(names.reduce((bytes, name) => bytes + name.length + 1, 0) > 1024 * 1024, 'the names alone are more than one megabyte')
+  const answer = decide(box, repo, DEPLOY)
+  assert.equal(answer.silent, true, `every file as committed, so the pinned command runs -> ${answer.reason}`)
+})
