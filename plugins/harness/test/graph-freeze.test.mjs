@@ -11,6 +11,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
 import { Work, agreedCheck } from './helpers/check.mjs'
@@ -81,6 +82,26 @@ test('a person can count on a passed task staying as it passed: an edit to a fil
     assert.match(answer.denied, /is owned by #13 · "The total is shown"/, 'the refusal names the task and its issue')
     assert.match(answer.denied, new RegExp(`passed its check on commit ${short(commit)}`))
     assert.match(answer.denied, /only a person reopens it/)
+  }
+})
+
+test('a person can count on a passed task staying frozen when an agent spells the path of its file in other letter case, on a disk that does not tell case apart', (t) => {
+  const { box, repo, w13 } = started(t)
+  verified(box, w13, 'total')
+  assert.equal(callGraph(box, repo, 'pass', { node: 13 }).isError, false)
+  // Where the disk tells case apart, SRC/total/index.mjs is another, new file that no task owns, and letting it through is right.
+  if (!existsSync(join(w13, 'SRC/total/index.mjs'))) return t.skip('this disk tells letter case apart, so the other spelling names another file')
+
+  const attempts = [
+    { cwd: w13, tool: 'Edit', path: join(w13, 'SRC/total/index.mjs') },
+    { cwd: w13, tool: 'Write', path: join(w13, 'src/Total/index.mjs') },
+    { cwd: w13, tool: 'Bash', command: 'echo x >> SRC/total/index.mjs' },
+  ]
+  for (const attempt of attempts) {
+    const answer = tryEdit(box, { ...attempt, sessionId: BUILDER })
+    assert.equal(answer.status, 0, answer.stderr)
+    assert.ok(answer.denied, `${attempt.tool} ${attempt.path ?? attempt.command} changes a frozen file, and is refused`)
+    assert.match(answer.denied, /is owned by #13 · "The total is shown"/)
   }
 })
 
