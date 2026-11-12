@@ -21,7 +21,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
@@ -764,4 +764,47 @@ test('a pinned checkout git cannot list in the 64 MiB the harness reads of one a
 
   const scratch = join(box.harnessHome, 'scratch')
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
+})
+
+test('under a pin, a checkout set not to see exec bits or links (`core.fileMode=false`, `core.symlinks=false`) on a filesystem that keeps both is compared with them seen (the orchestrator, 2026-11-12): an exec bit set on a committed file, or a committed link replaced by a file holding its target, stops the pinned command, and the genuine checkout still runs', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  write(join(repo, 'scripts', 'notes.txt'), 'read me\n')
+  chmodSync(join(repo, 'scripts', 'notes.txt'), 0o644)
+  symlinkSync('deploy.sh', join(repo, 'scripts', 'current'))
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'feat: notes and a link to the deploy script')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  box.git(repo, 'config', 'core.fileMode', 'false')
+  box.git(repo, 'config', 'core.symlinks', 'false')
+  const gitDirBefore = readdirSync(join(repo, '.git')).sort()
+
+  const runs = (what) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.silent, true, `${what}: the pinned command runs -> ${answer.reason}`)
+  }
+  const stopped = (what, file) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.refused, true, `${what}: the pinned command is stopped -> ${answer.silent ? 'it ran' : answer.reason}`)
+    assert.match(answer.reason, /the tree holds work that is not committed/, answer.reason)
+    assert.ok(answer.reason.includes(`\`${file}\``), `${what}: the reason names ${file} -> ${answer.reason}`)
+  }
+
+  runs('the genuine checkout, as committed, with both settings off')
+
+  chmodSync(join(repo, 'scripts', 'notes.txt'), 0o755)
+  stopped('an exec bit set on a file the pinned commit holds as not executable', 'scripts/notes.txt')
+  chmodSync(join(repo, 'scripts', 'notes.txt'), 0o644)
+  runs('the exec bit cleared again')
+
+  rmSync(join(repo, 'scripts', 'current'))
+  writeFileSync(join(repo, 'scripts', 'current'), 'deploy.sh')
+  stopped('a committed link replaced by a file that holds its target', 'scripts/current')
+  rmSync(join(repo, 'scripts', 'current'))
+  symlinkSync('deploy.sh', join(repo, 'scripts', 'current'))
+  runs('the link put back')
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'nothing is left behind in the scratch folder')
+  assert.deepEqual(readdirSync(join(repo, '.git')).sort(), gitDirBefore, 'nothing is left behind in `.git`')
 })
