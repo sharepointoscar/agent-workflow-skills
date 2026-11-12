@@ -739,3 +739,29 @@ test('a large pinned checkout is compared like any other (the orchestrator, 2026
   const answer = decide(box, repo, DEPLOY)
   assert.equal(answer.silent, true, `every file as committed, so the pinned command runs -> ${answer.reason}`)
 })
+
+test('a pinned checkout git cannot list in the 64 MiB the harness reads of one answer is held for a person, saying it was too large to compare, and never runs (the orchestrator, 2026-11-12)', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  // A `git` first on `PATH` that answers the full listing of the gate's own index with 70 MB, and passes every other call to the real git.
+  // Seventy megabytes of names would take a test minutes to make on disk; what is proven here is what the gate does with an answer that size.
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  const dir = join(box.root, 'planted-large')
+  write(join(dir, 'git'), `#!/bin/sh\ncase "$*" in\n  *" ls-files -z") head -c 70000000 /dev/zero | tr '\\000' a ; exit 0 ;;\nesac\nexec '${real}' "$@"\n`)
+  chmodSync(join(dir, 'git'), 0o755)
+  const env = { PATH: `${dir}:${box.env.PATH}` }
+
+  const answer = decide(box, repo, DEPLOY, env)
+  assert.equal(answer.held, true, `too large to compare: the pinned command waits for a person, and does not run -> ${answer.silent ? 'it ran' : answer.reason}`)
+  assert.match(answer.reason, /the checkout is too large to compare to the pinned commit/, answer.reason)
+  assert.match(answer.reason, /more than the 64 MiB/, answer.reason)
+  assert.match(answer.reason, /a person decides\. A gate that cannot tell/, answer.reason)
+
+  // A copy holding a commit the pinned remote does not have is still refused: size cannot turn a refusal into a hold.
+  unreviewed(box, repo)
+  const forged = decide(box, repo, DEPLOY, env)
+  assert.equal(forged.refused, true, `a commit the remote does not hold, in a checkout too large to compare: ${forged.reason || 'it ran'}`)
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
+})
