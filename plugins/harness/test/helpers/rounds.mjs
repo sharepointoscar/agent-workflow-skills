@@ -23,11 +23,17 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { stopPayload, subagentStopPayload, sandbox, PLUGIN_ROOT } from './sandbox.mjs'
+import { stopPayload, subagentStopPayload, sandbox } from './sandbox.mjs'
 import { preToolUsePayload } from './state-server.mjs'
 import { CONTRACT, DECIDED, OTHER_SESSION, Work, agreedCheck, transcriptOf } from './check.mjs'
+import { sandboxedHook } from '../root-owned.mjs'
 
-export const ROUNDS_HOOK = join(PLUGIN_ROOT, 'hooks', 'rounds.mjs')
+/**
+ * The rounds hook as the tests start it: the function `hooks/rounds.mjs`
+ * calls, with the root-owned settings file looked for in the sandbox
+ * (`test/root-owned.mjs`). `rounds-wiring.test.mjs` starts the script itself.
+ */
+export const ROUNDS_HOOK = sandboxedHook('rounds', ['lib', 'rounds-hook.mjs'], 'roundsHook')
 /** The session QA works in. It made no edit, so the check server takes its results. */
 export const QA_SESSION = OTHER_SESSION
 /** A session that starts on the task after the limit was reached. */
