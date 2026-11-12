@@ -37,12 +37,15 @@ const RECEIPT_COMMAND = /<command-name>\/harness:receipt<\/command-name>/
 /**
  * What refuses a tool call without a person: the permission settings
  * (`config`, seen live on Claude Code 2.1.311 in a headless session, where
- * nobody is asked) and a hook. Claude Code writes such a refusal to the
- * transcript like a person's, and says who decided in `permissionDecision`.
+ * nobody is asked). Claude Code writes such a refusal to the transcript like
+ * a person's, and says who decided in `permissionDecision`. Only a source
+ * seen in a real transcript is listed: how a hook's refusal is written was
+ * not seen, so none is guessed, and a refusal marked like a person's with
+ * any other source is counted as a person's.
  */
-const NOT_A_PERSON = ['config', 'hook']
+const NOT_A_PERSON = ['config']
 
-/** Whether the refusal on transcript line `entry` was made by the settings or a hook, not by a person. */
+/** Whether the refusal on transcript line `entry` was made by the settings, not by a person. */
 const refusedByNobody = (entry) => entry.permissionDecision?.decision === 'reject' && NOT_A_PERSON.includes(entry.permissionDecision.source)
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
@@ -142,7 +145,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const calls = [] // every tool call, in order: { id, name, input, cwd, at, line }
   const seenCalls = new Set()
   const failed = new Map() // tool call id -> whether its result was an error
-  const refused = new Set() // tool call ids that were refused, by a person, the settings or a hook, and so did not run
+  const refused = new Set() // tool call ids that were refused, by a person or the settings, and so did not run
   const instructions = new Map()
   const prompts = new Map() // prompt id -> where its first line is
   const unnumberedPrompts = [] // where each prompt with no id is
