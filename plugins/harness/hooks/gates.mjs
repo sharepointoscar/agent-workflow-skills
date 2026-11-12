@@ -9,6 +9,11 @@
  * command does not run. A gate set to `block` refuses the command, and there
  * is nothing to approve. The gates and the modes they ship with are in
  * `lib/gates/catalog.mjs`; who may change a mode is in `lib/gates/settings.mjs`.
+ * A gate is softened from one file only, which root owns
+ * (`lib/gates/root-settings.mjs`). Its path is fixed for the system and is
+ * handed to the hook here, on the last line: no environment variable, no
+ * argument of this script and no key in a settings file is read for it,
+ * since an agent can set all three.
  * Of a Bash call it reads the command line and nothing else: see
  * `lib/gates/commands.mjs` for what it can and cannot see.
  *
@@ -37,5 +42,6 @@
  */
 
 import { gatesHook } from '../lib/gates/hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-gatesHook()
+gatesHook(ROOT_SETTINGS_FILE)
