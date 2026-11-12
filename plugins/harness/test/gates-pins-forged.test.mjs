@@ -384,3 +384,29 @@ test('a `git` planted first on `PATH` that fails, says nothing or never answers 
     }
   }
 })
+
+test("the pinned remote is asked by the address in the root-owned file, never through the checkout's `origin`: an `origin` that names the pinned address and answers through a planted program does not pass a forged checkout", (t) => {
+  const box = sandbox(t)
+  const { origin, key } = pinned(box)
+  const forged = join(box.root, 'forged')
+  box.git(box.root, 'clone', '-q', origin, forged)
+  const tip = unreviewed(box, forged)
+
+  // A repository that holds the unreviewed commit as `main`, and a program that serves it whatever repository it is asked for.
+  const fake = join(box.root, 'fake-origin.git')
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', fake)
+  box.git(forged, 'push', '-q', fake, 'main')
+  const serve = join(box.root, 'planted-upload-pack')
+  write(serve, `#!/bin/sh\nexec git-upload-pack ${JSON.stringify(fake)}\n`)
+  chmodSync(serve, 0o755)
+
+  // The checkout's `origin` still names the pinned address, so it falls under the pin, and git asked through `origin` gets
+  // the planted program's answer: the unreviewed commit.
+  box.git(forged, 'config', 'remote.origin.uploadpack', serve)
+  assert.equal(box.git(forged, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], tip, 'through `origin`, git is told the unreviewed commit is `main`')
+  assert.notEqual(box.git(forged, 'ls-remote', '--', origin, 'refs/heads/main').split('\t')[0], tip, 'by its address, the pinned remote says otherwise')
+
+  const answer = decide(box, forged, DEPLOY)
+  assert.equal(answer.refused, true, 'the gate asks by the address, and the forged checkout is refused')
+  assert.ok(answer.reason.includes(`and the pinned remote ${key} has \`main\` at `), answer.reason)
+})
