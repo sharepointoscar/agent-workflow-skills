@@ -3,7 +3,7 @@
  * repositories and a place for transcripts. Nothing is mocked. The hook and the
  * command are run as the child processes Claude Code would start, with HOME and
  * HARNESS_HOME pointed inside the sandbox so the real home is never read or
- * written.
+ * written, and TMPDIR so that nothing is left in the system temp folder.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -24,14 +24,18 @@ export function sandbox(t) {
   const harnessHome = join(root, 'harness-home')
   const projects = join(root, 'projects')
   const bin = join(root, 'bin')
-  for (const d of [home, projects, bin]) mkdirSync(d, { recursive: true })
+  const temp = join(root, 'tmp')
+  for (const d of [home, projects, bin, temp]) mkdirSync(d, { recursive: true })
 
   // PATH keeps git and node reachable; `bin` comes first so a test can stand in
   // for `gh`. HOME is the sandbox, so no personal git config or hook applies.
+  // TMPDIR is in the sandbox too: what a child process writes to its temp
+  // folder goes when the sandbox does, and nothing is left in the system one.
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     HOME: home,
     HARNESS_HOME: harnessHome,
+    TMPDIR: temp,
     GIT_CONFIG_NOSYSTEM: '1',
   }
 

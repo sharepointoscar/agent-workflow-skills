@@ -89,10 +89,18 @@ export function preToolUsePayload({ cwd, tool, args, toolUseId, sessionId = SESS
   return payload
 }
 
-/** Run the state hook the way Claude Code does: the payload on stdin, in `cwd`. */
-export function runHook(box, payload, { hook = STATE_HOOK, env = {} } = {}) {
+/** How long a hook run by a test may take. The state hook answers in well under a second; the rest is room for a busy machine. */
+export const HOOK_TIME_LIMIT_MS = 60000
+
+/**
+ * Run the state hook the way Claude Code does: the payload on stdin, in
+ * `cwd`. A hook that has not ended after `timeLimitMs` is ended, with a
+ * signal it cannot ignore, so no test waits on one for good; the run then
+ * holds `error.code` `ETIMEDOUT`.
+ */
+export function runHook(box, payload, { hook = STATE_HOOK, env = {}, timeLimitMs = HOOK_TIME_LIMIT_MS } = {}) {
   standInForGitHub(box)
-  return spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: payload.cwd && existsSync(payload.cwd) ? payload.cwd : box.root })
+  return spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: payload.cwd && existsSync(payload.cwd) ? payload.cwd : box.root, timeout: timeLimitMs, killSignal: 'SIGKILL' })
 }
 
 /**
