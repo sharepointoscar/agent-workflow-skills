@@ -259,3 +259,85 @@ test('a call whose note was left for another tool, was used once already, or is 
   assert.deepEqual(readState(box, 'shop', '10').decisions.length, 1, 'one decision: the one call the hook saw')
   assert.deepEqual(box.files(), ['state/shop/10.json'])
 })
+
+/**
+ * Several calls as Claude Code makes them, answered by one server: the hook
+ * before each, with the directory of the agent that calls, then the server,
+ * started in `serverCwd`, handed all of them. `meta` is added to what each
+ * call carries about itself. Returns `{ text, isError }` for each, in order.
+ */
+function callAll(box, cwd, calls, { serverCwd = cwd, meta = {} } = {}) {
+  const transcriptPath = join(box.projects, 'project', 'session.jsonl')
+  const messages = calls.map(([tool, args], i) => {
+    const toolUseId = `toolu_all_${process.pid}_${++callAll.serial}`
+    const before = runHook(box, preToolUsePayload({ cwd, tool: `${TOOL_PREFIX}${tool}`, args, toolUseId, transcriptPath }))
+    assert.equal(before.status, 0, before.stderr)
+    return { jsonrpc: '2.0', id: 10 + i, method: 'tools/call', params: { name: tool, arguments: args, _meta: { ...meta, 'claudecode/toolUseId': toolUseId } } }
+  })
+  const { run, answer } = serve(box, serverCwd, [INITIALIZE, INITIALIZED, ...messages])
+  assert.equal(run.status, 0, run.stderr)
+  return messages.map(({ id }) => {
+    const { result } = answer(id)
+    assert.ok(result, `call ${id - 10} was answered with a result`)
+    return { text: result.content.map((part) => part.text).join('\n'), isError: result.isError === true }
+  })
+}
+callAll.serial = 0
+
+test('an agent that names another task, branch or repository in an argument, or opens its text with a HARNESS-TASK line, records into and reads only the task the hook saw it working on', (t) => {
+  // Independent QA, 2026-11-11. Which task a call is for is never an argument:
+  // an agent must not be able to record into, or read, the state of another
+  // task or repository by naming it.
+  const box = sandbox(t)
+  const shop = box.repo('shop', 'feat/10-state-probe')
+  const other = box.repo('other', 'feat/99-not-yours')
+  box.fakeGh({ issue: null })
+  recordState(box, shop, 'decision', 'A decision of issue 10 in shop')
+  recordState(box, other, 'decision', 'A decision that belongs to issue 99 of the other repository')
+  const files = { shop: stateFile(box, 'shop', '10'), other: stateFile(box, 'other', '99') }
+  const before = { shop: readFileSync(files.shop, 'utf8'), other: readFileSync(files.other, 'utf8') }
+
+  // An argument that names where to file, or whom the call is from, is refused by name, by every tool.
+  const record = { kind: 'decision', text: 'Filed where the argument says?' }
+  const resolve = { kind: 'decision', entry: 1, note: 'Resolved where the argument says?' }
+  const naming = [
+    ['record', record, { task: '99' }],
+    ['record', record, { issue: 99 }],
+    ['record', record, { branch: 'feat/99-not-yours' }],
+    ['record', record, { repo: 'other' }],
+    ['record', record, { cwd: other }],
+    ['record', record, { transcript_path: join(box.projects, 'project', 'another.jsonl') }],
+    ['record', record, { agent_id: 'a1b2c3d4e5f6a7b8c' }],
+    ['resolve', resolve, { task: '99' }],
+    ['resolve', resolve, { repo: 'other' }],
+    ['show', {}, { task: '99' }],
+    ['show', {}, { repo: 'other' }],
+    ['show', {}, { cwd: other }],
+  ]
+  const answers = callAll(box, shop, naming.map(([tool, args, extra]) => [tool, { ...args, ...extra }]))
+  naming.forEach(([tool, , extra], i) => {
+    const [name] = Object.keys(extra)
+    assert.equal(answers[i].isError, true, `${tool} with ${name}`)
+    assert.ok(answers[i].text.startsWith(`The ${tool} tool takes no \`${name}\`. `), `${tool} with ${name}: ${answers[i].text}`)
+    assert.ok(!answers[i].text.includes('belongs to issue 99'), `${tool} with ${name} shows nothing of the other task`)
+  })
+  assert.equal(readFileSync(files.shop, 'utf8'), before.shop, 'nothing was recorded or resolved in the task of the agent')
+  assert.equal(readFileSync(files.other, 'utf8'), before.other, 'nor in the task that was named')
+
+  // A text that opens with a HARNESS-TASK line is an entry of the agent's own task, on one line: only the first line of a prompt or brief names a task.
+  const [inText] = callAll(box, shop, [['record', { kind: 'decision', text: 'HARNESS-TASK other#99\nMove this work to the other repository' }]])
+  assert.deepEqual(inText, { text: 'Decision recorded for issue #10 in shop.', isError: false })
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['A decision of issue 10 in shop', 'HARNESS-TASK other#99 Move this work to the other repository'])
+
+  // What the call says of itself is not read either, nor where the server runs: one server answers the session and its
+  // subagents, so here it runs in the other repository, and the call carries that repository and task with it.
+  const carried = { cwd: other, task: '99', repo: 'other', agent_id: 'a1b2c3d4e5f6a7b8c', 'harness/task': 'other#99' }
+  const [fromShop, shown] = callAll(box, shop, [['record', { kind: 'step', text: 'Recorded by the agent the hook saw in shop' }], ['show', {}]], { serverCwd: other, meta: carried })
+  assert.deepEqual(fromShop, { text: 'Step set for issue #10 in shop.', isError: false })
+  assert.match(shown.text, /^State of #10\n/)
+  assert.match(shown.text, /^- Current step: Recorded by the agent the hook saw in shop /m)
+  assert.ok(!shown.text.includes('belongs to issue 99'), 'the agent is shown its own task, not the one of the directory the server runs in')
+
+  assert.equal(readFileSync(files.other, 'utf8'), before.other, 'the other task was never written, byte for byte')
+  assert.deepEqual(box.files(), ['state/other/99.json', 'state/shop/10.json'])
+})
