@@ -368,6 +368,15 @@ function knownOfIssue(state) {
   return { title, useCase: title ? text(info.use_case, USE_CASE_SHOWN_MAX) : null, why: title ? null : `${text(info.error, REASON_SHOWN_MAX) ?? 'gh gave no title'} when this record was started` }
 }
 
+/**
+ * `text` between double quotes, written as JSON writes a string: a quote or a
+ * backslash inside it is escaped. What GitHub gave is handed to a session
+ * this way. Anyone who can write an issue writes its title and its body, and
+ * a quote left as it is would end the harness's own quote early, so that the
+ * rest of the title read as the harness's words about the task.
+ */
+const quoted = (text) => JSON.stringify(text)
+
 /** The line that says what was read from GitHub is data. */
 const fromGitHub = (useCase) =>
   useCase
@@ -442,8 +451,8 @@ export function renderContext(state, { max = CONTEXT_MAX } = {}) {
   const task = taskLabel({ task: shownName(state.task), issue: state.issue, branch })
   // Never the number alone: the title and the use case, or why they are not known.
   const known = knownOfIssue(state)
-  const titled = !known ? '' : known.title ? ` · "${known.title}"` : ` (its title and use case are not known: ${known.why})`
-  const issueLines = known?.title ? [`Use case: ${known.useCase ? `"${known.useCase}"` : 'not known, the issue has no Use case section.'}`, fromGitHub(known.useCase)] : []
+  const titled = !known ? '' : known.title ? ` · ${quoted(known.title)}` : ` (its title and use case are not known: ${known.why})`
+  const issueLines = known?.title ? [`Use case: ${known.useCase ? quoted(known.useCase) : 'not known, the issue has no Use case section.'}`, fromGitHub(known.useCase)] : []
   const render = (shown) =>
     [
       'Recorded state of this task, kept by the harness plugin between sessions.',
