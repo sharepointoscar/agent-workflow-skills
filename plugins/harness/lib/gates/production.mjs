@@ -321,6 +321,9 @@ function convertedOn(ask, settings) {
 /** Why a checkout with a file git converts back to the committed one cannot be judged (the orchestrator, under Bear's ruling of 2026-11-12). */
 const converts = ({ file, how }) => `the checkout converts files: ${named(file)} on disk is not the bytes the pinned commit holds, yet git reads it as the committed file, because it is told to convert it (${how.length > 0 ? how.map(named).join(', ') : 'by something the gate cannot name'}). A conversion can undo an edit, so it cannot be compared to the pinned commit. A checkout git converts files in (line endings, \`ident\`, \`working-tree-encoding\`) does not meet a pin, and a person decides.`
 
+/** Why a checkout git cannot list in one answer cannot be compared: `said` is the reason `run()` in `git.mjs` gave. */
+const tooLarge = (said) => `the checkout is too large to compare to the pinned commit: ${said}, so whether every file in it is as committed cannot be read. A checkout git cannot list in one answer does not meet a pin, and a person decides.`
+
 /**
  * The files in the work tree at `root` that are not as the commit of
  * `branch` has them, judged on an index the gate builds from that commit
@@ -377,6 +380,8 @@ function uncommittedAsPinned(root, branch) {
     return { files: [], cannot: converted === null ? null : converts(converted) }
   } catch (error) {
     if (error instanceof Unsure) throw error
+    // Too large is held as a filter is, once the remote has been asked, so a commit the remote does not hold is still refused.
+    if (error?.code === 'ENOBUFS') return { files: [], cannot: tooLarge(error.message) }
     throw new Unsure(`the gate could not build an index of its own from ${shown(commit)} to judge the tree on (${error.message}).`)
   } finally {
     if (made !== null) rmSync(made, { recursive: true, force: true })

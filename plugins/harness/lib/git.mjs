@@ -13,6 +13,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { shellWords, splitCommands } from './test-commands.mjs'
 
 const DEFAULT_WAIT_MS = 5000
+/** The most of one answer that is read: a listing of every file in a large checkout fits, and one larger is an answer the harness does not have. */
+const ANSWER_MAX_MIB = 64
 
 /** How long one git call may take: `HARNESS_GIT_TIMEOUT_MS`, or five seconds. */
 function waitMs() {
@@ -39,13 +41,22 @@ function waitMs() {
  * and `SSH_ASKPASS`), git says that it could not ask and exits. A credential
  * helper is not a prompt, and still answers. Only a call that reaches a
  * remote can want a password, so this changes nothing for one that does not.
+ *
+ * An answer longer than `ANSWER_MAX_MIB` is not read: git is stopped, and the
+ * error thrown has the code `ENOBUFS`, so a caller can say the answer was too
+ * large rather than that git failed.
  */
 function run(where, args) {
   const { cwd, env: added = {} } = where !== null && typeof where === 'object' ? where : { cwd: where }
   const wait = waitMs()
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, env: { ...process.env, ...added, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
+  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, maxBuffer: ANSWER_MAX_MIB * 1024 * 1024, env: { ...process.env, ...added, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
   if (done.error?.code === 'ENOENT') throw new Error('git could not be started: it is not on PATH')
   if (done.error?.code === 'ETIMEDOUT') throw new Error(`git ${args[0]} did not answer within ${wait} ms`)
+  if (done.error?.code === 'ENOBUFS') {
+    // Named by its command, not by the `-c` settings a caller put in front of it.
+    const command = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? args[0]
+    throw Object.assign(new Error(`git ${command} said more than the ${ANSWER_MAX_MIB} MiB the harness reads of one answer`), { code: 'ENOBUFS' })
+  }
   if (done.error) throw new Error(`git ${args[0]} could not be run: ${done.error.message}`)
   if (done.signal) throw new Error(`git ${args[0]} was stopped by ${done.signal}`)
   return { status: done.status, stdout: done.stdout.replace(/\r?\n$/, ''), stderr: done.stderr.trim() }
