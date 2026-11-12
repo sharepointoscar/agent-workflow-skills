@@ -12,9 +12,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
+import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
+import { sandboxedHook } from './root-owned.mjs'
 
-const STOP_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-stop.mjs')
+/** The rules hook for the end of a turn as the tests start it: the function `hooks/rules-stop.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
+const STOP_HOOK = sandboxedHook('rules-stop', ['lib', 'rules', 'hook.mjs'], 'rulesStopHook')
 const SESSION = '11111111-2222-4333-8444-555555555555'
 const AUTHOR = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid']
 

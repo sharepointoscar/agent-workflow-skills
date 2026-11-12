@@ -13,9 +13,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
+import { sandboxedHook } from './root-owned.mjs'
 
-const TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
+/** The rules hook for tool calls as the tests start it: the function `hooks/rules-tool.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
+const TOOL_HOOK = sandboxedHook('rules-tool', ['lib', 'rules', 'hook.mjs'], 'rulesToolHook')
 const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
 
 /** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
