@@ -12,8 +12,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { Work } from './helpers/check.mjs'
-import { FAILURES, LATER_SESSION, atTheLimit, edit, readRounds, roundsErrors, stop } from './helpers/rounds.mjs'
+import { FAILURES, LATER_SESSION, atTheLimit, beforeBash, edit, readRounds, roundsErrors, roundsFile, stop } from './helpers/rounds.mjs'
 
 test('a person keeps a task that reached the limit until they release it: a new session on it, a new subagent and a renamed branch are all still held, and shown both rounds', (t) => {
   const { box, repo } = atTheLimit(t)
@@ -42,4 +43,18 @@ test('a person can rely on the count never going down: putting the work back to 
   assert.deepEqual(rounds.map((each) => each.round), [1, 2, 3], 'the two rounds stay, and the change back is the third')
   assert.ok(edit(box, builder, 'src/total.mjs', { person: 'absent' }).held)
   assert.deepEqual(roundsErrors(box), [])
+})
+
+test('a person keeps a task at the limit held when its rounds file is damaged, and reads why once in the error log for each call that found it', (t) => {
+  const { box, builder } = atTheLimit(t)
+  assert.equal(beforeBash(box, builder, 'git status').denied, null, 'the rounds are up to date, and on disk')
+  writeFileSync(roundsFile(box), 'not json\n')
+
+  const third = edit(box, builder, 'src/total.mjs', { person: 'absent' })
+  assert.ok(third.held, 'the rounds are counted again from what QA recorded, so the third repair is still held')
+  assert.deepEqual(readRounds(box).rounds.map((each) => each.round), [1, 2], 'and written over the damaged file')
+  const logged = roundsErrors(box)
+  assert.equal(logged.length, 1, `one call that found the file damaged is one line in the error log: ${JSON.stringify(logged.map((entry) => entry.error))}`)
+  assert.match(logged[0].error, /not valid JSON/, 'the line says what is wrong with the file')
+  assert.match(logged[0].note, /counted again/, 'and what was done about it')
 })
