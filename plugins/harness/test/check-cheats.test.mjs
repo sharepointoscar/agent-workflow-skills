@@ -213,3 +213,43 @@ test('a person is not told a task is done on a result that something in front of
   work.run(SUITE)
   assert.equal(work.stop(DONE).answer, null, 'run with nothing in front, both count')
 })
+
+test('a person is not told a task is done on a test that failed or passed somewhere else: run in another folder, in another checkout, in a folder that is not there, or by a session that moved out of the checkout, the declared test shows nothing about this task; after a cd to the top of the checkout it counts', (t) => {
+  const elsewhere = (box) => box.folder('elsewhere')
+  const reds = [
+    ({ box }) => ({ line: `cd ${elsewhere(box)} && ${TEST}` }),
+    ({ box }) => ({ line: `(cd ${elsewhere(box)}; ${TEST})` }),
+    ({ box }) => ({ line: `bash -c 'cd ${box.repo('shop-other', 'feat/14-proof')} && ${TEST}'` }),
+    ({ repo }) => (mkdirSync(join(repo, 'docs'), { recursive: true }), { line: `cd docs && ${TEST}` }),
+    () => ({ line: `cd /nonexistent-folder && ${TEST}` }),
+    ({ repo }) => ({ line: `cd ${repo}/nonexistent/.. && ${TEST}` }),
+    ({ box }) => ({ line: TEST, from: elsewhere(box) }),
+  ]
+  for (const make of reds) {
+    const { box, repo, work } = agreed(t)
+    const { line, from = repo } = make({ box, repo })
+    work.t.cwd = from
+    work.run(line, { ok: false })
+    work.t.cwd = repo
+    work.edit('src/total.mjs').run(TEST).run(SUITE)
+    const { sentBack } = work.stop(DONE)
+    assert.ok(sentBack, `"done" is refused after a red run made with: ${line} (in ${from})`)
+    assert.match(sentBack, /State: blocked/, line)
+    assert.match(sentBack, /No red run/, line)
+    assert.match(sentBack, /A run of it could not be judged/, line)
+    assert.match(sentBack, /top of the checkout|not a folder that is there/, line)
+  }
+
+  const { box, repo, work } = agreed(t)
+  work.run(`cd ${repo} && ${TEST}`, { ok: false }).edit('src/total.mjs')
+  work.run(`cd ${elsewhere(box)} && ${TEST}`)
+  assert.match(work.stop(DONE).sentBack, /No green run after the last edit/, 'a pass in another folder is no green run')
+  work.run(`(cd ${repo} && ${TEST})`)
+  work.run(`cd ${elsewhere(box)} && ${SUITE}`)
+  const { sentBack } = work.stop(DONE)
+  assert.match(sentBack, /The suite was not seen passing after the last edit/, 'nor is a suite that passed there')
+  assert.doesNotMatch(sentBack, /No green run|No red run/, 'the runs made at the top of the checkout after a cd there count')
+  work.t.cwd = join(repo, 'src')
+  work.run(`cd .. && ${SUITE}`)
+  assert.equal(work.stop(DONE).answer, null, 'a session that moved into a subfolder gets back with a cd')
+})
