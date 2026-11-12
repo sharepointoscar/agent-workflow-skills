@@ -1420,7 +1420,7 @@ managed settings in:
 |---|---|
 | macOS | `/Library/Application Support/ClaudeCode/harness.json` |
 | Linux and WSL | `/etc/claude-code/harness.json` |
-| Windows | none: no gate can be softened and no repository pinned |
+| Windows | none: no gate or rule can be softened, no retry limit, backstop or round limit raised, and no repository pinned |
 
 ```json
 { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
@@ -1433,8 +1433,8 @@ rounds"). Every other settings file may only make those stricter.
 
 The path is fixed. No environment variable, argument or settings key moves it, `HARNESS_HOME`
 included, since an agent can set all of those. On Windows the hook has no owner and no mode to
-check a file by, so it reads no such file there, and every gate stays at least as strict as it
-ships.
+check a file by, so it reads no such file there: every gate and every rule stays at least as strict as
+it ships, and the retry limit, its backstop and the round limit never rise above theirs.
 
 To create the file, as root's and readable by everyone. `sudo` asks for your password: run these
 yourself, in a terminal, and never hand them to an agent:
