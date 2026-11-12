@@ -13,8 +13,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { BUILDER, callGraph, canStart, node, readGraphFile, reVerify, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
@@ -33,8 +33,11 @@ function passed(t) {
   return { box, repo, w13, commit, pass: readGraphFile(box, 'shop', '6').nodes[0].runs[0].passes[0] }
 }
 
-/** A person changes `file` in `dir` with an editor, outside any agent: no hook sees it. */
-const personWrites = (dir, file, text) => writeFileSync(join(dir, file), text)
+/** A person changes or adds `file` in `dir` with an editor, outside any agent: no hook sees it. */
+function personWrites(dir, file, text) {
+  mkdirSync(dirname(join(dir, file)), { recursive: true })
+  writeFileSync(join(dir, file), text)
+}
 
 test('a person can see when a passed task needs review: a file it owns changed after the commit it passed on, and it says which file and which commit', (t) => {
   const { box, repo, w13, commit, pass } = passed(t)
