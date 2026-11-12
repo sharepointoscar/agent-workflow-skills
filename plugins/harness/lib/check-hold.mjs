@@ -8,7 +8,7 @@
  */
 
 import { homedir } from 'node:os'
-import { isAbsolute, sep } from 'node:path'
+import { isAbsolute, join, sep } from 'node:path'
 import { DECLARED_IS_DATA, DECLARE_TOOL, checkDir, contractDigest, contractLines } from './check.mjs'
 import { commands } from './gates/commands.mjs'
 import { reach } from './gates/reach.mjs'
@@ -84,16 +84,73 @@ const WRITES = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', 
 const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'jq', 'grep', 'rg', 'wc', 'stat', 'ls', 'file', 'test', '[', 'echo', 'printf', 'diff', 'cmp', 'shasum', 'sha256sum', 'md5', 'md5sum', 'realpath', 'cd', 'pushd', 'popd', 'true'])
 const SHOWN_MAX = 300
 const PATH_MAX = 4096
-const shown = (text) => {
+/** A path or a command line as a person is shown it: one line, and not too long to read. */
+export const shown = (text) => {
   const line = String(text).replace(/\s+/g, ' ')
   return line.length > SHOWN_MAX ? `${line.slice(0, SHOWN_MAX - 1)}…` : line
 }
 
-/** Whether the absolute `path` leads to the folder the checks are kept in, or into it, by any way the path may be read. */
+/** Whether the absolute `path` leads to the folder `base` (what `reach()` gives for it), or into it, by any way the path may be read. */
 function leadsIn(path, base) {
   if (path.length > PATH_MAX) return false
   for (const name of reach(path).names) for (const dir of base.names) if (name === dir || name.startsWith(`${dir}/`)) return true
   return false
+}
+
+/**
+ * The path a call of a file tool names, when it leads to the folder `dir` or
+ * into it by any way it may be read, else `null`, as for any other tool.
+ * `cwd` is where a relative path starts. Used for the folder of the checks
+ * here, for the folder of the repair rounds, and for the work tree of a task
+ * (`lib/rounds-hold.mjs`).
+ */
+export function fileToolInto(tool, input, cwd, dir) {
+  const path = input?.[WRITES[tool]]
+  if (typeof path !== 'string' || path === '') return null
+  const base = reach(dir)
+  // `~` is the shell's to read, not a file tool's: both readings count.
+  const readings = path === '~' || path.startsWith('~/') ? [path, homedir() + path.slice(1)] : [path]
+  return readings.some((reading) => leadsIn(isAbsolute(reading) ? reading : `${cwd}/${reading}`, base)) ? path : null
+}
+
+/**
+ * Whether the Bash `line` may write into the folder `name` of the harness
+ * home: `check` for the checks, `rounds` for the repair rounds.
+ *
+ * A line is about the folder when it spells its path, when a word of one of
+ * its commands leads into it, or when a command runs inside it. Such a line
+ * may write there unless every program on it only reads and nothing is
+ * redirected: which program writes where is not read off a line, so a line
+ * that names the folder and could write is taken to write there.
+ *
+ * What is read is the line and nothing behind it: not a script, not a path
+ * made only when the line runs, and not a link to the folder under another
+ * name.
+ */
+export function commandInto(line, cwd, name) {
+  if (typeof line !== 'string' || !line.replace(/["'\\]/g, '').includes(name)) return false
+  const dir = join(harnessHome(), name)
+  const base = reach(dir)
+  const text = line.replace(/["']/g, '')
+  const user = homedir()
+  const spellings = [dir, `$HARNESS_HOME/${name}`, `\${HARNESS_HOME}/${name}`]
+  if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
+
+  const run = commands(line, cwd)
+  const leads = (command, word) => {
+    let path = word.replace(/^[^=/~]*=/, '')
+    if (path === '~' || path.startsWith('~/')) path = user + path.slice(1)
+    if (!path || /[$`]/.test(path) || (!isAbsolute(path) && !command.dirRead)) return false
+    return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
+  }
+  const about =
+    spellings.some((spelling) => text.includes(spelling)) ||
+    run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
+  if (!about) return false
+
+  const redirected = />/.test(text.replace(/\d*>&\d+|&?\d*>>?\s*\/dev\/null/g, ''))
+  const writer = run.find((command) => !READERS.has(command.program))
+  return redirected || Boolean(writer) || !run.length
 }
 
 /** What a person reads at the prompt of a call that would write where the checks are kept. */
@@ -112,53 +169,15 @@ function heldWrite(what, dir) {
  * `cwd` is where a relative path starts.
  */
 export function checkFileWrite(tool, input, cwd) {
-  const path = input?.[WRITES[tool]]
-  if (typeof path !== 'string' || path === '') return null
   const dir = checkDir(harnessHome())
-  const base = reach(dir)
-  // `~` is the shell's to read, not a file tool's: both readings count.
-  const readings = path === '~' || path.startsWith('~/') ? [path, homedir() + path.slice(1)] : [path]
-  if (!readings.some((reading) => leadsIn(isAbsolute(reading) ? reading : `${cwd}/${reading}`, base))) return null
-  return heldWrite(`${tool} ${shown(path)}`, dir)
+  const path = fileToolInto(tool, input, cwd, dir)
+  return path === null ? null : heldWrite(`${tool} ${shown(path)}`, dir)
 }
 
 /**
  * The words a person is shown when a Bash line may write into the folder of
- * the checks, or `null`.
- *
- * A line is about the folder when it spells its path, when a word of one of
- * its commands leads into it, or when a command runs inside it. Such a line
- * is held unless every program on it only reads and nothing is redirected:
- * which program writes where is not read off a line, so a line that names
- * the folder and could write is taken to write there.
- *
- * What is read is the line and nothing behind it: not a script, not a path
- * made only when the line runs, and not a link to the folder under another
- * name than `check`.
+ * the checks, or `null`. Which lines those are is `commandInto()`'s to say.
  */
 export function checkFileCommand(line, cwd) {
-  if (typeof line !== 'string' || !line.includes('check')) return null
-  const dir = checkDir(harnessHome())
-  const base = reach(dir)
-  const text = line.replace(/["']/g, '')
-  const user = homedir()
-  const spellings = [dir, '$HARNESS_HOME/check', '${HARNESS_HOME}/check']
-  if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
-
-  const run = commands(line, cwd)
-  const leads = (command, word) => {
-    let path = word.replace(/^[^=/~]*=/, '')
-    if (path === '~' || path.startsWith('~/')) path = user + path.slice(1)
-    if (!path || /[$`]/.test(path) || (!isAbsolute(path) && !command.dirRead)) return false
-    return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
-  }
-  const about =
-    spellings.some((spelling) => text.includes(spelling)) ||
-    run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
-  if (!about) return null
-
-  const redirected = />/.test(text.replace(/\d*>&\d+|&?\d*>>?\s*\/dev\/null/g, ''))
-  const writer = run.find((command) => !READERS.has(command.program))
-  if (!redirected && !writer && run.length) return null
-  return heldWrite(shown(line), dir)
+  return commandInto(line, cwd, 'check') ? heldWrite(shown(line), checkDir(harnessHome())) : null
 }
