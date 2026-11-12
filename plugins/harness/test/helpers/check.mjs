@@ -55,8 +55,11 @@ let serial = 0
  * there, in which Claude Code does not make the call. Returns `{ text,
  * isError, held }`: `held` is what the person was shown, or `null` when the
  * call was not held; `text` is `null` when the call never reached the server.
+ * `between` runs after the hook and before the call arrives, as something
+ * another agent does while the call waits at the prompt. With `hook: false`
+ * the hook is not run, as when hooks are turned off.
  */
-export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agentId = null, agentType = null, person = 'approves', hook = true } = {}) {
+export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agentId = null, agentType = null, person = 'approves', hook = true, between = null } = {}) {
   const toolUseId = `toolu_check_${process.pid}_${++serial}`
   let held = null
   if (hook) {
@@ -67,6 +70,7 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
     held = before.held
     if (held !== null && person !== 'approves') return { text: null, isError: false, held }
   }
+  between?.() // what happens while the call waits at the prompt
   const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId, progressToken: 2 } } }
   const { run, answer } = serve(box, cwd, [INITIALIZE, INITIALIZED, call], { server: CHECK_SERVER, env: PATIENT })
   assert.equal(run.status, 0, `the server exits 0 once its stdin is closed; stderr: ${run.stderr}`)
