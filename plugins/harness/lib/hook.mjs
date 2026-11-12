@@ -126,3 +126,15 @@ function print(text) {
   const bytes = Buffer.from(text, 'utf8')
   for (let sent = 0; sent < bytes.length; ) sent += writeSync(1, bytes, sent)
 }
+
+/**
+ * Hold a tool call until a person approves it. For `PreToolUse`, and one of
+ * the answers a handler run by `guard` returns. Claude Code asks the person in
+ * any permission mode, bypass included, and shows them `reason` in the prompt.
+ * In a run with nobody there to answer, the call is not made and the agent
+ * reads `reason` in place of a result. A refusal from another hook wins over
+ * this: Claude Code takes `deny` before `ask`.
+ */
+export function askToolCall(reason) {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }
+}
