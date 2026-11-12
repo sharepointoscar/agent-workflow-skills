@@ -270,3 +270,22 @@ test("the README says what Bear's rulings on #16 · [Task] Only a root-owned fil
   assert.doesNotMatch(unseen, /\*\*What the checkout's own git is told not to look at\.\*\*/)
   assert.doesNotMatch(unseen, /production command\s+spelled with a pattern the shell fills in \(`\.\/scripts\/deploy\.s\[h\] prod`/)
 })
+
+test("the README says, beside the other limits of a pin, what Bear's ruling of 2026-11-12 on #16 · [Task] Only a root-owned file can soften an approval gate changed: under a pin a checkout that uses filters cannot be compared to the pinned commit and is held, a Git LFS checkout among them, in the words the hook uses", () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
+  const pinning = PART.slice(PART.indexOf('\n**Pinning production.**'), PART.indexOf('\n**Changing a gate.**'))
+  const limits = pinning.slice(pinning.indexOf('\nWhat listing a command in a pin costs:\n'))
+  const said = (text, words, what) => assert.ok(text.includes(words), `${what}: "${words}"`)
+
+  assert.match(limits, /\n- \*\*A checkout that uses filters\.\*\*/, 'a limit of its own, beside the others')
+  for (const words of ['the checkout uses filters', 'so it cannot be compared to the pinned commit']) {
+    said(limits, words, 'the README quotes the hook')
+    said(production, words, 'as the production gate says it')
+  }
+  for (const words of ['`filter.<name>.clean`', '`filter.<name>.process`', '`.git/info/attributes`', '`.gitattributes`', 'Git LFS', 'held for a person', 'never starts the filter', 'still refused']) said(limits, words, 'what makes a filter, and what the gate does')
+
+  // Under a pin a filter no longer gets an edit through; with nothing pinned it still does, and the README says so.
+  assert.doesNotMatch(unseen, /A filter that hands git the committed bytes makes an edited file read as\s+unchanged, and the pinned command runs with the edit/)
+  said(unseen, 'With nothing pinned, a filter', 'what a filter still hides')
+})
