@@ -20,10 +20,17 @@
  */
 
 import { existsSync } from 'node:fs'
-import { TOOL_PREFIX, graphDir } from '../lib/graph.mjs'
+import { isAbsolute, resolve } from 'node:path'
+import { DECLARED_IS_DATA, quoted } from '../lib/check.mjs'
+import { writesOf } from '../lib/check-evidence.mjs'
+import { REOPEN_TOOL, TOOL_PREFIX, graphDir, graphLabel, nodeLabel, short } from '../lib/graph.mjs'
+import { ownersOf } from '../lib/graph-state.mjs'
 import { harnessHome } from '../lib/home.mjs'
-import { guard, pass } from '../lib/hook.mjs'
+import { denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
+
+/** The tools that write a file, and the argument that names it. */
+const FILE_TOOLS = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' }
 
 const textOf = (value) => (typeof value === 'string' && value ? value : null)
 
@@ -43,11 +50,49 @@ function beforeGraphTool(input) {
   return pass()
 }
 
+/**
+ * The files the call writes, as absolute paths: the file a file tool is
+ * handed, or what a Bash line spells out a write to (`writesOf()`). A file a
+ * script or a generator changes without the line naming it is not seen here;
+ * it is found when the node's files are compared with the commit it passed on.
+ */
+function targetsOf(input) {
+  const cwd = textOf(input.cwd)
+  const args = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  if (Object.hasOwn(FILE_TOOLS, input.tool_name)) {
+    const path = textOf(args[FILE_TOOLS[input.tool_name]])
+    if (!path) return []
+    if (isAbsolute(path)) return [path]
+    return cwd ? [resolve(cwd, path)] : []
+  }
+  if (input.tool_name === 'Bash' && textOf(args.command)) return writesOf(args.command, cwd)
+  return []
+}
+
+/** What the agent is told when the file it would change belongs to a node that passed. */
+function frozen({ record, node, pass: passed, file }) {
+  return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}). A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
+}
+
+/** Before an edit, a write or a command: refuse one that changes a file a passed node owns. */
+function beforeWrite(input) {
+  const targets = targetsOf(input)
+  if (!targets.length) return pass()
+  const cache = new Map()
+  for (const target of targets) {
+    for (const owner of ownersOf(harnessHome(), target, cache)) {
+      if (owner.state === 'passed') return denyToolCall(frozen(owner))
+    }
+  }
+  return pass()
+}
+
 guard('graph', (input) => {
   if (input.hook_event_name !== 'PreToolUse') return pass()
   const tool = typeof input.tool_name === 'string' ? input.tool_name : ''
   if (tool.startsWith(TOOL_PREFIX)) return beforeGraphTool(input)
   // No graph is kept anywhere: nothing can be owned, and git is not asked.
   if (!existsSync(graphDir(harnessHome()))) return pass()
-  return pass()
+  if (!Object.hasOwn(FILE_TOOLS, tool) && tool !== 'Bash') return pass()
+  return beforeWrite(input)
 })

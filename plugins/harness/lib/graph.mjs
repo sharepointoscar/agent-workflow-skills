@@ -34,6 +34,12 @@ export const GRAPH_SCHEMA = 'harness-graph/1'
 export const TOOL_PREFIX = 'mcp__plugin_harness_graph__'
 export const DECLARE_TOOL = `${TOOL_PREFIX}declare`
 export const SHOW_TOOL = `${TOOL_PREFIX}show`
+export const START_TOOL = `${TOOL_PREFIX}start`
+export const PASS_TOOL = `${TOOL_PREFIX}pass`
+export const REOPEN_TOOL = `${TOOL_PREFIX}reopen`
+
+/** A commit as it is named to a person. */
+export const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 7) : 'none')
 
 export const NODES_MAX = 50
 export const TITLE_MAX = 120
@@ -246,6 +252,7 @@ export function declareGraph(file, { ctx, task }, nodes, by, now = new Date().to
     if (open && open.nodes.length === merged.length && open.nodes.every((node, at) => shapeOf(node) === shapeOf(merged[at]))) return { record: open, outcome: 'same' }
     const record = {
       schema: GRAPH_SCHEMA,
+      revision: (existing?.revision ?? 0) + 1,
       task: task.key,
       issue: task.issue,
       repo: ctx.name,
@@ -261,24 +268,56 @@ export function declareGraph(file, { ctx, task }, nodes, by, now = new Date().to
   })
 }
 
+/** A change that was checked against a graph that has changed since. */
+export class ChangedGraph extends Error {}
+
+/**
+ * Change the graph in `file` under its lock. `revision` is the revision of
+ * the graph the change was checked against, outside the lock: a graph that
+ * has changed since is left as it is, and `ChangedGraph` is thrown.
+ * `apply(record, now)` changes the record in place and returns what the call
+ * answers.
+ */
+export function changeGraph(file, revision, apply, now = new Date().toISOString()) {
+  return withLock(file, () => {
+    const record = readGraph(file)
+    if (!record || (record.revision ?? 0) !== revision) throw new ChangedGraph('the task graph changed while the call was being checked')
+    const answer = apply(record, now)
+    record.revision = revision + 1
+    record.updated_at = now
+    writeJsonAtomic(file, record)
+    return answer
+  })
+}
+
+/** The last run of `node`, or `null` before its first. */
+export const lastRun = (node) => node.runs.at(-1) ?? null
+
+/** The pass that stands for `node`: the last pass of its last run, or `null`. */
+export const standingPass = (node) => lastRun(node)?.passes.at(-1) ?? null
+
 /** The state of `node` as its runs record it (see the top of this file). */
 export function recordedState(node) {
-  const run = node.runs.at(-1)
+  const run = lastRun(node)
   if (!run) return 'waiting'
   if (run.passes.length) return 'passed'
   if (run.failed) return 'failed'
   return 'running'
 }
 
+/** The node of `record` for `issue`, or `null`. */
+export const nodeIn = (record, issue) => record.nodes.find((node) => node.issue === issue) ?? null
+
 /**
  * Where every node of the graph `record` stands: `{ nodes, startable }`.
  * Each of `nodes` is `{ node, state, waitingFor }`, where `waitingFor` are
  * the tasks it depends on that have not passed. `startable` are the nodes
  * that can start now: waiting, reopened or failed, with every task they
- * depend on passed.
+ * depend on passed. `stateOf` gives the state of a node: by default as its
+ * runs record it.
  */
-export function graphView(record) {
-  const states = new Map(record.nodes.map((node) => [node.issue, recordedState(node)]))
+export function graphView(record, stateOf = recordedState) {
+  const states = new Map(record.nodes.map((node) => [node.issue, stateOf(node)]))
   const nodes = record.nodes.map((node) => {
     const state = states.get(node.issue)
     const waitingFor = node.depends_on.filter((issue) => states.get(issue) !== 'passed')
@@ -301,7 +340,11 @@ export function renderGraph(record, view) {
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
   const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
   for (const { node, state } of view.nodes) {
+    const run = lastRun(node)
+    const pass = standingPass(node)
     lines.push(`${nodeLabel(node)}: ${state}`)
+    if (state === 'running') lines.push(`  started ${run.started.at}`)
+    if (pass) lines.push(`  passed on commit ${short(pass.commit)}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
     lines.push(`  label ${node.label}: requires ${listed(requiredBy(node.label))}`)
     lines.push(`  owns ${node.files.map(quoted).join(', ')}`)
     lines.push(`  depends on ${node.depends_on.length ? named(node.depends_on) : 'nothing'}`)
