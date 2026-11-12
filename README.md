@@ -1631,8 +1631,8 @@ person's approval of them leaves were tested with the transcript shape seen live
 
 **Things that look wrong and aren't.**
 
-- An edit to a passed task's file through a script, a generator or `git checkout` goes ahead. The
-  hook reads only the writes a line spells out. The task then shows `needs_review`, naming the file.
+- An edit to a passed task's file through a script or a generator goes ahead. The hook reads only
+  the writes a line spells out. The task then shows `needs_review`, naming the file.
 - A task stays `passed` after its branch was deleted. Its files are compared with the branch, and
   with no branch nothing can be compared.
 - `show` says `Not closed` or that a reopen `does not count`. The transcript does not show a person
