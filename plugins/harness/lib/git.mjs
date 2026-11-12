@@ -21,7 +21,11 @@ function waitMs() {
 }
 
 /**
- * Run git in `cwd` and return `{ status, stdout, stderr }`.
+ * Run git in `cwd` and return `{ status, stdout, stderr }`. `cwd` may also
+ * be `{ cwd, env }`, with `env` the variables to add for this one call
+ * (`GIT_INDEX_FILE` for an index of the caller's own). They cannot change
+ * the language git answers in or let it ask for a password: those are set
+ * after them.
  *
  * Throws when git gave no answer at all: it is not installed, it did not
  * finish in time, or it was killed. Silence is never read as an answer, or a
@@ -36,9 +40,10 @@ function waitMs() {
  * helper is not a prompt, and still answers. Only a call that reaches a
  * remote can want a password, so this changes nothing for one that does not.
  */
-function run(cwd, args) {
+function run(where, args) {
+  const { cwd, env: added = {} } = where !== null && typeof where === 'object' ? where : { cwd: where }
   const wait = waitMs()
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
+  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, env: { ...process.env, ...added, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
   if (done.error?.code === 'ENOENT') throw new Error('git could not be started: it is not on PATH')
   if (done.error?.code === 'ETIMEDOUT') throw new Error(`git ${args[0]} did not answer within ${wait} ms`)
   if (done.error) throw new Error(`git ${args[0]} could not be run: ${done.error.message}`)
@@ -49,7 +54,7 @@ function run(cwd, args) {
 /**
  * Run git in `cwd`. Returns its output without the trailing newline, or `null`
  * when git exits non-zero (which is how git answers "no" to most questions).
- * Throws when git gave no answer at all.
+ * Throws when git gave no answer at all. `cwd` may be `{ cwd, env }`: see `run`.
  */
 export function git(cwd, ...args) {
   const { status, stdout } = run(cwd, args)

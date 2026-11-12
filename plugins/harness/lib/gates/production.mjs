@@ -66,14 +66,18 @@
  * before the line runs: a tracked file that is changed, staged or removed
  * counts, and so does a new file the repository does not ignore, because a
  * build takes its files from the disk and not from the branch. An ignored
- * file does not count. What a script, a Makefile target or a CI job goes on
- * to run is not seen; list the command a person types.
+ * file does not count. Under a pin it is judged on an index the gate builds
+ * from the pinned commit, not on the checkout's own, and only a `.gitignore`
+ * that commit holds can make a file not count: see `uncommittedAsPinned`.
+ * What a script, a Makefile target or a CI job goes on to run is not seen;
+ * list the command a person types.
  */
 
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { git, gitOrWhy } from '../git.mjs'
+import { harnessHome } from '../home.mjs'
 import { mayBe, oneWord, shown as asTyped } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
@@ -177,6 +181,11 @@ function uncommitted(root) {
   // Every choice is spelled out, so a person's own git settings (`status.showUntrackedFiles`, `diff.ignoreSubmodules`) cannot hide a file.
   const listed = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none')
   if (listed === null) throw new Unsure('git could not say whether the tree holds work that is not committed.')
+  return statusFiles(listed)
+}
+
+/** The files `git status --porcelain=v1 -z` names. */
+function statusFiles(listed) {
   const files = []
   const entries = listed.split('\0')
   for (let i = 0; i < entries.length; i += 1) {
@@ -186,6 +195,63 @@ function uncommitted(root) {
     if (/[RC]/.test(entries[i].slice(0, 2))) i += 1
   }
   return files
+}
+
+/**
+ * What git is told for every question asked on the gate's own index: to read
+ * every file rather than trust what it noted of it before, to start no
+ * program the checkout names to watch the files, and to keep no index of its
+ * own beside it. The checkout's settings could otherwise have git take a
+ * changed file for unchanged.
+ */
+const READ_EVERY_FILE = ['core.fsmonitor=false', 'core.untrackedCache=false', 'core.ignoreStat=false', 'core.checkStat=default', 'core.trustctime=true', 'core.sparseCheckout=false', 'index.sparse=false'].flatMap((setting) => ['-c', setting])
+
+/**
+ * The files in the work tree at `root` that are not as the commit of
+ * `branch` has them, judged on an index the gate builds from that commit
+ * (Bear's ruling, 2026-11-11). `offRemote` then holds that commit to the one
+ * the pinned remote has, so when a pinned command runs it is the pinned
+ * commit. `null` when the branch holds no commit: `offRemote` says so.
+ *
+ * The checkout's own index is not asked. Git can be told there to skip a
+ * file (`--skip-worktree`), to take it as unchanged (`--assume-unchanged`),
+ * or to trust a size and a time an edit can put back, and it then calls a
+ * changed file unchanged. The gate's index is built fresh, in a temporary
+ * file under the harness home that is removed after, so git reads every file
+ * once. New files count unless a `.gitignore` the commit holds ignores them:
+ * the checkout's `.git/info/exclude` and `core.excludesFile` are not read,
+ * and a `.gitignore` nobody committed, in a folder git looks into, counts as
+ * a new file itself. A tracked `.gitignore` that was changed is a changed
+ * file, so the ones read are the ones committed. Throws `Unsure` when git
+ * cannot say.
+ */
+function uncommittedAsPinned(root, branch) {
+  const commit = git(root, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)
+  if (commit === null) return null
+  let made = null
+  try {
+    const scratch = join(harnessHome(), 'scratch')
+    mkdirSync(scratch, { recursive: true, mode: 0o700 })
+    made = mkdtempSync(join(scratch, 'index-'))
+    const own = { cwd: root, env: { GIT_INDEX_FILE: join(made, 'index') } }
+    const ask = (...args) => {
+      const said = git(own, ...READ_EVERY_FILE, ...args)
+      if (said === null) throw new Unsure(`git could not say, on an index built from ${shown(commit)}, whether the tree holds work that is not committed.`)
+      return said
+    }
+    ask('read-tree', commit)
+    const files = statusFiles(ask('status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'))
+    const entries = (listed) => listed.split('\0').filter(Boolean)
+    files.push(...entries(ask('ls-files', '-z', '--others', '--directory', '--exclude-per-directory=.gitignore')))
+    // A `.gitignore` nobody committed that hides what is beside it, or itself. One inside an ignored folder is folded into it.
+    files.push(...entries(ask('ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-per-directory=.gitignore', '--', ':(glob)**/.gitignore')).filter((entry) => !entry.endsWith('/')))
+    return [...new Set(files)]
+  } catch (error) {
+    if (error instanceof Unsure) throw error
+    throw new Unsure(`the gate could not build an index of its own from ${shown(commit)} to judge the tree on (${error.message}).`)
+  } finally {
+    if (made !== null) rmSync(made, { recursive: true, force: true })
+  }
 }
 
 /** A file's name, fit to be quoted on one line: it is text from the repository, so it is cut short and nothing in it can end the quote. */
@@ -358,10 +424,9 @@ function replaced(root, pin) {
   return `this checkout holds replacements (\`refs/replace/\`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote ${pin.key} holds says nothing of the files here. Take them out (\`git replace -d\`), then run the production command again`
 }
 
-/** What in the tree at `root` is not committed, as a sentence, or `null` when everything is. */
-function notCommitted(root) {
-  const files = uncommitted(root)
-  if (!files.length) return null
+/** What in the tree at `root` is not committed, as a sentence, or `null` when everything is. `files` are the files that are not. */
+function notCommitted(root, files = uncommitted(root)) {
+  if (!files?.length) return null
   const more = files.length - FILES_NAMED_MAX
   return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
@@ -387,7 +452,7 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
   if (pins.state === 'pins') {
     // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
     const { pin, refusal } = pinOf(root, branch, pins)
-    return refusal ?? replaced(root, pin) ?? notCommitted(root) ?? offRemote(root, branch, pin, pins.file)
+    return refusal ?? replaced(root, pin) ?? notCommitted(root, uncommittedAsPinned(root, branch)) ?? offRemote(root, branch, pin, pins.file)
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
   if (off) return off
