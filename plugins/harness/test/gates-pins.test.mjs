@@ -25,11 +25,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import * as asker from '../lib/git.mjs'
 import { pinsOf, remoteKey } from '../lib/gates/pins.mjs'
 import { readRootSettings } from '../lib/gates/root-settings.mjs'
 import { SANDBOXED_GATES_HOOK, rootFile, writeRootFile } from './gates-root-owned.mjs'
@@ -377,7 +378,7 @@ test('when the pinned remote gives no answer, a production command is refused, a
   const gone = decide(box, repo, DEPLOY)
   assert.equal(gone.refused, true, `refused, not held and not run: ${gone.reason}`)
   assert.match(gone.reason, /^Refused by the harness: this command was not run\./)
-  assert.ok(gone.reason.includes(`the pinned remote ${key} gave no answer (git could not read from it: it cannot be reached from here, or this account may not read it)`), gone.reason)
+  assert.ok(gone.reason.includes(`the pinned remote ${key} gave no answer (git said: \`fatal: '${origin}' does not appear to be a git repository\`)`), `in git's own words: ${gone.reason}`)
   assert.match(gone.reason, /a production command runs only from the commit the pinned remote itself holds/)
   renameSync(`${origin}.away`, origin)
   assert.equal(decide(box, repo, DEPLOY).silent, true, 'back, it answers, and the command runs')
@@ -432,6 +433,55 @@ test('when the pinned remote gives no answer, a production command is refused, a
   const honest = decide(box, repo, DEPLOY)
   assert.equal(honest.refused, true)
   assert.ok(honest.reason.includes(`\`main\` is at ${at(box, repo)} here, and the pinned remote ${key} has \`main\` at ${at(box, origin, 'main')}`), honest.reason)
+})
+
+test('the shared git asker says why git answered no, in the words git used, and gives the callers it had what it gave them before', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('plain')
+  assert.deepEqual(asker.gitOrWhy(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), { out: 'main', said: '' }, 'an answer, and nothing to say about it')
+  const no = asker.gitOrWhy(repo, 'rev-parse', '--verify', 'refs/heads/absent')
+  assert.equal(no.out, null, 'git answered no')
+  assert.equal(no.said, 'fatal: Needed a single revision', 'and this is what it said')
+  assert.equal(asker.git(repo, 'rev-parse', '--verify', 'refs/heads/absent'), null, 'a caller that only wants the answer still gets only the answer')
+  assert.equal(asker.git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
+})
+
+test('a pinned remote that wants a password is never let ask for one, on the terminal or through a program, and the refusal quotes what git itself said: on one line, without the name and the token the address logs in with', async (t) => {
+  const box = sandbox(t)
+  const { repo } = deployable(box, 'shop')
+  // A real server on this machine that answers every request with "who are you?".
+  const script = join(box.root, 'wants-a-password.mjs')
+  write(script, "import { createServer } from 'node:http'\nconst server = createServer((request, response) => {\n  response.writeHead(401, { 'WWW-Authenticate': 'Basic realm=\"shop\"' })\n  response.end()\n})\nserver.listen(0, '127.0.0.1', () => console.log(server.address().port))\n")
+  const server = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => server.kill())
+  const [said] = await once(server.stdout, 'data')
+  const port = String(said).trim()
+  const address = `http://127.0.0.1:${port}/shop.git`
+  const key = `127.0.0.1:${port}/shop`
+  box.git(repo, 'remote', 'set-url', 'origin', address)
+
+  // A program that answers for the person when git wants a password, and notes that it was asked. Git is pointed at it the
+  // three ways it can be: the checkout's own settings, and the two variables a terminal or an editor sets.
+  const asked = join(box.root, 'asked-for-a-password')
+  const askpass = join(box.root, 'askpass.sh')
+  write(askpass, `#!/bin/sh\necho asked >> "${asked}"\necho someone\n`)
+  chmodSync(askpass, 0o755)
+  box.git(repo, 'config', 'core.askPass', askpass)
+  writeRootFile(box, pin(address))
+  const wanted = decide(box, repo, DEPLOY, { GIT_ASKPASS: askpass, SSH_ASKPASS: askpass })
+  assert.equal(wanted.refused, true, `refused, not run: ${wanted.reason}`)
+  assert.equal(existsSync(asked), false, 'nobody, and no program, was asked for a password')
+  assert.ok(wanted.reason.includes(`the pinned remote ${key} gave no answer (git said: \`fatal: could not read Username for 'http://127.0.0.1:${port}': terminal prompts disabled\`)`), wanted.reason)
+  assert.match(wanted.reason, /a production command runs only from the commit the pinned remote itself holds/)
+
+  // The address in the root-owned file logs in with a name and a token, and the server turns them down. Git says so, and
+  // neither is shown: the address is for git, and the refusal names the remote without them.
+  writeRootFile(box, pin(`http://someone:ghp_notARealToken@127.0.0.1:${port}/shop.git`))
+  const turnedDown = decide(box, repo, DEPLOY)
+  assert.equal(turnedDown.refused, true, turnedDown.reason)
+  assert.ok(turnedDown.reason.includes(`the pinned remote ${key} gave no answer (git said: \`fatal: Authentication failed for 'http://127.0.0.1:${port}/shop.git/'\`)`), turnedDown.reason)
+  assert.doesNotMatch(turnedDown.reason, /someone|ghp_notARealToken/)
+  assert.equal(existsSync(asked), false)
 })
 
 test('a repository cannot be kept out of the pins by what a copy of it holds: once the root-owned file pins any repository, a production command of one it does not pin is refused, naming what is pinned', (t) => {
