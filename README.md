@@ -632,7 +632,10 @@ line.
   line of a subagent's own brief; for a subagent with none of its own that works in its session's
   work tree, the line of the session's first prompt; for the session's own agent, that line. The
   line outranks the branch. With no line, the calling agent's directory names it. The line the tool
-  answers names the task it recorded under: an issue by its number, a feature by its feature number
+  answers names the task it recorded under: an issue by its number and the title the record holds,
+  quoted as the data it is (`issue #41 · "Rename the receipt command"`), never by the number alone,
+  and when the record holds no title the answer says so and why in words; a feature by its feature
+  number
   (a branch such as `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of
   that feature, and the record says it is filed under the feature number), anything else by its
   branch.

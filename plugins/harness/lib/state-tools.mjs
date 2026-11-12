@@ -14,7 +14,7 @@
 
 import { harnessHome, logError } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
-import { KINDS, NOTE_MAX, RECORD_TOOL, RESOLVABLE, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, checkText, readState, record, renderState, resolveEntry, statePath, taskLabel } from './state.mjs'
+import { KINDS, NOTE_MAX, RECORD_TOOL, RESOLVABLE, RefusedInput, STEP, TEXT_MAX, TOOL_PREFIX, UnreadableState, checkText, issueAsData, readState, record, renderState, resolveEntry, statePath, taskLabel } from './state.mjs'
 import { lookUpIssue } from './state-issue.mjs'
 import { takeTicket } from './state-tickets.mjs'
 
@@ -129,6 +129,26 @@ function whereFor(caller, tool) {
   return { ctx, task, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), file: statePath(harnessHome(), ctx.name, task.key) }
 }
 
+/**
+ * How an answer names the task: an issue never by its number alone. With
+ * the record `state`, the stored title follows the number, quoted as the
+ * data it is, or the words that say why it is not known. With no record
+ * given, the one in the file is read for it, and an answer about a task with
+ * no record, or with one that cannot be read, says that in words instead. A
+ * feature and a branch are named as they are.
+ */
+function taskNamed(where, state = null) {
+  if (where.task.issue === null) return where.label
+  if (state) return `${where.label}${issueAsData(state).titled}`
+  try {
+    const stored = readState(where.file)
+    return stored ? taskNamed(where, stored) : `${where.label} (its title is not known: no state is recorded for it yet)`
+  } catch (error) {
+    if (!(error instanceof UnreadableState)) throw error
+    return `${where.label} (its title is not known: the state file that holds it could not be read)`
+  }
+}
+
 /** Whether the record in `file` holds nothing of its issue yet: none started, one that cannot be read, or one written before titles were kept. */
 function knowsNothingOfIssue(file) {
   try {
@@ -142,7 +162,8 @@ function knowsNothingOfIssue(file) {
 
 /** Set the step or add an entry, and say in one line what happened. */
 function recordFor(caller, { kind, text }) {
-  const { ctx, task, label, file } = whereFor(caller, 'record')
+  const where = whereFor(caller, 'record')
+  const { ctx, task, file } = where
   let done
   try {
     checkText(kind, text) // a text that is refused asks GitHub nothing
@@ -152,33 +173,36 @@ function recordFor(caller, { kind, text }) {
   } catch (error) {
     if (error instanceof RefusedInput) throw new Refusal(error.message)
     // A write that could not be made, such as a blocked lock, is said in a sentence that names the task.
-    throw new Refusal(`Nothing was recorded for ${label} in ${ctx.name}: ${error.message}`)
+    throw new Refusal(`Nothing was recorded for ${taskNamed(where)} in ${ctx.name}: ${error.message}`)
   }
+  const told = taskNamed(where, done.state)
   const lines = []
   if (done.setAside) {
     logError('state', new Error(`the state file could not be read (${done.setAside.reason}) and was set aside`), { file, set_aside: done.setAside.path })
-    lines.push(`The state file of ${label} could not be read (${done.setAside.reason}). It was kept as ${done.setAside.path} and a new record was started.`)
+    lines.push(`The state file of ${told} could not be read (${done.setAside.reason}). It was kept as ${done.setAside.path} and a new record was started.`)
   }
   const what = kind === STEP ? 'Step set' : KINDS[kind].recorded
-  lines.push(done.changed ? `${what} for ${label} in ${ctx.name}.` : `Already recorded for ${label} in ${ctx.name}: nothing changed.`)
+  lines.push(done.changed ? `${what} for ${told} in ${ctx.name}.` : `Already recorded for ${told} in ${ctx.name}: nothing changed.`)
   return { text: lines.join('\n'), isError: false }
 }
 
 /** Mark an entry resolved, and say in one line what happened. */
 function resolveFor(caller, { kind, entry, note }) {
-  const { ctx, task, label, file } = whereFor(caller, 'resolve')
+  const where = whereFor(caller, 'resolve')
+  const { ctx, task, file } = where
   let done
   try {
     done = resolveEntry(file, { ctx, task }, { kind, entry, note })
   } catch (error) {
     if (error instanceof RefusedInput) throw new Refusal(error.message)
-    if (error instanceof UnreadableState) throw new Refusal(`The state file of ${label} in ${ctx.name} could not be read: ${error.message}, so nothing was resolved. Tell the person; the file is ${file}`)
+    if (error instanceof UnreadableState) throw new Refusal(`The state file of ${taskNamed(where)} in ${ctx.name} could not be read: ${error.message}, so nothing was resolved. Tell the person; the file is ${file}`)
     throw error
   }
+  const told = taskNamed(where, done.state)
   const { one, many } = KINDS[kind]
-  if (!done.found) throw new Refusal(`${sentence(label)} in ${ctx.name} has ${done.count ? `${done.count} ${done.count === 1 ? one : many}` : `no ${many}`}, so there is no ${one} ${entry}. Nothing was resolved.`)
-  if (!done.changed) return { text: `${sentence(one)} ${entry} of ${label} in ${ctx.name} was already resolved (${done.entry.resolved.resolved_at}): nothing changed.`, isError: false }
-  return { text: `${sentence(one)} ${entry} resolved for ${label} in ${ctx.name}.`, isError: false }
+  if (!done.found) throw new Refusal(`${sentence(told)} in ${ctx.name} has ${done.count ? `${done.count} ${done.count === 1 ? one : many}` : `no ${many}`}, so there is no ${one} ${entry}. Nothing was resolved.`)
+  if (!done.changed) return { text: `${sentence(one)} ${entry} of ${told} in ${ctx.name} was already resolved (${done.entry.resolved.resolved_at}): nothing changed.`, isError: false }
+  return { text: `${sentence(one)} ${entry} resolved for ${told} in ${ctx.name}.`, isError: false }
 }
 
 /** The whole record as a person reads it. GitHub is not asked. */
