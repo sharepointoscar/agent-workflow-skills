@@ -1347,10 +1347,24 @@ code, run it green, run the suite.
 **A person agrees to it.** A declared check is a proposal. `mcp__plugin_harness_check__agree`
 takes no arguments and is held at Claude Code's approval prompt, in any permission mode, with the
 contract in front of the person. Only their approval there agrees to it. What is recorded is
-`a person, at the approval prompt`, the session and the time: no name and no account. In a run with
-nobody there the call is not made, and the check stays a proposal (seen live on 2.1.311, headless,
-`--permission-mode bypassPermissions`). Work that starts before agreement is not refused; "done"
-is.
+`a person, at the approval prompt`, the session, the time and the tool call they approved: no name
+and no account. In a run with nobody there the call is not made, and the check stays a proposal
+(seen live on 2.1.311, headless, `--permission-mode bypassPermissions`). Work that starts before
+agreement is not refused; "done" is.
+
+An agreement counts only when the transcript shows that a person approved that one call at the prompt.
+It is checked every time the agreement is read: at Stop, by `verify` and `show`, and for the
+receipt. What the transcript records for an `agree` call a person approved at the prompt was seen
+in an interactive Claude Code 2.1.311 session on 2026-11-12: the line that holds the result of the
+call has a `permissionDecision` with `"decision":"accept"`, `"source":"user_temporary"` and
+`"grantScope":"once"`. A call the permission mode or the classifier let through has
+`"source":"config"` there, and a person's refusal `"source":"user_reject"`. So an agreement counts
+only with `decision` `accept`, a `source` that starts with `user` and is not `user_reject`, and
+`grantScope` `once`, and only for a call of the agree tool, or of `declare` for a check replaced or
+started over. Anything else, a call the transcripts do not hold, or an agreement that names no call
+leaves the check `proposed`, and `show` and the refusal of "done" say which. An `agree` call held
+with nobody there and then replayed to the check server by hand is stored by the server and counts
+for nothing; the person can still agree at the prompt.
 
 **After agreement an agent cannot change it.** A second `declare` with another contract is held at
 the same prompt, with the agreed check and the replacement side by side; approved, the new one is
@@ -1488,8 +1502,9 @@ branch is not checked out). The summary says it after the tests:
 ```
 
 `- Check: none declared` for a task with no check. A session that starts on a task with a check is
-told so in one line beside the recorded state: that it has one, whether a person agreed, and that
-`mcp__plugin_harness_check__show` shows it. Nothing an agent declared is put into that line.
+told so in one line beside the recorded state: that it has one, whether it is recorded as agreed by
+a person, and that `mcp__plugin_harness_check__show` shows it. Nothing an agent declared is put
+into that line.
 
 **What it cannot see.**
 
@@ -1510,19 +1525,17 @@ told so in one line beside the recorded state: that it has one, whether a person
 - A program that writes into the `check` folder without naming it on its command line, or a link
   to the folder under another name, is not held. The file is a record, not a lock: whoever can run
   any program as the person can write it.
-- An `agree` call that is held and not approved leaves the hook's note of it on disk until a later
-  call sweeps it, ten minutes old at the least. The plugin's own check server, run by hand with
-  the id of that call, is answered as if the person had approved, and the check is stored as
-  agreed by a person.
+- The transcripts are read as Claude Code wrote them. A line put into a transcript file by anything
+  else, an approval or a run, is read like one Claude Code wrote.
 - The hold at the prompt is Claude Code's. A session with hooks turned off (`disableAllHooks`)
   holds nothing, and then the tools refuse every call, because no hook said who is calling.
 
 **Not yet seen live.** These are built from the hooks reference and the tests, and wait for a
 session with a person at the prompt:
 
-- What the transcript records for an `agree` call a person approved at the prompt. The agreement
-  is recorded by the server from the hook's ticket; cross-checking it against the transcript's own
-  record of the approval is left until that record has been seen.
+- What the transcript records for a person's "always allow" grant of the agree or declare tool:
+  the source value of an "always allow" grant has not been seen, and such a grant must not count.
+  So only `grantScope: "once"` is accepted until another value is seen and ruled on.
 - Whether a permission rule that allows the check tools outright keeps the hook's hold at the
   prompt.
 - `verify` looking up its `evidence` tool call in a live subagent's transcript.
@@ -1541,6 +1554,9 @@ session with a person at the prompt:
 - `show` says `blocked` after a red run and a green run. The red run came after the first edit to a
   declared file, or the very first run passed.
 - A verified task reads `needs_review` after a commit. Results are recorded against a commit.
+- `show` says `proposed` although the check file holds an agreement. The transcripts do not show a
+  person approving the call that made it, and the line `Not agreed by a person` says why. A person
+  agrees at the prompt again.
 
 ### Settings
 
