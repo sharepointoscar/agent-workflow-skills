@@ -10,7 +10,9 @@
  * `origin` is a pinned remote, on the pinned branch, at the very commit the
  * pinned remote holds when the gate asks it, with everything committed.
  * Which branch a copy calls its default, where a copy says it came from and
- * what a checkout remembers of its remote no longer decide anything.
+ * what a checkout remembers of its remote no longer decide anything. Each pin
+ * also lists the production commands of its repository, and those count in
+ * every checkout of the pinned remote, whatever that checkout's own file says.
  *
  * The real hook, real git repositories, real settings files. The pinned
  * remote is a real bare repository on this machine, asked by its path, and
@@ -83,7 +85,7 @@ function commit(box, repo, file = 'work.txt') {
   box.git(repo, ...COMMIT, '-m', `feat: add ${file}`)
 }
 
-const pin = (remote, branch = 'main') => ({ gates: { production_pins: [{ remote, branch }] } })
+const pin = (remote, branch = 'main', commands = []) => ({ gates: { production_pins: [{ remote, branch, commands }] } })
 /** The commit `ref` names in the repository at `dir`, as a refusal shows it. */
 const at = (box, dir, ref = 'HEAD') => box.git(dir, 'rev-parse', ref).slice(0, 12)
 
@@ -158,12 +160,18 @@ test('what the root-owned file pins is read whole or said to be unknown: no file
   assert.deepEqual(read({ gates: { production_pins: [] } }), { state: 'none', pins: [], problems: [], why: null }, 'an empty list pins nothing')
 
   // Pins.
-  const two = read({ gates: { production_pins: [{ remote: 'https://GitHub.com/acme/shop.git', branch: 'main' }, { remote: 'git@gitlab.example:ops/site.git', branch: 'release/live' }] } })
-  assert.deepEqual(two, { state: 'pins', pins: [{ key: 'github.com/acme/shop', branch: 'main' }, { key: 'gitlab.example/ops/site', branch: 'release/live' }], problems: [], why: null })
+  const two = read({ gates: { production_pins: [{ remote: 'https://GitHub.com/acme/shop.git', branch: 'main', commands: ['./scripts/deploy.sh prod', 'terraform apply'] }, { remote: 'git@gitlab.example:ops/site.git', branch: 'release/live', commands: [] }] } })
+  const shopCommands = [{ text: './scripts/deploy.sh prod', words: ['./scripts/deploy.sh', 'prod'] }, { text: 'terraform apply', words: ['terraform', 'apply'] }]
+  assert.deepEqual(two, { state: 'pins', pins: [{ key: 'github.com/acme/shop', branch: 'main', commands: shopCommands }, { key: 'gitlab.example/ops/site', branch: 'release/live', commands: [] }], problems: [], why: null })
+
+  // The address a pin was written with is what git is handed, and it may hold a token: nothing that lists, prints or copies a pin shows it.
+  const secret = read(pin('https://someone:ghp_notARealToken@github.com/acme/shop.git')).pins[0]
+  assert.equal(secret.address, 'https://someone:ghp_notARealToken@github.com/acme/shop.git', 'kept for git')
+  assert.doesNotMatch(JSON.stringify(secret) + JSON.stringify({ ...secret }) + Object.keys(secret).join(), /ghp_|someone|address/, 'and in nothing that is written out')
 
   // A pin that cannot be used is named by its place in the list, and the list still pins: nothing falls back to no pin.
   const unusable = [
-    ['just text', /is not an object with `remote` and `branch`/],
+    ['just text', /is not an object with `remote`, `branch` and `commands`/],
     [{ branch: 'main' }, /has no `remote`/],
     [{ remote: 'shop', branch: 'main' }, /its `remote` is not a URL or an absolute path the harness can tell from another/],
     [{ remote: 7, branch: 'main' }, /has no `remote`/],
@@ -173,7 +181,12 @@ test('what the root-owned file pins is read whole or said to be unknown: no file
     [{ remote: 'https://github.com/acme/shop', branch: 'main..next' }, /its `branch` is not the plain name of a branch/],
     [{ remote: 'https://github.com/acme/shop', branch: '-main' }, /its `branch` is not the plain name of a branch/],
     [{ remote: 'https://github.com/acme/shop', branch: 'main branch' }, /its `branch` is not the plain name of a branch/],
-    [{ remote: 'https://github.com/acme/shop', branch: 'main', branches: ['release'] }, /sets `branches`, and a pin has `remote` and `branch` and nothing else/],
+    [{ remote: 'https://github.com/acme/shop', branch: 'main', commands: [], branches: ['release'] }, /sets `branches`, and a pin has `remote`, `branch` and `commands` and nothing else/],
+    // Which commands are production is not left to a default: a pin says so, even when it is "none".
+    [{ remote: 'https://github.com/acme/shop', branch: 'main' }, /has no `commands`: the list of its production commands, which may be empty/],
+    [{ remote: 'https://github.com/acme/shop', branch: 'main', commands: './scripts/deploy.sh prod' }, /cannot be used: its `commands` is not a list of commands/],
+    [{ remote: 'https://github.com/acme/shop', branch: 'main', commands: { deploy: './scripts/deploy.sh prod' } }, /cannot be used: its `commands` is not a list of commands/],
+    [{ remote: 'https://github.com/acme/shop', branch: 'main', commands: null }, /cannot be used: its `commands` is not a list of commands/],
   ]
   for (const [entry, why] of unusable) {
     const pins = read({ gates: { production_pins: [entry] } })
@@ -184,14 +197,21 @@ test('what the root-owned file pins is read whole or said to be unknown: no file
     assert.ok(pins.problems[0].startsWith(`Entry 1 of \`gates.production_pins\` in ${file} `), pins.problems[0])
     assert.match(pins.problems[0], /so it pins nothing\.$/)
   }
-  const twice = read({ gates: { production_pins: [{ remote: 'https://github.com/acme/shop', branch: 'main' }, { remote: 'git@github.com:acme/shop.git', branch: 'release' }] } })
-  assert.deepEqual(twice.pins, [{ key: 'github.com/acme/shop', branch: 'main' }], 'one branch per remote: the first entry stands')
+  const twice = read({ gates: { production_pins: [{ remote: 'https://github.com/acme/shop', branch: 'main', commands: [] }, { remote: 'git@github.com:acme/shop.git', branch: 'release', commands: ['make deploy'] }] } })
+  assert.deepEqual(twice.pins, [{ key: 'github.com/acme/shop', branch: 'main', commands: [] }], 'one branch per remote: the first entry stands')
   assert.match(twice.problems[0], /^Entry 2 of `gates\.production_pins` in .* names github\.com\/acme\/shop, which entry 1 pins already, so it pins nothing\.$/)
   // A token in a `remote` that cannot be used is not repeated in the sentence about it.
   assert.doesNotMatch(read({ gates: { production_pins: [{ remote: 'https://someone:ghp_notARealToken@github.com', branch: 'main' }] } }).problems[0], /ghp_|someone/)
 
+  // A command in a pin is a command typed in full, as in a repository's own list. One that is not is left out and counted, and the
+  // pin stands with the rest: the others stay production commands of the repository.
+  const mixed = read(pin('https://github.com/acme/shop', 'main', ['./scripts/deploy.sh prod', ' terraform apply ', 'terraform  apply', 'deploy $ENV', 'build && ship', 7, '']))
+  assert.deepEqual(mixed.pins, [{ key: 'github.com/acme/shop', branch: 'main', commands: shopCommands }], 'a command written twice is one command')
+  assert.deepEqual(mixed.problems, [`4 entries of \`commands\` in entry 1 of \`gates.production_pins\` in ${file} are not a command typed in full, so they were ignored.`])
+  assert.deepEqual(read(pin('https://github.com/acme/shop', 'main', ['$DEPLOY'])).problems, [`1 entry of \`commands\` in entry 1 of \`gates.production_pins\` in ${file} is not a command typed in full, so it was ignored.`])
+
   // Not a list: what was meant to be pinned is not known.
-  for (const value of ['https://github.com/acme/shop', { remote: 'https://github.com/acme/shop', branch: 'main' }, 7, null]) {
+  for (const value of ['https://github.com/acme/shop', { remote: 'https://github.com/acme/shop', branch: 'main', commands: [] }, 7, null]) {
     const pins = read({ gates: { production_pins: value } })
     assert.equal(pins.state, 'unknown', JSON.stringify(value))
     assert.deepEqual(pins.pins, [])
@@ -448,6 +468,79 @@ test('a repository cannot be kept out of the pins by what a copy of it holds: on
   assert.doesNotMatch(said.reason, /there is no gate of that name/)
   box.git(blog.repo, 'checkout', '-q', '--', '.claude/harness.json')
   assert.equal(decide(box, blog.repo, DEPLOY).silent, true, 'and pins nothing: with no pin in the root-owned file, it is as before')
+})
+
+test("the production commands of a pinned repository are the ones its pin lists, in every checkout of the pinned remote and whatever that checkout's own file says: its own list adds commands and takes none away", (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = deployable(box, 'shop')
+  const key = `local:${origin}`
+  const land = (dir, gates, message) => {
+    write(join(dir, '.claude', 'harness.json'), JSON.stringify({ gates }, null, 2))
+    box.git(dir, 'add', '.claude/harness.json')
+    box.git(dir, ...COMMIT, '-m', message)
+    box.git(dir, 'push', '-q', 'origin', 'main')
+  }
+  const file = writeRootFile(box, pin(origin, 'main', [DEPLOY]))
+  const pinned = `listed as a production command of ${key} in ${file}: \`${DEPLOY}\``
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'on the pinned branch, at the commit the remote holds, clean: it runs')
+
+  // The repository takes the command off its own list and lands that on the default branch of the remote. Neither the working
+  // copy nor the default branch lists it any more, which is all it took to make the deploy an ordinary command.
+  land(repo, {}, 'chore: list no production commands')
+  assert.equal(box.git(repo, 'show', 'origin/main:.claude/harness.json').includes('deploy'), false, 'the default branch lists nothing')
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'still fit to deploy from: it runs')
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+  const offBranch = decide(box, repo, DEPLOY)
+  assert.equal(offBranch.refused, true, `the pin still lists it, so it is still a production command: ${offBranch.reason}`)
+  assert.ok(offBranch.reason.includes(`${pinned}; the repository is on \`feat/x\`, not on \`main\`, the branch ${file} pins for ${key}`), offBranch.reason)
+  // However the line reaches the script, as for a command on a repository's own list.
+  assert.equal(decide(box, repo, 'bash scripts/deploy.sh prod').refused, true)
+  assert.equal(decide(box, box.root, `cd ${repo}/scripts && ./deploy.sh prod`).refused, true)
+  assert.equal(decide(box, repo, './scripts/deploy.sh staging').silent, true, 'and another command is not that command')
+
+  // The repository's own list adds a command. Each is named with where it is listed.
+  box.git(repo, 'checkout', '-q', 'main')
+  land(repo, { production_commands: ['make deploy', DEPLOY] }, 'chore: make deploy is production too')
+  assert.equal(decide(box, repo, 'make deploy').silent, true)
+  box.git(repo, 'checkout', '-q', '-b', 'feat/y')
+  const own = decide(box, repo, 'make deploy')
+  assert.equal(own.refused, true)
+  assert.ok(own.reason.includes(`listed as a production command: \`make deploy\`; the repository is on \`feat/y\`, not on \`main\`, the branch ${file} pins for ${key}`), own.reason)
+  const both = decide(box, repo, DEPLOY)
+  assert.equal(both.refused, true)
+  assert.ok(both.reason.includes(`${pinned}; `), `listed by both, it is the pin that is named: ${both.reason}`)
+
+  // Another pinned repository does not take on these commands: a pin's list is for checkouts of its own remote.
+  const blog = deployable(box, 'blog')
+  land(blog.repo, {}, 'chore: list no production commands')
+  writeRootFile(box, { gates: { production_commands: [DEPLOY], production_pins: [{ remote: origin, branch: 'main', commands: [DEPLOY] }, { remote: blog.origin, branch: 'main', commands: [] }] } })
+  box.git(blog.repo, 'checkout', '-q', '-b', 'feat/z')
+  assert.equal(decide(box, blog.repo, DEPLOY).silent, true, 'neither its pin nor its own file lists the command')
+  // A list of commands beside the pins, as a repository's file has it, lists nothing: in the root-owned file a list belongs to a pin.
+  assert.ok(decide(box, repo, DEPLOY).reason.includes(`\`gates.production_commands\` in ${file} is not used: in that file a repository's production commands are listed in its pin, as \`commands\` of its entry in \`gates.production_pins\`.`))
+  writeRootFile(box, pin(origin, 'main', [DEPLOY]))
+
+  // A copy of the checkout. Its `origin` is the checkout it was copied from, which is no pinned remote.
+  const copy = join(box.root, 'shop-copy')
+  box.git(box.root, 'clone', '-q', repo, copy)
+  const ownInCopy = decide(box, copy, 'make deploy')
+  assert.equal(ownInCopy.refused, true, 'what its own list names is refused: it is a checkout of no pinned remote')
+  assert.ok(ownInCopy.reason.includes(`this checkout's \`origin\` is local:${repo}, and ${file} pins production to \`main\` of ${key}`), ownInCopy.reason)
+  assert.equal(decide(box, copy, DEPLOY).refused, true, 'and so is the deploy, while its own list still names it')
+  // Saying it came from the pinned remote puts it under the pin, with the pin's commands.
+  box.git(copy, 'remote', 'set-url', 'origin', origin)
+  const claimed = decide(box, copy, DEPLOY)
+  assert.equal(claimed.refused, true)
+  assert.ok(claimed.reason.includes(`${pinned}; the repository is on \`feat/y\`, not on \`main\``), claimed.reason)
+
+  // What the pin does not reach, said in the README under "What the gates do not see": a pin's commands are counted where `origin`
+  // is the pinned remote. A copy that names another `origin` and empties its own list has the command on no list at all.
+  box.git(copy, 'remote', 'set-url', 'origin', repo)
+  write(join(copy, '.claude', 'harness.json'), JSON.stringify({ gates: {} }))
+  box.git(copy, 'add', '.claude/harness.json')
+  box.git(copy, ...COMMIT, '-m', 'chore: list no production commands')
+  box.git(copy, 'update-ref', 'refs/remotes/origin/feat/y', 'HEAD')
+  assert.equal(decide(box, copy, DEPLOY).silent, true, 'not counted there: this is the limit of a pin that is matched by `origin`')
 })
 
 test('when the root-owned file is there and cannot be relied on, whether a repository is pinned is not known, and a production command that would otherwise run is held for a person', (t) => {
