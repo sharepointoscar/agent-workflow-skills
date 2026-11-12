@@ -207,6 +207,8 @@ function verifyFor(caller, args) {
     const call = ownCall(caller, args.evidence)
     if (!call) throw new Refusal(`"${named(oneLine(args.evidence))}" is not a tool call of this agent that ran and came back. \`evidence\` is the id of the command or tool use in your own transcript that showed the result. ${nothing}`)
     if (before.evidence.last_edit && new Date(call.finished).toISOString() < before.evidence.last_edit.at) throw new Refusal(`The tool call ${call.id} ran before the last edit (${quoted(before.evidence.last_edit.file)}, ${before.evidence.last_edit.at}), so it shows nothing about the work as it is now. Run the check again and record that. ${nothing}`)
+    // A pass is shown by a call that worked. Where the check is that a command fails, the call that shows it tests for the failure and passes.
+    if (args.result === 'pass' && call.failed) throw new Refusal(`The tool call ${call.id} failed${call.exit === null ? '' : ` (it exited ${call.exit})`}, and a call that failed does not show a pass. Record what it showed, a fail, or run the check so that the call passes when the required observation holds (a command that must fail: \`<command>; test $? -eq <code>\`) and record that call. ${nothing}`)
     const shownAs = oneLine(typeof call.input.command === 'string' ? call.input.command : call.name)
     evidence = { tool_use_id: call.id, tool: call.name, shown: shownAs.length > EVIDENCE_SHOWN ? `${shownAs.slice(0, EVIDENCE_SHOWN - 1)}…` : shownAs }
   } else if (args.result !== 'unverified') {
