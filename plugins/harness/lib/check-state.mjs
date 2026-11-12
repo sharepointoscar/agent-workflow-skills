@@ -98,6 +98,22 @@ export function agreementOf(record, transcripts) {
   if (!call) return not(`the tool call that agreed to it, ${id}, is not in the transcripts of the task`)
   if (call.name !== AGREE_TOOL && call.name !== DECLARE_TOOL) return not(`the tool call it names, ${id}, is a call of ${quoted(call.name)}, not of the agree or declare tool`)
   if (!call.result) return not(`the tool call that agreed to it, ${id}, has no result in the transcript`)
+  const approval = personApproved(call, id)
+  if (!approval.approved) return not(approval.why)
+  return { counts: true, why: null, tool: call.name }
+}
+
+/**
+ * Whether the line of the result of the tool call `call`, as
+ * `callRecordOf()` found it for the id `id`, says a person approved that one
+ * call at the prompt: `{ approved, why }`, with `why` saying why not, or
+ * `null`. The test is the one an agreement is held to (`agreementOf()`):
+ * `permissionDecision` with `decision` "accept", a `source` that starts with
+ * "user" and is not "user_reject", and `grantScope` "once". Also what
+ * releases a round of repairs held for a person (`lib/rounds.mjs`).
+ */
+export function personApproved(call, id) {
+  const not = (why) => ({ approved: false, why })
   const decided = call.decided
   if (!decided) return not(`the transcript has no record of who let the tool call ${id} through`)
   const source = typeof decided.source === 'string' ? decided.source : null
@@ -106,7 +122,7 @@ export function agreementOf(record, transcripts) {
   if (source === 'config') return not(`the transcript records the tool call ${id} as let through by the settings (${LET_THROUGH_BY[decided.reasonType] ?? `reason ${quoted(String(decided.reasonType ?? 'not given'))}`}), not by a person at the prompt`)
   if (!source || !source.startsWith(PERSON) || source === PERSON_REFUSED) return not(`the transcript records the tool call ${id} as let through by ${quoted(String(source ?? 'nothing named'))}, not by a person at the prompt`)
   if (decided.grantScope !== ONE_CALL) return not(`the transcript records the tool call ${id} as approved by a person with ${typeof decided.grantScope === 'string' ? `grantScope ${quoted(decided.grantScope)}` : 'no grantScope'}, and only an approval of that one call (grantScope "once") counts until another grant is seen and ruled on`)
-  return { counts: true, why: null, tool: call.name }
+  return { approved: true, why: null }
 }
 
 /** What is missing for the builder's "done", in the order it is said: `{ code, text }` each. */
