@@ -108,7 +108,7 @@ test('only a report of done is held: a turn that says what is left, asks a quest
     ['Done.', true, false],
     ['The fix is complete.', true, false],
     ['All tests pass.', true, false],
-    ['The suite is green and the task has passed.', true, false],
+    ['The suite is green and the task has passed.', true, true],
     ['Fixed the total and committed it.', true, false],
     ['Everything is verified.', false, true],
     ['Every agreed check passed.', false, true],

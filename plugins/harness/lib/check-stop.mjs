@@ -1,9 +1,11 @@
 /**
  * The end of a turn against the check of its task.
  *
- * A turn whose last message reports the task done, passed, fixed or complete
- * is sent back to work when the record does not show it, with exactly what
- * is missing. What an agent says decides only whether the question is asked;
+ * A turn whose last message reports the task done, fixed or complete is sent
+ * back to work when the record does not show it, with exactly what is
+ * missing. One that reports it passed, verified or certified is held to more:
+ * a different agent than the builder must have recorded a pass for every
+ * agreed check. What an agent says decides only whether the question is asked;
  * the answer comes from the check file, the transcripts and git.
  *
  * Telling a report of done from any other sentence is kept narrow on
@@ -31,15 +33,24 @@ export const DONE = [
   /\btests?\s+(?:now\s+|all\s+)?(?:pass|passes|passed|are passing|are green)\b/i,
   // "The suite is green", "the suite passes".
   /\bsuite\s+(?:is\s+|now\s+)?(?:green|passes|passed|passing)\b/i,
-  // "The task has passed".
-  /\b(?:task|work)\s+(?:has\s+)?passed\b/i,
 ]
 
-/** What a sentence that reports the acceptance checks verified looks like. */
+/**
+ * What a sentence that reports the task checked by somebody looks like: the
+ * words passed, verified and certified said of the task, the work or its
+ * checks. That is a verifier's claim, and it takes a different agent than
+ * the one that built. Tests and a suite that passed are the builder's own
+ * claim, and are among `DONE`.
+ */
 export const VERIFIED = [
-  /^verified\b/i,
-  /\b(?:task|work|checks?|everything|all|it)\s+(?:is|are|was|has been|have been)\s+(?:now\s+|all\s+|fully\s+)?verified\b/i,
+  // "Verified.", "Certified: …".
+  /^(?:verified|certified)\b/i,
+  // "The task is verified", "the change is certified", "everything has been verified".
+  /\b(?:task|work|issue|fix|feature|change|implementation|checks?|everything|all|it|this|that)\s+(?:is|are|was|has been|have been)\s+(?:now\s+|all\s+|fully\s+)?(?:verified|certified)\b/i,
+  // "Every agreed check passed", "all checks pass".
   /\b(?:every|all|each|both)\s+(?:of\s+the\s+)?(?:agreed\s+|acceptance\s+)*checks?\s+(?:has\s+|have\s+)?(?:passed|pass|passes)\b/i,
+  // "The task has passed", "the work passed", "QA passed", "review has passed".
+  /\b(?:task|work|issue|fix|feature|change|implementation|qa|review|verification|certification|acceptance)\s+(?:has\s+|have\s+)?passed\b/i,
 ]
 
 /** A sentence with one of these says what is not so, not yet so, or so only if: it reports nothing done. */
@@ -132,7 +143,7 @@ export function stopFinding(input) {
 }
 
 function finding(claim, label, repo, state, missing) {
-  const what = claim.done ? 'the task done' : 'the checks verified'
+  const what = claim.done && claim.verified ? 'the task done and verified' : claim.done ? 'the task done' : 'the task passed, verified or certified'
   return {
     sentBack: [
       `Sent back by the harness: this turn reports ${what} (${said(claim.said)}), and the record of ${label} in ${repo} does not show it. State: ${state}.`,
