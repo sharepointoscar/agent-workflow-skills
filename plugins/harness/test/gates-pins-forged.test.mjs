@@ -634,7 +634,11 @@ test("under a pin, no filter takes part in judging the tree (Bear's ruling, 2026
   held('a Git LFS checkout', 'lfs', 'assets/logo.bin')
 
   // A copy holding a commit the pinned remote does not have is still refused: a filter cannot turn a refusal into a hold.
+  // The commit is made with the filter off: the stand-in for Git LFS answers no git that starts it.
+  const lfs = readFileSync(ownSettings, 'utf8')
+  writeFileSync(ownSettings, '')
   unreviewed(box, repo)
+  writeFileSync(ownSettings, lfs)
   const forged = decide(box, repo, DEPLOY)
   assert.equal(forged.refused, true, `a commit the remote does not hold, with a filter on: ${forged.reason || 'it ran'}`)
   assert.equal(existsSync(marker), false, 'the gate never makes git start the filter')
