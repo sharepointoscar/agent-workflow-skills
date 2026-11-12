@@ -495,13 +495,25 @@ export function unreadScriptGate(command, repos, settings) {
         : top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}`
         : !inTree(folder, top) ? notItsFiles(folder, top)
         : obstacle(top, repos, settings.pins, entry.elsewhere)
-      if (problem === null) return []
+      if (problem === null) {
+        const pinned = production.find((listed) => listed.pin)
+        if (!pinned || command.alone) return []
+        return unjudged(GATE, command, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command ${settings.pins.file} lists for ${pinned.pin}, such as \`${pinned.text}\`, and ${NOT_ALONE}`)
+      }
       const lists = entry.elsewhere ? `${settings.pins.file} lists for ${remotesNamed(entry.elsewhere)}` : 'this repository lists'
       return unjudged(GATE, top === null ? command : { ...command, dir: top }, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command ${lists}, such as \`${entry.text}\`, and ${problem}.`)
     })
   }
   return []
 }
+
+/**
+ * Why a pinned production command that would run is held instead: it shares
+ * its line with another command. What the others do to the files it runs,
+ * before it runs or around it, is not judged, so it runs unasked only on a
+ * line of its own (Bear's ruling, 2026-11-11).
+ */
+const NOT_ALONE = 'it is one of several commands on this line, and the others could change what it runs before it runs, so it is not run unasked: run it on a line of its own, after at most one `cd <dir> &&`.'
 
 /** Why a command a pin lists cannot be judged when git gave no answer about the folder it would run in. */
 const notRead = (entry) => `it is a production command the pins of ${remotesNamed(entry.elsewhere)} list (\`${entry.text}\`), and git gave no answer about the folder it would run in (${entry.unsure}), so whether that folder is a checkout of that remote is not known.`
@@ -547,11 +559,12 @@ function listedIn(folder, command, repos, settings) {
     // Asked before anything else of the checkout: when git answers for other files, none of its other answers count.
     if (top !== null && !inTree(folder, top)) return found(GATE, command, `${listed}; ${notItsFiles(folder, top)}`)
     const problem = top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}` : obstacle(top, repos, settings.pins, entry.elsewhere)
-    if (problem === null) return []
     // The finding is filed under the repository that lists the command, whose settings are the ones that speak. Outside any
     // repository it is filed where the command would run.
     const filed = runsHere || top === null ? command : { ...command, dir: top }
+    const mayBeIt = match === 'yes' ? '' : `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and `
+    if (problem === null) return entry.pin && !command.alone ? unjudged(GATE, filed, match === 'yes' ? `it is ${listed}, and ${NOT_ALONE}` : `${mayBeIt}${NOT_ALONE}`) : []
     if (match === 'yes') return found(GATE, filed, `${listed}; ${problem}`)
-    return unjudged(GATE, filed, `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and ${problem}.`)
+    return unjudged(GATE, filed, `${mayBeIt}${problem}.`)
   })
 }

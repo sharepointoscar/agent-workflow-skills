@@ -82,6 +82,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  * @property {string[]} stood  the directories the line stood in before it moved to `dir`, first to last: where the command runs instead when a `cd` on the way fails
  * @property {string} shown    the command as it was typed, for quoting back to a person
  * @property {boolean} [unread]  true for a shell handed a script made when the line runs: `program` is then `''`, and only the production gate looks at it
+ * @property {boolean} alone   true when this is the one command of its line, after at most one `cd <dir> &&`: see `aloneOn`
  */
 
 /**
@@ -92,7 +93,8 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
 export function commands(line, cwd) {
   const found = []
   const fed = [] // where a shell is started with no script of its own, so that it reads one from its input
-  walk(readLine(line), { dir: cwd, dirRead: true, stood: [], set: new Map() }, found, fed)
+  const walked = [] // every step read, in a script a shell is handed as well as on the line itself
+  walk(readLine(line), { dir: cwd, dirRead: true, stood: [], set: new Map(), walked }, found, fed)
   // Which script goes to which shell is not read off the line, so each shell is taken to be handed each of them.
   if (fed.length) {
     const scripts = scriptsOn(line, found)
@@ -105,7 +107,26 @@ export function commands(line, cwd) {
       for (const file of files) add([file, ...place.params], place.env, place, found)
     }
   }
+  const alone = aloneOn(walked, found)
+  for (const command of found) command.alone = alone
   return found
+}
+
+/**
+ * Whether the line holds one command and nothing else, after at most one
+ * `cd <dir> &&`: `walked` is every step read, in the scripts shells are
+ * handed too, and `found` every command recorded. A subshell, a
+ * substitution, a pipe, a second command anywhere, or a program a command
+ * hands another (`… -- deploy`) makes it not alone. So does a `cd` joined by
+ * anything but `&&`, and a second `cd`.
+ */
+function aloneOn(walked, found) {
+  if (found.length !== 1 || walked.some((step) => step.type !== 'command')) return false
+  if (walked.length === 1) return true
+  if (walked.length !== 2) return false
+  const [first, second] = walked
+  const program = unwrap(first.words.map(asRun)).words[0]
+  return program?.exact === true && programName(program) === 'cd' && second.joined === '&&' && !first.pipe
 }
 
 /** A place of its own for what runs inside a subshell or another shell: what it sets and where it moves stay inside. */
@@ -250,6 +271,7 @@ const asRun = (word) => (word.exact && braced(word.raw) ? { ...word, exact: fals
 function walk(steps, place, found, fed) {
   const outer = [] // the places to come back to when a subshell or a substitution ends
   for (const step of steps) {
+    if (step.type !== 'leave') place.walked.push(step)
     if (step.type === 'enter') outer.push(within(place))
     else if (step.type === 'leave') Object.assign(place, outer.pop())
     else run(unwrap(step.words.map(asRun)), place, found, fed)
