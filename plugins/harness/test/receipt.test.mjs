@@ -1527,12 +1527,13 @@ test('an agent whose own checkout told its host is never taken out of the receip
 })
 
 test('the folders that hold a repository, one for each host and one for work filed without a host, are found the same way for receipts and for state', async (t) => {
-  // The state of a task is never filed without a host today: the state
-  // command takes the host from the checkout it runs in. The lookup is one
-  // function for both folders, for when state follows a HARNESS-TASK line.
+  // State recorded in a checkout takes the host from the checkout, as here;
+  // the lookup is one function for both folders, for when state follows a
+  // HARNESS-TASK line. The state is recorded through the tool, as an agent
+  // does (ruling 1 of 2026-11-11 removed the command's recording subcommands).
   const { foldersHolding } = await import('../lib/home.mjs')
+  const { recordState } = await import('./helpers/state-server.mjs')
   const box = sandbox(t)
-  const state = (cwd, ...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'scripts', 'state.mjs'), ...args], { cwd, env: box.env, encoding: 'utf8' })
   const hosts = (kind, remote) => foldersHolding(box.harnessHome, kind, remote).filter((found) => found.host !== null).map((found) => found.name)
 
   assert.deepEqual(hosts('receipts', 'acme/tools'), [])
@@ -1540,7 +1541,7 @@ test('the folders that hold a repository, one for each host and one for work fil
 
   const dotCom = checkoutOf(box, 'tools-dot-com', 'https://github.com/acme/tools.git')
   ended(shortSession(box, dotCom, 'wt/7-fix').stop())
-  assert.equal(state(dotCom, 'decision', 'Decided in the checkout on github.com').status, 0)
+  recordState(box, dotCom, 'decision', 'Decided in the checkout on github.com')
   assert.deepEqual(hosts('receipts', 'acme/tools'), ['github.com/acme/tools'])
   assert.deepEqual(hosts('state', 'Acme/Tools'), ['github.com/acme/tools'], 'in any letter case')
   assert.deepEqual(hosts('state', 'acme/other'), [], 'another repository of the same owner is not it')
@@ -1548,7 +1549,7 @@ test('the folders that hold a repository, one for each host and one for work fil
 
   const enterprise = checkoutOf(box, 'tools-enterprise', 'git@github.ibm.com:acme/tools.git', 'fix/9-other')
   ended(shortSession(box, enterprise, 'fix/9-other', { sessionId: OTHER_SESSION }).stop())
-  assert.equal(state(enterprise, 'decision', 'Decided in the checkout on the other host').status, 0)
+  recordState(box, enterprise, 'decision', 'Decided in the checkout on the other host')
   assert.deepEqual(hosts('receipts', 'acme/tools'), ['github.com/acme/tools', 'github.ibm.com/acme/tools'])
   assert.deepEqual(hosts('state', 'acme/tools'), ['github.com/acme/tools', 'github.ibm.com/acme/tools'])
 
@@ -1561,7 +1562,7 @@ test('the folders that hold a repository, one for each host and one for work fil
   const all = foldersHolding(box.harnessHome, 'receipts', 'acme/tools')
   assert.deepEqual(all.map((found) => [found.host, found.name]), [[null, 'acme/tools'], ['github.com', 'github.com/acme/tools'], ['github.ibm.com', 'github.ibm.com/acme/tools']])
   assert.deepEqual(all.map((found) => found.dir), ['acme/tools', 'github.com/acme/tools', 'github.ibm.com/acme/tools'].map((folder) => join(box.harnessHome, 'receipts', folder)))
-  assert.deepEqual(foldersHolding(box.harnessHome, 'state', 'acme/tools').map((found) => found.host), ['github.com', 'github.ibm.com'], 'state is never filed without a host')
+  assert.deepEqual(foldersHolding(box.harnessHome, 'state', 'acme/tools').map((found) => found.host), ['github.com', 'github.ibm.com'], 'state recorded in a checkout is filed under its host')
 })
 
 test('a subagent that only inherits its session\'s HARNESS-TASK line is filed where its commits landed when that is another repository, and its own line still comes first', (t) => {

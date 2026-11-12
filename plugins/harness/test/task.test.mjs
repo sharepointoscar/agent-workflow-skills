@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileSafe, issueFromBranch, taskFor } from '../lib/task.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { callTool, recordState } from './helpers/state-server.mjs'
 
 test('a branch names an issue only where the number comes right after a work prefix, so a date or a team number in a branch name is never taken for one', () => {
   const rows = [
@@ -225,32 +226,35 @@ test('on a detached HEAD no state is recorded for a task and none is handed to a
   // What the state code of #10 · [Task] A new session inherits the state of
   // the task, not a retelling (a person who opens a new session on a task in
   // progress finds the agent already knows the step, decisions, failures and
-  // pending approvals) does once a detached HEAD names no task. Its command
-  // and its hook are run as they are; neither is changed for this.
+  // pending approvals) does once a detached HEAD names no task. Its tool
+  // and its hook are run as they are; neither is changed for this. An agent
+  // records through the tool (ruling 1 of 2026-11-11 removed the command's
+  // recording subcommands), and a session that starts on a detached HEAD is
+  // told in one sentence why nothing is kept (ruling 6), not left to find it
+  // in the log.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
-  const stateCommand = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
   const stateHook = join(PLUGIN_ROOT, 'hooks', 'state.mjs')
   const run = (script, options) => spawnSync(process.execPath, script, { cwd: repo, env: box.env, encoding: 'utf8', ...options })
 
-  assert.equal(run([stateCommand, 'decision', 'Recorded on the branch']).status, 0)
+  recordState(box, repo, 'decision', 'Recorded on the branch')
   assert.deepEqual(box.files(), ['state/shop/10.json'])
   const before = readFileSync(join(box.harnessHome, 'state/shop/10.json'), 'utf8')
   box.git(repo, 'checkout', '-q', '--detach')
 
-  const recorded = run([stateCommand, 'decision', 'Recorded on no branch'])
-  assert.notEqual(recorded.status, 0, 'the agent is not told its entry was recorded')
-  assert.match(recorded.stderr, /HEAD is on no branch/)
+  const recorded = callTool(box, repo, 'record', { kind: 'decision', text: 'Recorded on no branch' })
+  assert.equal(recorded.isError, true, 'the agent is not told its entry was recorded')
+  assert.match(recorded.text, /HEAD is on no branch/)
   assert.deepEqual(box.files(), ['state/shop/10.json'], 'no state file is made for a commit')
   assert.equal(readFileSync(join(box.harnessHome, 'state/shop/10.json'), 'utf8'), before, 'and the state of the branch it left is untouched')
 
   const payload = { session_id: 'a-session', transcript_path: join(box.projects, 'none.jsonl'), cwd: repo, hook_event_name: 'SessionStart', source: 'startup' }
   const started = run([stateHook], { input: JSON.stringify(payload) })
   assert.equal(started.status, 0, 'the session still starts')
-  assert.equal(started.stdout, '', 'and is handed no state')
-  const [entry] = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-  assert.equal(entry.hook, 'state')
-  assert.match(entry.error, /HEAD is on no branch/, 'the reason is in the log')
+  const context = JSON.parse(started.stdout).hookSpecificOutput.additionalContext
+  assert.match(context, /^HEAD is on no branch/, 'and is told in one sentence why nothing is kept')
+  assert.ok(!context.includes('Recorded on the branch'), 'and is handed no state')
+  assert.deepEqual(box.files(), ['state/shop/10.json'], 'nothing went wrong, so nothing is logged')
 })
 
 test('the HARNESS-TASK line is read from the first line of a prompt or brief, in two forms: an issue, or a branch for work with no issue', async () => {
