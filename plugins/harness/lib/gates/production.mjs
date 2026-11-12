@@ -246,11 +246,12 @@ function unseenOf(ask, changed, forced) {
   const files = new Set(['100644', '100755'])
   const candidates = changed.filter(({ index, disk }) =>
     (sees('core.symlinks') && index === '120000' && files.has(disk)) || (sees('core.fileMode') && files.has(index) && files.has(disk) && index !== disk))
+  const byName = new Map(candidates.map((candidate) => [candidate.file, candidate]))
   const unseen = []
-  for (const run of callsOf(candidates.map(({ file }) => file))) {
+  for (const run of callsOf([...byName.keys()])) {
     const onDisk = ask('hash-object', '--no-filters', '--', ...run).split('\n')
     run.forEach((file, i) => {
-      const { index, blob } = candidates.find((candidate) => candidate.file === file)
+      const { index, blob } = byName.get(file)
       if (onDisk[i] === blob) unseen.push({ file, setting: index === '120000' ? 'core.symlinks' : 'core.fileMode' })
     })
   }
