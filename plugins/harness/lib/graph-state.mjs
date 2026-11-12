@@ -128,7 +128,10 @@ export const liveView = (record, root) => ({ ...graphView(record, (node) => live
  * `path` as the file system names it, with every link on the way resolved:
  * the part of it that is there is resolved, and the rest, a file that does
  * not exist yet, is put back on. Git names the top of a checkout this way,
- * so a path is only compared with one named the same way.
+ * so a path is only compared with one named the same way. The system's own
+ * resolution is used, which also gives each name the letter case the disk
+ * keeps it in: on a disk that does not tell case apart, `SRC/total/index.mjs`
+ * is `src/total/index.mjs`, and is owned as it is.
  */
 export function realOf(path) {
   let there = path
@@ -140,7 +143,7 @@ export function realOf(path) {
     there = up
   }
   try {
-    return join(realpathSync(there), ...rest)
+    return join(realpathSync.native(there), ...rest)
   } catch {
     return path
   }
