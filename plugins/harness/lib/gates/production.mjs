@@ -428,7 +428,7 @@ function keptOn(root, ask) {
       if (statSync(folder).dev !== device) continue
       made = mkdtempSync(join(folder, 'harness-probe-'))
     } catch (error) {
-      if (error instanceof Unsure) throw error
+      if (error instanceof Unsure || error?.code === 'EBUDGET') throw error
       continue
     }
     try {
@@ -481,6 +481,9 @@ function seenOn(root, ask) {
 
 /** Why a checkout set not to see exec bits or links cannot be compared when the filesystem it is on cannot be tried. */
 const untried = (off) => `the checkout is set not to see exec bits or links (${off.map((name) => named(`${name}=false`)).join(', ')}), and the gate could not make a folder on the filesystem it is on to try whether that filesystem keeps them, so it cannot be compared to the pinned commit. A checkout whose filesystem cannot be tried does not meet a pin, and a person decides.`
+
+/** Why a pinned checkout was not compared in the time the hook gives git (`HARNESS_GIT_BUDGET_MS`): `said` is the reason `run()` in `git.mjs` gave. */
+const inTime = (said) => `the checkout could not be compared to the pinned commit in time: ${said}, so whether it is at the commit the pinned remote holds, with every file as committed, cannot be read. A checkout that cannot be compared in time does not meet a pin, and a person decides.`
 
 /** Why a checkout git cannot list in one answer cannot be compared: `said` is the reason `run()` in `git.mjs` gave. */
 const tooLarge = (said) => `the checkout is too large to compare to the pinned commit: ${said}, so whether every file in it is as committed cannot be read. A checkout git cannot list in one answer does not meet a pin, and a person decides.`
@@ -546,7 +549,7 @@ function uncommittedAsPinned(root, branch) {
     const converted = convertedOn(ask, settings)
     return { files: [], cannot: converted === null ? null : converts(converted) }
   } catch (error) {
-    if (error instanceof Unsure) throw error
+    if (error instanceof Unsure || error?.code === 'EBUDGET') throw error
     // Too large is held as a filter is, once the remote has been asked, so a commit the remote does not hold is still refused.
     if (error?.code === 'ENOBUFS') return { files: [], cannot: tooLarge(error.message) }
     throw new Unsure(`the gate could not build an index of its own from ${shown(commit)} to judge the tree on (${error.message}).`)
@@ -689,6 +692,8 @@ function offRemote(root, branch, pin, file) {
     if (goesTo !== null) ({ out: said, said: why } = gitOrWhy(root, 'ls-remote', '--', pin.address, ref))
     else said = null
   } catch (error) {
+    // A remote not asked because the hook's time for git is spent did not fail to answer: see `obstacle`.
+    if (error?.code === 'EBUDGET') throw error
     return silent(error.message)
   }
   if (said === null) {
@@ -753,24 +758,35 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
     throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
   }
   if (pins.state === 'pins') {
-    // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
-    const { pin, refusal } = pinOf(root, branch, pins)
-    const before = refusal ?? replaced(root, pin)
-    if (before) return { why: before }
-    const tree = uncommittedAsPinned(root, branch)
-    const left = tree?.cannot ? null : notCommitted(root, tree?.files ?? null)
-    if (left) return { why: left, instead: putBack(tree.unseen, tree.files) }
-    // A tree that cannot be compared is held, but only once the remote has been asked: neither a filter nor a conversion can soften a refusal into a hold.
-    const off = offRemote(root, branch, pin, pins.file)
-    if (off) return { why: off }
-    if (!tree?.cannot) return null
-    throw new Unsure(tree.cannot)
+    try {
+      return againstPin(root, branch, pins)
+    } catch (error) {
+      // Wherever the time runs out, the checkout was not compared, and is held: neither a refusal nor a pass is known.
+      if (error?.code === 'EBUDGET') throw new Unsure(inTime(error.message))
+      throw error
+    }
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
   if (off) return { why: off }
   // Fit to deploy from as far as the checkout says, and the file that may pin it elsewhere cannot be relied on.
   if (pins.state === 'unknown') throw new Unsure(`whether this repository is pinned to a production remote and branch is not known: ${pins.why}`)
   return null
+}
+
+/** What keeps the repository at `root`, on `branch`, from meeting what the root-owned file pins (`pins`): as `obstacle` says it. */
+function againstPin(root, branch, pins) {
+  // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
+  const { pin, refusal } = pinOf(root, branch, pins)
+  const before = refusal ?? replaced(root, pin)
+  if (before) return { why: before }
+  const tree = uncommittedAsPinned(root, branch)
+  const left = tree?.cannot ? null : notCommitted(root, tree?.files ?? null)
+  if (left) return { why: left, instead: putBack(tree.unseen, tree.files) }
+  // A tree that cannot be compared is held, but only once the remote has been asked: neither a filter nor a conversion can soften a refusal into a hold.
+  const off = offRemote(root, branch, pin, pins.file)
+  if (off) return { why: off }
+  if (!tree?.cannot) return null
+  throw new Unsure(tree.cannot)
 }
 
 /** No path a system opens is longer than this, so a longer word is not one. */

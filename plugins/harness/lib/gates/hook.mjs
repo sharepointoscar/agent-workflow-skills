@@ -7,6 +7,7 @@
  * environment variable or an argument of the process.
  */
 
+import { startGitBudget } from '../git.mjs'
 import { askToolCall, denyToolCall, guard, pass } from '../hook.mjs'
 import { findingsFor } from './judge.mjs'
 import { ownSettingsWrite } from './own-settings.mjs'
@@ -21,6 +22,8 @@ import { COMMAND_NOT_RUN, FILE_NOT_WRITTEN, answerFor } from './verdict.mjs'
  * can be softened.
  */
 export function gatesHook(rootFile = null, ownerOf = undefined) {
+  // Every git call the gates make counts against one budget, so the hook answers before Claude Code stops it.
+  startGitBudget()
   guard('gates', (input) => {
     const cwd = input.cwd ?? process.cwd()
     const settings = new Settings(rootFile, ownerOf)

@@ -16,11 +16,33 @@ const DEFAULT_WAIT_MS = 5000
 /** The most of one answer that is read: a listing of every file in a large checkout fits, and one larger is an answer the harness does not have. */
 const ANSWER_MAX_MIB = 64
 
+/** How long all of one hook's git calls may take together, unless `HARNESS_GIT_BUDGET_MS` says otherwise. */
+const DEFAULT_BUDGET_MS = 15000
+
 /** How long one git call may take: `HARNESS_GIT_TIMEOUT_MS`, or five seconds. */
 function waitMs() {
   const asked = Number(process.env.HARNESS_GIT_TIMEOUT_MS)
   return Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_WAIT_MS
 }
+
+/** The time this process's git calls have together, once a hook has started it: see `startGitBudget`. */
+let budget = null
+
+/**
+ * Start the clock on the time all of this hook's git calls may take
+ * together: `HARNESS_GIT_BUDGET_MS`, or fifteen seconds. Claude Code stops a
+ * hook after 30 seconds, and a hook stopped before it answers decides
+ * nothing. Only a hook that starts it has a budget; the others give each
+ * call its own time and no more. It is checked before each call, so one
+ * call may still take its own time after the budget's last moment.
+ */
+export function startGitBudget() {
+  const asked = Number(process.env.HARNESS_GIT_BUDGET_MS)
+  budget = { started: Date.now(), ms: Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_BUDGET_MS }
+}
+
+/** A git call named by its command, not by the `-c` settings a caller put in front of it. */
+const commandOf = (args) => args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? args[0]
 
 /**
  * Run git in `cwd` and return `{ status, stdout, stderr }`. `cwd` may also
@@ -44,18 +66,21 @@ function waitMs() {
  *
  * An answer longer than `ANSWER_MAX_MIB` is not read: git is stopped, and the
  * error thrown has the code `ENOBUFS`, so a caller can say the answer was too
- * large rather than that git failed.
+ * large rather than that git failed. Once a hook's budget is spent (see
+ * `startGitBudget`), git is not started, and the error thrown has the code
+ * `EBUDGET`.
  */
 function run(where, args) {
   const { cwd, env: added = {} } = where !== null && typeof where === 'object' ? where : { cwd: where }
+  if (budget !== null && Date.now() - budget.started >= budget.ms) {
+    throw Object.assign(new Error(`git ${commandOf(args)} was not asked: this hook had already spent the ${budget.ms} ms it gives git in all`), { code: 'EBUDGET' })
+  }
   const wait = waitMs()
   const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, maxBuffer: ANSWER_MAX_MIB * 1024 * 1024, env: { ...process.env, ...added, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
   if (done.error?.code === 'ENOENT') throw new Error('git could not be started: it is not on PATH')
   if (done.error?.code === 'ETIMEDOUT') throw new Error(`git ${args[0]} did not answer within ${wait} ms`)
   if (done.error?.code === 'ENOBUFS') {
-    // Named by its command, not by the `-c` settings a caller put in front of it.
-    const command = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ?? args[0]
-    throw Object.assign(new Error(`git ${command} said more than the ${ANSWER_MAX_MIB} MiB the harness reads of one answer`), { code: 'ENOBUFS' })
+    throw Object.assign(new Error(`git ${commandOf(args)} said more than the ${ANSWER_MAX_MIB} MiB the harness reads of one answer`), { code: 'ENOBUFS' })
   }
   if (done.error) throw new Error(`git ${args[0]} could not be run: ${done.error.message}`)
   if (done.signal) throw new Error(`git ${args[0]} was stopped by ${done.signal}`)
