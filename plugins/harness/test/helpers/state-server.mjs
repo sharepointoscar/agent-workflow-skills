@@ -93,14 +93,24 @@ export function preToolUsePayload({ cwd, tool, args, toolUseId, sessionId = SESS
 export const HOOK_TIME_LIMIT_MS = 60000
 
 /**
+ * What a hook is run with: the payload on stdin, the environment of the
+ * sandbox, the directory, and the time limit, after which it is ended with a
+ * signal it cannot ignore. With no `timeLimitMs` the limit is the default
+ * one, so every hook a test runs has one.
+ */
+export function hookRunOptions(box, payload, { env = {}, timeLimitMs = HOOK_TIME_LIMIT_MS } = {}) {
+  return { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: payload.cwd && existsSync(payload.cwd) ? payload.cwd : box.root, timeout: timeLimitMs, killSignal: 'SIGKILL' }
+}
+
+/**
  * Run the state hook the way Claude Code does: the payload on stdin, in
  * `cwd`. A hook that has not ended after `timeLimitMs` is ended, with a
  * signal it cannot ignore, so no test waits on one for good; the run then
  * holds `error.code` `ETIMEDOUT`.
  */
-export function runHook(box, payload, { hook = STATE_HOOK, env = {}, timeLimitMs = HOOK_TIME_LIMIT_MS } = {}) {
+export function runHook(box, payload, { hook = STATE_HOOK, env, timeLimitMs } = {}) {
   standInForGitHub(box)
-  return spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd: payload.cwd && existsSync(payload.cwd) ? payload.cwd : box.root, timeout: timeLimitMs, killSignal: 'SIGKILL' })
+  return spawnSync(process.execPath, [hook], hookRunOptions(box, payload, { env, timeLimitMs }))
 }
 
 /**
