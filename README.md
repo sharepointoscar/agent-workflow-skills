@@ -1372,14 +1372,15 @@ thing the line, the subshell and the script each run: `npm test | tail`, `(npm t
 `bash -c 'npm test || true'`, `npm test &` and `npm test; echo ok` ran the test with an unknown
 result, which is never a pass.
 
-A run counts only when its words are exactly the declared ones. Declare the command exactly as it
-will be run. With a variable set in front of it, by itself or through `env`, it is another command:
-`CI=1 npm test`, `env CI=1 npm test`, `FOO=1 npm test` and `CI=1 bash -c 'npm test'` are seen as a
-run of the test with an unknown result, never a red run and never a pass, because `PATH= npm test`
-fails without running the test and `PATH=/somewhere/else npm test` can pass without running it. A
-test that needs a variable is declared with it (`CI=1 npm test`), and then counts only with it.
-Inside parentheses or a script a run counts only when the declared command is all that is inside:
-`(cd api && npm test)`, `bash -c 'export CI=1; npm test'` and `(true; npm test)` do not count.
+A run counts only when its words are exactly the declared ones.
+Declare the command exactly as it will be run. With a variable set in front of it, by itself or
+through `env`, it is another command: `CI=1 npm test`, `env CI=1 npm test`, `FOO=1 npm test` and
+`CI=1 bash -c 'npm test'` are seen as a run of the test with an unknown result, never a red run and
+never a pass, because `PATH= npm test` fails without running the test and
+`PATH=/somewhere/else npm test` can pass without running it. A test that needs a variable is
+declared with it (`CI=1 npm test`), and then counts only with it. Inside parentheses or a script a
+run counts only when the declared command is all that is inside: `(cd api && npm test)`,
+`bash -c 'export CI=1; npm test'` and `(true; npm test)` do not count.
 
 A run counts only at the top of the checkout, with nothing but a `cd` in front of it on its line.
 The folder a call was made in is read from the transcript, which follows a `cd` made in an earlier
