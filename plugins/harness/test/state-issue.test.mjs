@@ -21,6 +21,7 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 import { STATE_HOOK, callTool, recordState } from './helpers/state-server.mjs'
+import { Transcript, transcriptPaths } from './helpers/transcript.mjs'
 
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
@@ -138,6 +139,44 @@ test('gh that does not answer is given up on, and the entry is recorded without 
   assert.ok(took < 20000, `the call came back after ${took} ms, not after gh's 30 seconds`)
   assert.equal(readState(box, '41').issue_info.title, null)
   assert.equal(readState(box, '41').issue_info.error, 'gh could not read the issue')
+})
+
+test('an agent that records while gh hangs and does not stop when it is asked to is still answered within the wait, and no gh is left running', (t) => {
+  // Independent QA, 2026-11-11. A wait that runs out first asks the child to
+  // stop (SIGTERM). A gh that does not stop when asked held the record for as
+  // long as it ran: seen with a stand-in that ignores the signal, 43 seconds
+  // for one that stayed 40. This one stays two minutes, in one process, and
+  // notes its process id so the test can see that it is gone.
+  const box = sandbox(t)
+  const repo = checkout(box)
+  const gh = join(box.bin, 'gh')
+  const pids = join(box.bin, 'gh-pids')
+  writeFileSync(gh, `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n')\nprocess.on('SIGTERM', () => {})\nsetTimeout(() => {}, 120000)\n`)
+  chmodSync(gh, 0o755)
+  const WAIT_MS = 30000 // the lookup waits 10 seconds; the rest is room for a busy machine
+
+  // In a checkout, where gh is asked from the repository.
+  let started = Date.now()
+  const inCheckout = callTool(box, repo, 'record', { kind: 'decision', text: 'Recorded in the checkout while gh hangs' })
+  assert.ok(Date.now() - started < WAIT_MS, `in the checkout the call came back after ${Date.now() - started} ms`)
+  assert.equal(inCheckout.text, `Decision recorded for issue #41 in ${NAME}.`)
+
+  // And for a HARNESS-TASK line that names the host, with no checkout, where gh is asked by the repository's name.
+  const elsewhere = box.folder('elsewhere')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: elsewhere, branch: 'HEAD' }).prompt('HARNESS-TASK github.com/acme/shop#42\nFix the total.').say('On it.').write(paths.main)
+  started = Date.now()
+  const byName = callTool(box, elsewhere, 'record', { kind: 'decision', text: 'Recorded by name while gh hangs' }, { transcriptPath: paths.main, sessionId: SESSION })
+  assert.ok(Date.now() - started < WAIT_MS, `by name the call came back after ${Date.now() - started} ms`)
+  assert.equal(byName.text, `Decision recorded for issue #42 in ${NAME}.`)
+
+  for (const task of ['41', '42']) {
+    assert.equal(readState(box, task).issue_info.title, null, task)
+    assert.equal(readState(box, task).issue_info.error, 'gh could not read the issue', task)
+  }
+  const hung = readFileSync(pids, 'utf8').trim().split('\n').map(Number)
+  assert.equal(hung.length, 2, 'gh was asked once for each task')
+  for (const pid of hung) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `the gh that hung (process ${pid}) is not left running`)
 })
 
 test("what GitHub gave is stored on one line, without characters that do not show, bounded, and quoted to a later session as data", (t) => {
