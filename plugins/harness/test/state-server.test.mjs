@@ -11,10 +11,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { INITIALIZE, INITIALIZED, TOOL_PREFIX, callTool, recordState, serve } from './helpers/state-server.mjs'
+import { INITIALIZE, INITIALIZED, TOOL_PREFIX, callTool, preToolUsePayload, recordState, runHook, serve } from './helpers/state-server.mjs'
 
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 const stateFile = (box, repo, task) => join(box.harnessHome, 'state', repo, `${task}.json`)
@@ -198,4 +198,64 @@ test('the notes the hook leaves for the server are for their owner alone, and ea
   const notes = join(box.harnessHome, 'state-tickets')
   assert.equal(statSync(notes).mode & 0o777, 0o700)
   assert.deepEqual(readdirSync(join(notes, 'calls')), [], 'the note of a call is gone once the call was answered')
+})
+
+test('a call whose note was left for another tool, was used once already, or is no note at all is refused like a call the hook never saw, told what to check, and records nothing', (t) => {
+  // Independent QA, 2026-11-11. The server learns who is calling from the note
+  // the hook left under the call's id, and from nothing else. So every way of
+  // arriving without that note must end the same way: refused, with a reason
+  // the agent can pass on, and with nothing written.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.fakeGh({ issue: null })
+  const transcriptPath = join(box.projects, 'project', 'session.jsonl')
+  const hookSaw = (toolUseId, tool) => assert.equal(runHook(box, preToolUsePayload({ cwd: repo, tool: `${TOOL_PREFIX}${tool}`, args: {}, toolUseId, transcriptPath })).status, 0)
+  const call = (id, meta) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'record', arguments: { kind: 'decision', text: 'Recorded with no note of who is calling' }, ...(meta === undefined ? {} : { _meta: meta }) } })
+  /** The record tool called on one server, once for each of `calls`: the result of each, in order. */
+  const results = (...calls) => {
+    const { run, answer } = serve(box, repo, [INITIALIZE, INITIALIZED, ...calls])
+    assert.equal(run.status, 0, run.stderr)
+    return calls.map(({ id }) => answer(id).result)
+  }
+  const refused = (result, what) => {
+    assert.equal(result.isError, true, what)
+    assert.equal(
+      result.content[0].text,
+      "The harness could not tell which agent made this call: the hook that runs before each call of this tool left no note of it, so nothing was recorded. The hooks of the harness plugin are not running in this session: they are turned off when `disableAllHooks` is set in the settings, and the plugin's hooks.json must be loaded with it.",
+      what,
+    )
+  }
+  const withId = (toolUseId) => results(call(2, { 'claudecode/toolUseId': toolUseId }))[0]
+
+  refused(results(call(2))[0], 'a call that carries nothing about itself')
+  refused(results(call(2, 'not an object'))[0], 'a call whose _meta is not an object')
+  refused(withId(7), 'an id that is not text')
+  refused(withId(''), 'an empty id')
+  refused(withId('toolu_nobody_left_a_note_for'), 'an id the hook never saw')
+
+  // A note the hook left for a call of show does not let a call of record through.
+  hookSaw('toolu_for_show', 'show')
+  refused(withId('toolu_for_show'), 'the note of a call of another tool')
+
+  // Something in the notes folder that is not a note.
+  const notes = join(box.harnessHome, 'state-tickets', 'calls')
+  for (const [name, content] of [['toolu_list', `["${TOOL_PREFIX}record"]`], ['toolu_cut_short', `{"tool":"${TOOL_PREFIX}rec`], ['toolu_empty', '']]) {
+    writeFileSync(join(notes, `${name}.json`), content)
+    refused(withId(name), `a file that is not a note (${name})`)
+  }
+  assert.deepEqual(box.files(), [], 'nothing was recorded, nothing was logged, and no note is left lying')
+
+  // A note is used once: the same id a second time is refused, on the same server.
+  hookSaw('toolu_once', 'record')
+  const [first, second] = results(call(2, { 'claudecode/toolUseId': 'toolu_once' }), call(3, { 'claudecode/toolUseId': 'toolu_once' }))
+  assert.equal(first.content[0].text, 'Decision recorded for issue #10 in shop.')
+  refused(second, 'the same note a second time')
+
+  // An id shaped like a path does not reach outside the notes folder: the state file it points at is neither read as a note nor deleted.
+  const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
+  refused(withId('../../state/shop/10'), 'an id shaped like a path to the state file')
+  refused(withId(stateFile(box, 'shop', '10').replace(/\.json$/, '')), 'an id that is the whole path of the state file')
+  assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before, 'byte for byte')
+  assert.deepEqual(readState(box, 'shop', '10').decisions.length, 1, 'one decision: the one call the hook saw')
+  assert.deepEqual(box.files(), ['state/shop/10.json'])
 })
