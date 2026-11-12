@@ -1366,12 +1366,23 @@ way. A check is never quietly reduced to make a failure pass.
 - the suite command exiting zero after the last edit.
 
 "The same command" is the declared one as a shell reads it, so quoting and spacing do not matter.
-It is recognised after a `cd` (`cd api && npm test`), with variables set in front
-(`CI=1 npm test`, `env CI=1 npm test`), inside parentheses (`(cd api && npm test)`) and as the
-script of a shell (`bash -c 'npm test'`). Its result must be the exit status of the line, so it has
-to be the last thing the line, the subshell and the script each run: `npm test | tail`,
-`(npm test) | tail`, `bash -c 'npm test || true'`, `npm test &` and `npm test; echo ok` ran the
-test with an unknown result, which is never a pass.
+It is recognised with variables set in front (`CI=1 npm test`, `env CI=1 npm test`), inside
+parentheses (`(npm test)`) and as the script of a shell (`bash -c 'npm test'`). Its result must be
+the exit status of the line, so it has to be the last thing the line, the subshell and the script
+each run: `npm test | tail`, `(npm test) | tail`, `bash -c 'npm test || true'`, `npm test &` and
+`npm test; echo ok` ran the test with an unknown result, which is never a pass.
+
+A run counts only at the top of the checkout, with nothing but a `cd` in front of it on its line.
+The folder a call was made in is read from the transcript, which follows a `cd` made in an earlier
+call, and each `cd` on the line is followed from there. `cd /path/to/the/checkout && npm test`
+counts from anywhere. `cd docs && npm test`, the test run in another checkout, a `cd` to a folder
+that is not there, and the test run by a session that moved into a subfolder have an unknown
+result: a test that fails somewhere else shows nothing about the files of this task. A test that
+belongs in a subfolder is declared with its own `cd` (`cd api && npm test`) and run from the top.
+Anything else in front can be what failed, or can change what the command runs, so the result is
+unknown too: `false && npm test`, `export PATH=…; npm test`, a shell function or an alias named
+like the command, `trap 'exit 0' EXIT; npm test`, `npm run lint; npm test`. The refusal names the
+tool call and says why it could not be judged.
 
 **What counts as an edit.** A call of `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, and a Bash
 line that spells a write out: a redirection (`>`, `>>`), `sed -i`, `tee`, `cp`, `mv`, `rm`,
@@ -1417,7 +1428,10 @@ task past `needs_review`. A different agent (another session, or a subagent that
 every agreed check and records each with `mcp__plugin_harness_check__verify`: the check's `id`, a
 `result` of `pass`, `fail` or `unverified`, and as `evidence` the id of the tool call in its own
 transcript that showed it. A made-up id, another agent's tool call, and one that ran before the
-last edit are refused. A pass or a fail is recorded against the current commit, so the tree must be
+last edit are refused. So is a pass whose evidence is a call that failed, such as a command that
+exited non-zero: a call that failed does not show a pass. Where the check is that a command fails,
+the call that shows it tests for the failure and passes (`<command>; test $? -eq 2`). A pass or a
+fail is recorded against the current commit, so the tree must be
 clean; when the work moves to another commit, or the verifier edits a file itself, what it recorded
 stops counting. A check whose tool was unavailable, or whose app could not be started, is
 `unverified`, never `pass`, and a task with an unverified check is not verified. Any fail makes the
@@ -1481,9 +1495,17 @@ told so in one line beside the recorded state: that it has one, whether a person
   are seen.
 - A declared command run through a script file, a Makefile target, or with a wrapper in front
   (`time npm test`, `rtk npm test`, `xargs`) is not recognised as a run of it. Run it as declared.
+- A variable set in front of the declared command is read as part of the same command, whatever
+  the variable is. `PATH= npm test` and `NODE_OPTIONS=--bogus npm test` fail without running the
+  test and count as a red run; `PATH=/somewhere/else npm test` can pass without running it and
+  count as a green one.
 - A program that writes into the `check` folder without naming it on its command line, or a link
   to the folder under another name, is not held. The file is a record, not a lock: whoever can run
   any program as the person can write it.
+- An `agree` call that is held and not approved leaves the hook's note of it on disk until a later
+  call sweeps it, ten minutes old at the least. The plugin's own check server, run by hand with
+  the id of that call, is answered as if the person had approved, and the check is stored as
+  agreed by a person.
 - The hold at the prompt is Claude Code's. A session with hooks turned off (`disableAllHooks`)
   holds nothing, and then the tools refuse every call, because no hook said who is calling.
 
