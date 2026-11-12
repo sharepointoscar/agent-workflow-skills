@@ -70,6 +70,20 @@ export function turnSentBack(verdict) {
   return `Sent back by the harness: the turn has not ended.\n\n${explain(verdict.blocked)}${also}${settingsNote(verdict)}`
 }
 
+/**
+ * What the person is shown when a turn ends still breaking a rule after its
+ * agent was sent back once: one line for each rule, naming it and what was
+ * left. The agent has stopped and reads nothing.
+ */
+export function turnEndedBroken(verdict) {
+  return verdict.blocked
+    .map(({ rule, found }) => {
+      const [first, ...rest] = found.split('\n').map((line) => line.trim()).filter(Boolean)
+      return `Harness: the turn ended with the rule \`${rule}\` still broken after the agent was sent back once: ${[first, rest.join(', ')].filter(Boolean).join(' ')}`
+    })
+    .join('\n')
+}
+
 /** What the person is shown about the end-of-turn rules that could not be checked: one line each. */
 export function turnUnchecked(verdict) {
   return verdict.unchecked.map(({ rule, found }) => `Harness: the rule \`${rule}\` was not checked when the turn ended, because ${found}.`).join('\n')

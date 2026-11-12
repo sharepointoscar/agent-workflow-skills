@@ -7,7 +7,8 @@
  * An agent is sent back once per turn. Claude Code marks the stop that follows
  * a send-back with `stop_hook_active`, and that stop is let through whatever
  * state things are in: a rule that cannot be satisfied must not keep a person
- * from getting their turn back.
+ * from getting their turn back. The person is told, one line for each rule
+ * still broken, what was left.
  *
  * A rule that needs git and gets no answer never holds the turn: the turn
  * ends and the person is told what was not checked. If the hook itself
@@ -19,10 +20,9 @@ import { logError } from '../lib/home.mjs'
 import { guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
 import { gitSilence } from '../lib/rules/ask.mjs'
 import { STOP_CHECKS } from '../lib/rules/stop.mjs'
-import { judge, turnSentBack, turnUnchecked, turnWarned } from '../lib/rules/verdict.mjs'
+import { judge, turnEndedBroken, turnSentBack, turnUnchecked, turnWarned } from '../lib/rules/verdict.mjs'
 
 guard('rules-stop', (input) => {
-  if (input.stop_hook_active === true) return pass()
   // Claude Code also runs agents of its own (prompt suggestions, side
   // questions) and reports their stop as a subagent's, with no agent type.
   // They do no work for a person, so no rule is held against them.
@@ -42,6 +42,11 @@ guard('rules-stop', (input) => {
 
   const verdict = judge(findings, input.cwd ?? process.cwd())
   const unchecked = verdict.unchecked.length ? turnUnchecked(verdict) : null
+  // The stop after a send-back: the turn ends, and the person learns what is still wrong.
+  if (input.stop_hook_active === true) {
+    const told = [verdict.blocked.length ? turnEndedBroken(verdict) : null, unchecked].filter(Boolean).join('\n')
+    return told ? tellPerson(told) : pass()
+  }
   if (verdict.blocked.length) return { ...sendBack(turnSentBack(verdict)), ...(unchecked ? tellPerson(unchecked) : {}) }
   if (verdict.warned.length) return tellPerson([turnWarned(verdict), unchecked].filter(Boolean).join('\n\n'))
   if (unchecked) return tellPerson(unchecked)
