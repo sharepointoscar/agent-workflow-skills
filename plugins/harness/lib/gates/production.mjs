@@ -86,6 +86,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { git, gitOrWhy } from '../git.mjs'
 import { harnessHome } from '../home.mjs'
 import { mayBe, oneWord, shown as asTyped } from './commands.mjs'
+import { GATES } from './catalog.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
 import { remoteKey } from './pins.mjs'
@@ -202,6 +203,88 @@ function statusFiles(listed) {
     if (/[RC]/.test(entries[i].slice(0, 2))) i += 1
   }
   return files
+}
+
+/**
+ * The entries `git status --porcelain=v2 -z` gives for changed files, as
+ * `{ file, index, disk, blob }`: the file's name, the mode the index has for
+ * it, the mode it has on disk, and the blob the index has for it. A rename or
+ * a copy is followed by the name the file had before, which is not another
+ * file; a header (`#`) is not a file.
+ */
+function changedEntries(listed) {
+  const changed = []
+  const entries = listed.split('\0')
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]
+    // `1 XY sub mH mI mW hH hI path`, `2 XY sub mH mI mW hH hI score path`, `u XY sub m1 m2 m3 mW h1 h2 h3 path`, `? path`, `! path`.
+    const fields = { 1: 8, 2: 9, u: 10 }[entry[0]]
+    if (fields === undefined) {
+      if (/^[?!] /.test(entry)) changed.push({ file: entry.slice(2), index: null, disk: null, blob: null })
+      continue
+    }
+    const words = entry.split(' ')
+    const file = words.slice(fields).join(' ')
+    changed.push(entry[0] === 'u' ? { file, index: null, disk: words[6], blob: null } : { file, index: words[4], disk: words[5], blob: words[7] })
+    if (entry[0] === '2') i += 1
+  }
+  return changed
+}
+
+/**
+ * Of `changed`, the files whose only change is one the checkout's own
+ * setting hides, and that the gate made git see by setting it `true`
+ * (`forced`, see `seenOn`): `[{ file, setting }]`. A file committed as a
+ * link that is a plain file holding the link's target is `core.symlinks`'s;
+ * a file whose exec bit is the only change is `core.fileMode`'s. Each is
+ * read again as the bytes on disk, and only one that is byte for byte the
+ * committed blob counts: putting it back as committed then throws nothing
+ * away.
+ */
+function unseenOf(ask, changed, forced) {
+  const sees = (setting) => forced.includes(`${setting}=true`)
+  const files = new Set(['100644', '100755'])
+  const candidates = changed.filter(({ index, disk }) =>
+    (sees('core.symlinks') && index === '120000' && files.has(disk)) || (sees('core.fileMode') && files.has(index) && files.has(disk) && index !== disk))
+  const unseen = []
+  for (const run of callsOf(candidates.map(({ file }) => file))) {
+    const onDisk = ask('hash-object', '--no-filters', '--', ...run).split('\n')
+    run.forEach((file, i) => {
+      const { index, blob } = candidates.find((candidate) => candidate.file === file)
+      if (onDisk[i] === blob) unseen.push({ file, setting: index === '120000' ? 'core.symlinks' : 'core.fileMode' })
+    })
+  }
+  return unseen
+}
+
+/** A file's name as one word a shell reads back as that name, and git as that one file: quoted, with git told not to read a pattern in it. */
+const asPath = (file) => `'${(/^:|[*?[\\]/.test(file) ? `:(literal)${file}` : file).replace(/'/g, "'\\''")}'`
+
+/**
+ * What a person does in place of a pinned command refused for `files`, when
+ * some of them (`unseen`, see `unseenOf`) changed only in what the
+ * checkout is set not to see: the setting to turn on and the files to check
+ * out, for each, and the gate's own `instead` for the rest. `undefined`
+ * when none did, and the gate's own `instead` says it all.
+ */
+function putBack(unseen, files) {
+  if (!unseen?.length) return undefined
+  const said = []
+  for (const setting of UNSEEN) {
+    const these = unseen.filter((one) => one.setting === setting).map(({ file }) => file)
+    if (!these.length) continue
+    // A name that cannot be written on one line is left for `git status` to show.
+    const written = these.filter((file) => !/[\u0000-\u001f\u007f`]/.test(file)).slice(0, FILES_NAMED_MAX)
+    const more = these.length - written.length
+    const which =
+      setting === 'core.symlinks'
+        ? `${these.length > 1 ? `${these.length} links the pinned commit holds are plain files` : 'a link the pinned commit holds is a plain file'} here, holding the link's target, and this checkout makes no links (\`core.symlinks=false\`)`
+        : `${these.length > 1 ? `${these.length} files differ` : 'a file differs'} from the pinned commit only in the exec bit, which this checkout does not see (\`core.fileMode=false\`)`
+    const checkout = written.length ? `, then \`git checkout -- ${written.map(asPath).join(' ')}\`${more ? `, and check out the other ${more} that \`git status\` then lists the same way` : ''}` : `, then check out the ${more} files \`git status\` then lists`
+    said.push(`${which}: run \`git config ${setting} true\`${checkout}`)
+  }
+  const rest = files.length > unseen.length ? ` The other files hold work that is not committed: ${GATES[GATE].instead}` : ' Then run the production command again.'
+  return `${said.join('; ')}, to put ${unseen.length > 1 ? 'them' : 'it'} back as committed.${rest}`
 }
 
 /**
@@ -453,12 +536,13 @@ function uncommittedAsPinned(root, branch) {
     const seen = seenOn(root, ask)
     if (seen.cannot !== null) return { files: [], cannot: seen.cannot }
     forced = seen.forced
-    const files = statusFiles(ask('status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'))
+    const changed = changedEntries(ask('status', '--porcelain=v2', '-z', '--untracked-files=no', '--ignore-submodules=none'))
+    const files = changed.map(({ file }) => file)
     const entries = (listed) => listed.split('\0').filter(Boolean)
     files.push(...entries(ask('ls-files', '-z', '--others', '--directory', '--exclude-per-directory=.gitignore')))
     // A `.gitignore` nobody committed that hides what is beside it, or itself. One inside an ignored folder is folded into it.
     files.push(...entries(ask('ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-per-directory=.gitignore', '--', ':(glob)**/.gitignore')).filter((entry) => !entry.endsWith('/')))
-    if (files.length > 0) return { files: [...new Set(files)], cannot: null }
+    if (files.length > 0) return { files: [...new Set(files)], cannot: null, unseen: forced.length ? unseenOf(ask, changed, forced) : [] }
     const converted = convertedOn(ask, settings)
     return { files: [], cannot: converted === null ? null : converts(converted) }
   } catch (error) {
@@ -650,7 +734,9 @@ function notCommitted(root, files = uncommitted(root)) {
 
 /**
  * What stands in the way of a production command run in the repository at
- * `root` now: a sentence, or `null` when nothing does. `pins` is what the
+ * `root` now: `{ why }`, a sentence, with `instead` when there is more to
+ * say of what to do than the gate's own `instead` (see `putBack`), or
+ * `null` when nothing does. `pins` is what the
  * root-owned file pins (`Settings.pins`), and has to be handed in: there is
  * no pin, and no absence of pins, that this assumes. `elsewhere` is the
  * entry's, when it has one: the remotes whose pins list the command, none of
@@ -659,9 +745,9 @@ function notCommitted(root, files = uncommitted(root)) {
 function obstacle(root, repos, pins, elsewhere = undefined) {
   if (!['none', 'pins', 'unknown'].includes(pins?.state)) throw new Error('the production gate was not told what the root-owned file pins')
   // The hook saw the change itself, so this is a refusal and not a question.
-  if (repos.repointed || repos.left(root).repointed) return 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it'
+  if (repos.repointed || repos.left(root).repointed) return { why: 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it' }
   // No branch and no commit makes this a checkout of the remote whose pin lists the command, so nothing else is asked.
-  if (elsewhere) return notItsRemote(root, elsewhere)
+  if (elsewhere) return { why: notItsRemote(root, elsewhere) }
   const branch = repos.branchAt(root)
   if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
     throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
@@ -670,15 +756,18 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
     // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
     const { pin, refusal } = pinOf(root, branch, pins)
     const before = refusal ?? replaced(root, pin)
-    if (before) return before
+    if (before) return { why: before }
     const tree = uncommittedAsPinned(root, branch)
+    const left = tree?.cannot ? null : notCommitted(root, tree?.files ?? null)
+    if (left) return { why: left, instead: putBack(tree.unseen, tree.files) }
     // A tree that cannot be compared is held, but only once the remote has been asked: neither a filter nor a conversion can soften a refusal into a hold.
-    const off = (tree?.cannot ? null : notCommitted(root, tree?.files ?? null)) ?? offRemote(root, branch, pin, pins.file)
-    if (off || !tree?.cannot) return off
+    const off = offRemote(root, branch, pin, pins.file)
+    if (off) return { why: off }
+    if (!tree?.cannot) return null
     throw new Unsure(tree.cannot)
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
-  if (off) return off
+  if (off) return { why: off }
   // Fit to deploy from as far as the checkout says, and the file that may pin it elsewhere cannot be relied on.
   if (pins.state === 'unknown') throw new Unsure(`whether this repository is pinned to a production remote and branch is not known: ${pins.why}`)
   return null
@@ -782,7 +871,7 @@ export function unreadScriptGate(command, repos, settings) {
         !(command.dirRead && folder === command.dir) ? 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
         : top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}`
         : !inTree(folder, top) ? notItsFiles(folder, top)
-        : obstacle(top, repos, settings.pins, entry.elsewhere)
+        : (obstacle(top, repos, settings.pins, entry.elsewhere)?.why ?? null)
       if (problem === null) {
         const pinned = production.find((listed) => listed.pin)
         if (!pinned || command.alone) return []
@@ -859,13 +948,14 @@ function listedIn(folder, command, repos, settings) {
     if (top === null && !entry.elsewhere) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
     // Asked before anything else of the checkout: when git answers for other files, none of its other answers count.
     if (top !== null && !inTree(folder, top)) return found(GATE, command, `${listed}; ${notItsFiles(folder, top)}`)
-    const problem = top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}` : obstacle(top, repos, settings.pins, entry.elsewhere)
+    const off = top === null ? { why: `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}` } : obstacle(top, repos, settings.pins, entry.elsewhere)
+    const problem = off?.why ?? null
     // The finding is filed under the repository that lists the command, whose settings are the ones that speak. Outside any
     // repository it is filed where the command would run.
     const filed = runsHere || top === null ? command : { ...command, dir: top }
     const mayBeIt = match === 'yes' ? '' : `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and `
     if (problem === null) return entry.pin && !command.alone ? unjudged(GATE, filed, match === 'yes' ? `it is ${listed}, and ${NOT_ALONE}` : `${mayBeIt}${NOT_ALONE}`) : []
-    if (match === 'yes') return found(GATE, filed, `${listed}; ${problem}`)
+    if (match === 'yes') return found(GATE, filed, `${listed}; ${problem}`, off.instead)
     return unjudged(GATE, filed, `${mayBeIt}${problem}.`)
   })
 }

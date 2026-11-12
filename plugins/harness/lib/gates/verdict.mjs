@@ -54,10 +54,10 @@ function settingsNote({ problems, files }) {
 /** The findings, each as its gate quoted, what was found, and what is known about it. */
 function explain(findings, { withInstead }) {
   return findings
-    .map(({ gate, found, unjudged }) => {
+    .map(({ gate, found, unjudged, instead = GATES[gate].instead }) => {
       const lines = [`Gate \`${gate}\`: "${GATES[gate].text}"`, `Found: ${found}`]
       if (unjudged) lines.push(`Could not be judged: ${unjudged} A gate that cannot tell holds the command for a person rather than let it through.`)
-      else if (withInstead && GATES[gate].instead) lines.push(`Instead: ${GATES[gate].instead}`)
+      else if (withInstead && instead) lines.push(`Instead: ${instead}`)
       return lines.join('\n')
     })
     .join('\n\n')
