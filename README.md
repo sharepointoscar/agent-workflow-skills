@@ -1086,7 +1086,7 @@ update-ref` rewrites it. Neither is what the checkout says its default branch is
 is refused with
 
 ```text
-Found: ./scripts/deploy.sh prod (listed as a production command: `./scripts/deploy.sh prod`; this checkout's `origin` is local:/Users/you/shop, and /Library/Application Support/ClaudeCode/harness.json pins production to `main` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; this checkout's `origin` is local:/Users/you/shop: the command runs only in a checkout of the remote whose pin lists it, on the branch pinned for it, at the commit that remote holds)
 ```
 
 and a copy that renames its `origin` to the pinned address is refused for the branch it is on, or
@@ -1103,12 +1103,17 @@ lands through a pull request.
 A pinned remote that gives no answer is a refusal too, never a reason to take the checkout's word
 for it: the network is off, the address no longer exists, this account may not read it, or it did
 not answer within the time one `git` call is given (`HARNESS_GIT_TIMEOUT_MS`, 5 seconds unless
-set). The refusal says which, and names the remote:
+set). The refusal names the remote and says why in git's own words: one line of them, 200
+characters at most, without the name or the token an address logs in with. For a remote that
+wants a password:
 
 ```text
-Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; the pinned remote github.com/acme/shop gave no answer (git could not read from it: it cannot be reached from here, or this account may not read it), so where its `main` is cannot be known: a production command runs only from the commit the pinned remote itself holds)
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; the pinned remote github.com/acme/shop gave no answer (git said: `fatal: could not read Username for 'https://github.com': terminal prompts disabled`), so where its `main` is cannot be known: a production command runs only from the commit the pinned remote itself holds)
 ```
 
+Git is never let ask for a password from a hook: there is no prompt on the terminal, and no
+program is asked in the person's place (`GIT_ASKPASS`, `core.askPass` and `SSH_ASKPASS` are all
+left unused). A credential helper is not a prompt, and still answers.
 So a pinned repository deploys only where its remote can be reached, with a way in that git can
 use without asking for a password. Git's own settings can answer for an address from another
 place, through a `url.<base>.insteadOf` rule or a remote set up under that address as its name. The
@@ -1116,22 +1121,47 @@ gate first asks git where it would really go for the pinned address, and refuses
 the pinned remote.
 
 Each pin lists the production commands of its repository, written as in a repository's own list.
-They count in every checkout whose `origin` is the pinned remote, whatever that checkout's own
-`.claude/harness.json` says, in its working copy or on its default branch: the list in the
-root-owned file is not the repository's to shorten.
+A command a pin lists
+is a production command in every folder on the machine, in any checkout and outside all of
+them, whatever a checkout's own `.claude/harness.json` says, in its working copy or on its default
+branch: the list in the root-owned file is not the repository's to shorten, and not a copy's to
+leave behind. It runs only in a checkout of the remote whose pin lists it, where that pin is met:
+on the pinned branch, at the commit the pinned remote holds, with nothing uncommitted. Anywhere
+else it is refused, and the refusal names that remote and the root-owned file. When two pins list
+the same command, it runs where either pin is met.
 A repository's own list adds commands and takes none away. A pin has to say which commands it
 lists:
 `commands` has to be there, and may be empty (`[]`). A pin without it cannot be used and is named,
 because which commands are production is not left to a default. A command in it that is not typed
 in full is left out and counted in the prompt, and the pin stands with the rest.
 
+What listing a command in a pin costs:
+
+- **Every other repository.** `terraform apply` listed in one pin
+  is refused in every other repository on the machine, and in every folder that is no repository,
+  until the pin of the repository it is typed in lists it too. Stand in the checkout to run it:
+  `terraform -chdir=<the checkout> apply` typed from another folder is refused for the folder the
+  line stands in.
+- **A script made when the line runs** (`bash -c "$CMD"`, `eval "$(…)"`) may be one of those
+  commands, so it is held for a person in every folder where one of them would be refused.
+- **Outside any checkout** there is no repository root to find a file from, so a program written
+  with a `/` is matched there by its name as well: `deploy.sh prod`, from any folder that is in
+  no checkout, is `./scripts/deploy.sh prod`. The refusal there reads
+  `it would run outside any checkout`.
+- **When git itself gives no answer**, which folder is a checkout of what is not known, and a
+  command a pin lists is held for a person wherever it is typed.
+
 **A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
-Every command its own list names is refused there, with the pinned remotes named, as in the first
-refusal above. The pin's commands are not counted in it, because a pin's list is matched by
-`origin`. So a copy that names another `origin` and also empties its own list, in its working copy
-and on the branch it calls its default,
-has the command on no list, and it runs. A copy that names the pinned remote as its `origin` is
-under the pin again, with the pin's commands, and has to stand on the remote's commit.
+A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
+says, emptied or not. A command only its own list names is refused there too, with the pinned
+remotes named:
+
+```text
+Found: make deploy (listed as a production command: `make deploy`; this checkout's `origin` is local:/Users/you/shop, and /Library/Application Support/ClaudeCode/harness.json pins production to `main` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)
+```
+
+A copy that names the pinned remote as its `origin` is under the pin, and has to stand on the
+remote's commit.
 
 A checkout is matched to a pin by nothing it holds. Its path, the address of its `origin` and its
 history are all a copy's to choose, so a rule about "the repository that …" could be copied out
@@ -1212,7 +1242,8 @@ EOF
 
 In that checkout, on `main`, pulled and clean, `./scripts/deploy.sh prod` then runs with no
 prompt. On another branch, on a commit that was never pushed, or with the remote out of reach, it
-is refused with one of the lines under "Pinning production".
+is refused with one of the lines under "Pinning production". So it is in every other folder on the
+machine: another repository, a copy of this one, a folder that is no repository.
 
 The file is one JSON object and is written whole each time, so a file that softens a gate and pins
 a repository holds both under the one `gates`. `sudo tee` keeps the owner and the mode the first
@@ -1346,11 +1377,14 @@ What the gates do not see:
   push to without a review, such as a folder on this machine or a branch with no protection, holds
   whatever is pushed to it. Branch protection on the server, and a deploy pipeline that builds
   from the server's branch, are the controls that hold there.
-- **A production command that is on no list.** A pin's commands are counted where `origin` is the
-  pinned remote, and a repository's own list is read from the checkout. A copy that names another
-  `origin` and from which the list is gone, in its working copy and on the branch the copy calls
-  its default, lists nothing, so nothing in it is a production command. The same goes for a folder
-  that is no repository at all, and for a deploy script copied to another name.
+- **A production command under another name, or on no pin's list.** A command a pin lists is
+  production in every folder, so a copy that names another `origin` and empties its own list is
+  refused. Not seen is the same deploy reached another way: a deploy script copied to another
+  name, or to another path inside a checkout (there a program written with a `/` is the file at
+  that path from the checkout's root), and whatever a script goes on to run. And a command that
+  only a repository's own list names is read from the checkout: a copy from which that list is
+  gone, in its working copy and on the branch the copy calls its default, does not list it. What
+  has to hold in every folder belongs in the pin.
 - **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
   it.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, a plan file
@@ -1386,6 +1420,14 @@ Things that look wrong and aren't:
 - **`bash -c "$CMD"` was held on a feature branch.** The repository lists production commands, the
   script is made when the line runs, and a production command would be refused there. Spell the
   command out.
+- **`bash -c "$CMD"` was held in a folder that lists nothing.** A pin in the root-owned file lists
+  production commands, and one of them would be refused in that folder. Spell the command out.
+- **`terraform apply` was refused in a repository that has nothing to do with the pinned one.** A
+  pin lists it, and a command a pin lists is production in every folder on the machine. List it
+  in that repository's own pin as well, and it runs where either pin is met.
+- **A deploy was refused with `terminal prompts disabled`.** The pinned remote wanted a password
+  and git is not let ask for one from a hook. Give git a way in that needs no prompt, such as a
+  credential helper.
 - **Every command is refused with `hook error … blocking because onFailure is "block"`.** The gates
   hook could not start or did not answer in time, and a gate that cannot run stops the call. See
   "When the gates hook cannot start" above.
