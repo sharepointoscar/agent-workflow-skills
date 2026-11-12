@@ -1614,11 +1614,19 @@ Neither file can raise it: a higher limit is softening, and is read only from a 
 root can write. This version reads none, so the limit is at most 2. A setting that cannot be used is
 named in the held message and in the error log.
 
+The task's receipt keeps the rounds when a turn ends (`rounds`, from `roundsResult()` in
+`plugins/harness/lib/rounds.mjs`): the rounds used, the limit and each release. The receipt view
+shows them after the retries:
+
+```text
+- Rounds: 3 of 2 used, released 1
+```
+
+A task that passed QA first time shows `0 of 2 used`. When the rounds file cannot be read, the
+receipt keeps what it had of the rounds and the error log says why.
+
 **Not yet:**
 
-- The receipt has a `rounds` field (`roundsResult()` in `plugins/harness/lib/rounds.mjs`): the
-  rounds used, the limit and each release. The receipt hook does not fill it yet, so it reads
-  `null`, and the receipt view has no line for it.
 - What the transcript records when a person approves a `Write` or `Edit` call that a hook held has
   not been seen live. It was seen for the check's `agree` tool, and is read the same way.
 
