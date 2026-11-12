@@ -296,3 +296,38 @@ test('what stands at the path has to be a file of its own: a named pipe there is
   assert.equal(readRootSettings(file, asTheSystemSays).counts, false, 'made read-only, it is still not root\'s')
   chmodSync(mine, 0o644)
 })
+
+test('the hook as registered takes nobody\'s word for who owns the file and looks for it in one place: a copy of that place under a folder this account owns, with the home folder and every folder variable on it, softens nothing', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const soft = { 'pr-merge': 'off', 'issue-close': 'off', 'pr-create': 'off' }
+  const commands = { 'gh pr merge 1': 'pr-merge', 'gh issue close 1': 'issue-close', 'gh pr create --fill': 'pr-create' }
+
+  // The script Claude Code starts is two imports and one call. It hands the gates the fixed path and no reader of its own for
+  // who owns a file, so the system is asked. A test cannot show that by planting a file: nothing it can write is at that path.
+  const code = readFileSync(REGISTERED_GATES_HOOK, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#!') && !line.startsWith('//'))
+  assert.deepEqual(code, ["import { gatesHook } from '../lib/gates/hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'gatesHook(ROOT_SETTINGS_FILE)'])
+
+  // The fixed place, rebuilt under a folder this account owns: what the hook would read if anything let the path begin
+  // somewhere else. The same file is left in every other folder a variable could send a settings reader to.
+  const fake = join(box.root, 'another-root')
+  const places = [join(fake, ROOT_SETTINGS_FILE ?? '/etc/claude-code/harness.json'), join(fake, 'harness.json'), join(fake, '.claude', 'harness.json'), join(fake, 'ClaudeCode', 'harness.json'), join(fake, 'claude-code', 'harness.json')]
+  for (const place of places) {
+    write(place, { gates: soft })
+    chmodSync(dirname(place), 0o755)
+    chmodSync(place, 0o644)
+  }
+  const env = { ...box.env, HOME: fake, CLAUDE_CONFIG_DIR: fake, XDG_CONFIG_HOME: fake, XDG_DATA_HOME: fake, XDG_CONFIG_DIRS: fake, NODE_PATH: fake, TMPDIR: fake, PWD: fake, CLAUDE_PLUGIN_ROOT: fake, CLAUDE_PROJECT_DIR: fake, CLAUDE_PLUGIN_DATA: fake }
+  for (const [command, gate] of Object.entries(commands)) {
+    const expected = registeredDecision(gate)
+    const answer = ask(REGISTERED_GATES_HOOK, box, repo, command, { env })
+    assert.equal(answer.decision, expected, `${command}: as this machine's own file sets it, which is as shipped when there is none`)
+    for (const place of places) assert.ok(!answer.reason.includes(`softened only in ${place}`), `${command}: ${place} is not where a gate is softened`)
+    // With the harness home on that folder too, its `config.json` is the person-wide file: read, and unable to soften.
+    write(join(fake, 'config.json'), { gates: soft })
+    const moved = ask(REGISTERED_GATES_HOOK, box, repo, command, { env: { ...env, HARNESS_HOME: fake } })
+    assert.equal(moved.decision, expected, `${command}: unchanged with the harness home there as well`)
+    if (expected !== null) assert.ok(moved.reason.includes(softenedIn(ROOT_SETTINGS_FILE)), `${command}: and the prompt names the one fixed place, or says the system has none: ${moved.reason}`)
+    rmSync(join(fake, 'config.json'))
+  }
+})
