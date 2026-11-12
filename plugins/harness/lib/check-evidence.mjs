@@ -57,6 +57,11 @@ const WHY_UNKNOWN = {
   '&&': 'another command runs after it, so the exit status is not its own',
 }
 
+/** Why a run with a variable set in front of the command, or of the shell that runs it, does not count. */
+const NOT_EXACT = 'it does not have exactly the declared words: with a variable set in front of it, by itself or through env, or one left out that the declared command has, it is not the declared command. A run counts only as the command is declared, so declare it exactly as it will be run'
+/** Why a run that shares its parentheses or its script with something else does not count. */
+const NOT_ALONE = 'something else runs inside the parentheses or the script it is in, and a run there counts only when the declared command is all that is inside'
+
 /** Whether two words are the same once the shell has read them. A word made when the line runs is the same only as it is typed. */
 const sameWord = (a, b) => (a.exact && b.exact ? a.text === b.text : a.raw === b.raw)
 const sameWords = (a, b) => a.length === b.length && a.every((word, i) => sameWord(word, b[i]))
@@ -107,7 +112,7 @@ function listOf(line) {
       const words = withoutVariables(step.words)
       const script = scriptOf(words)
       if (script === null) open.at(-1).push({ group: false, joined: step.joined, words: step.words, bare: words })
-      else open.at(-1).push({ group: true, joined: step.joined, list: listOf(script), background: backgrounded(script) })
+      else open.at(-1).push({ group: true, joined: step.joined, list: listOf(script), background: backgrounded(script), prefixed: words.length !== step.words.length })
     }
   }
   return root
@@ -170,14 +175,22 @@ function misplaced(front, { cwd, root }) {
  *
  * The line is read as the commands a shell would run (`lib/rules/shell.mjs`),
  * so quoting and spacing do not matter. The declared command is recognised
- * with variables set in front of it (`CI=1 npm test`, `env CI=1 npm test`),
- * inside parentheses, and as the script of `bash -c '…'`. Its result is known
- * when it is the last thing its list runs, each subshell or script it is in
- * is the last thing of the list that one is in, and what stands before it is
- * joined by `&&` or `;`: `cd api && npm test`, `(cd api && npm test)`.
- * Anywhere else on a line the command ran, and its result is unknown: piped,
- * followed by another command, run in the background, or run only when
- * another command fails.
+ * by itself, inside parentheses, and as the script of `bash -c '…'`. Its
+ * result is known when it is the last thing its list runs, each subshell or
+ * script it is in is the last thing of the list that one is in, and what
+ * stands before it is joined by `&&` or `;`: `cd api && npm test`. Anywhere
+ * else on a line the command ran, and its result is unknown: piped, followed
+ * by another command, run in the background, or run only when another
+ * command fails.
+ *
+ * A run counts only when its words are exactly the declared ones. The
+ * command with a variable set in front of it (`CI=1 npm test`,
+ * `env CI=1 npm test`, `PATH= npm test`), or with one in front of the shell
+ * that runs it, is seen as a run and is not the declared command: an emptied
+ * `PATH` fails without running the test. And inside parentheses or a script
+ * the declared command must be all there is: `(cd api && npm test)` is not a
+ * run that counts. A command that needs a variable or a folder is declared
+ * with it.
  *
  * With `at`, `{ cwd, root }`, the line is judged as a run for a task made
  * in the folder `cwd` for the checkout at `root`: what stands in front of the
@@ -187,34 +200,40 @@ function misplaced(front, { cwd, root }) {
 export function runOf(line, declared, at = null) {
   const wanted = listOf(declared)
   if (!wanted.length || wanted.some((command) => command.group)) return { runs: false, known: false }
-  const matches = (command, want) => !command.group && (sameWords(command.words, want.words) || sameWords(command.bare, want.words))
+  // The declared command whatever variables are set in front of either one: seen as a run, and counted only when the words are the same too.
+  const alike = (command, want) => !command.group && sameWords(command.bare, want.bare)
+  const exact = (command, want) => sameWords(command.words, want.words)
   const found = []
-  // `tail` is why the result of this list is not the result of the line, or `null` when it is; `front` is what the line runs before this list.
-  const search = (list, tail, front) => {
+  // `tail` is why the result of this list is not the result of the line, or `null` when it is; `front` is what the line runs
+  // before this list; `wrap` is `null` for the line itself, and for the list of a subshell or a script `{ other }`: why what is
+  // around it makes this not the declared command, or `null`.
+  const search = (list, tail, front, wrap) => {
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i]
       const next = list[i + 1]
       const before = () => [...front, ...list.slice(0, i).map((step, k) => ({ item: step, then: list[k + 1].joined }))]
       if (item.group) {
         const why = tail ?? (item.background ? WHY_UNKNOWN['&'] : next ? WHY_UNKNOWN[next.joined] ?? WHY_UNKNOWN[';'] : item.joined === '||' ? 'it runs only when the command before it fails' : item.joined === '|' ? 'it reads the output of another command, and the line is not the declared command alone' : null)
-        search(item.list, why, before())
+        const other = wrap?.other ?? (item.prefixed ? NOT_EXACT : null) ?? (wrap && list.length > 1 ? NOT_ALONE : null)
+        search(item.list, why, before(), { other })
         continue
       }
       if (i + wanted.length > list.length) continue
-      if (!wanted.every((want, j) => matches(list[i + j], want) && (j === 0 || list[i + j].joined === '&&'))) continue
+      if (!wanted.every((want, j) => alike(list[i + j], want) && (j === 0 || list[i + j].joined === '&&'))) continue
       const after = list[i + wanted.length]
       const why =
         (after ? WHY_UNKNOWN[after.joined] ?? WHY_UNKNOWN[';'] : null) ??
         (item.joined === '||' ? 'it runs only when the command before it fails' : item.joined === '|' ? 'it reads the output of another command, and the line is not the declared command alone' : null) ??
         tail
-      found.push({ why, front: before() })
+      const other = (wanted.every((want, j) => exact(list[i + j], want)) ? null : NOT_EXACT) ?? wrap?.other ?? (wrap && list.length > wanted.length ? NOT_ALONE : null)
+      found.push({ why, other, front: before() })
     }
   }
-  search(listOf(line), backgrounded(line) ? WHY_UNKNOWN['&'] : null, [])
+  search(listOf(line), backgrounded(line) ? WHY_UNKNOWN['&'] : null, [], null)
   if (!found.length) return { runs: false, known: false }
   // The last time the line runs it decides: a run whose result is the line's own is the last thing the line does.
   const last = found.at(-1)
-  const why = last.why ?? (at ? misplaced(last.front, at) : null)
+  const why = last.why ?? last.other ?? (at ? misplaced(last.front, at) : null)
   return why === null ? { runs: true, known: true } : { runs: true, known: false, why }
 }
 
