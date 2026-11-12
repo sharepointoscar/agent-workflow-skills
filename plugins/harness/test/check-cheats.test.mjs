@@ -126,3 +126,16 @@ test('a person can rely on verified never coming from the side that built: the b
   assert.equal(stateOf(box, repo), 'needs_review')
   assert.match(builder.stop('Every agreed check passed. The task is verified.').sentBack, /a different agent must/i)
 })
+
+test('a person can rely on verified being about the commit they are handed: when the commit is amended after every check passed, what was recorded no longer counts, the task is back at needs review, and a turn that says it is verified is sent back', (t) => {
+  const { box, repo } = built(t)
+  const other = new Work(box, repo, { sessionId: OTHER_SESSION, prompt: 'verify the agreed checks' })
+  other.run('node scripts/open-basket.mjs --items 2', { result: 'total 12.50' })
+  for (const check of CONTRACT.checks) assert.equal(other.call('verify', { check: check.id, result: 'pass', evidence: other.lastCall }).isError, false)
+  assert.equal(stateOf(box, repo), 'verified')
+
+  box.git(repo, ...AUTHOR, 'commit', '-q', '--amend', '-m', 'feat: the work, said another way')
+  assert.equal(stateOf(box, repo), 'needs_review')
+  assert.match(callCheck(box, repo, 'show').text, /"total-shown": unverified \(recorded on commit [0-9a-f]{7}, and the work is now at [0-9a-f]{7}\)/)
+  assert.match(other.stop('The task is verified.').sentBack, /The task is not verified/)
+})
