@@ -157,12 +157,14 @@ export function checkFileCommand(line, cwd) {
  * graph holds commands about its folder with it.
  */
 export function folderCommand(line, cwd, { dir, name, held }) {
-  if (typeof line !== 'string' || !line.includes(name)) return null
+  // In any letter case: a disk that does not tell case apart writes `GRAPH/` into `graph/`, and `reach()` folds case for the same reason.
+  if (typeof line !== 'string' || !line.toLowerCase().includes(name)) return null
   const base = reach(dir)
   const text = line.replace(/["']/g, '')
   const user = homedir()
   const spellings = [dir, `$HARNESS_HOME/${name}`, `\${HARNESS_HOME}/${name}`]
   if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
+  const folded = text.toLowerCase()
 
   const run = commands(line, cwd)
   const leads = (command, word) => {
@@ -172,7 +174,7 @@ export function folderCommand(line, cwd, { dir, name, held }) {
     return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
   }
   const about =
-    spellings.some((spelling) => text.includes(spelling)) ||
+    spellings.some((spelling) => folded.includes(spelling.toLowerCase())) ||
     run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
   if (!about) return null
 
