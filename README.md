@@ -964,7 +964,7 @@ file the Write, Edit, MultiEdit and NotebookEdit tools are about to write, for o
 | `kubectl-delete-file` | `ask` | `kubectl delete` handed a file or a kustomization: `-f`, `--filename`, `-k`, `--kustomize` |
 | `remote-repoint` | `ask` | in a repository that lists production commands: `git remote add`, `set-url`, `rename`, `remove` and `set-branches`, a `git config` that writes `remote.*`, `url.*` or `include.*`, and a fetch or pull handed such a setting with `-c` |
 | `push-default-branch` | `block` | a `git push`, `git send-pack` or `git subtree push` that would land on the repository's default branch, and a git command that rewrites or removes the record of which branch that is |
-| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with what its remote holds of that branch, with everything committed |
+| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with what its remote holds of that branch, with everything committed; once production is pinned, unless it is in a checkout of a pinned remote, on the pinned branch |
 | `harness-settings` | `block` | a write to the person-wide settings file below, by a file tool or a Bash line, and a Bash line that moves, removes or replaces the harness home |
 
 The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
@@ -1065,6 +1065,50 @@ one line it sees the change itself, so `git remote set-url origin <path> && git 
 ./scripts/deploy.sh prod` has the deploy refused. Reading the remotes and the settings, fetching
 and pulling run, and a repository that lists no production commands has its remotes left alone.
 
+**Pinning production.** Which branch is the default, and what the remote holds of it, is asked of
+the checkout, and a copy answers as it likes: `git clone` of a checkout that is on a feature branch
+gives a copy to which that branch is the default, level and clean, and without a pin a production
+command runs there. The pin closes that route. It names, per repository, the remote production is
+built from and its branch, in the root-owned file described under "Changing a gate" and in no
+other:
+
+```json
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main" } ] } }
+```
+
+Once that file pins anything, a production command runs only in a checkout whose `origin` is a
+pinned remote, on the branch pinned for it, level with `origin/<that branch>` as last fetched,
+with nothing uncommitted. What the checkout says its default branch is no longer counts. The copy
+above is refused with
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command: `./scripts/deploy.sh prod`; this checkout's `origin` is local:/Users/you/shop, and /Library/Application Support/ClaudeCode/harness.json pins production to `main` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)
+```
+
+and a copy that renames its `origin` to the pinned address is refused for the branch it is on, or
+for not being level with the pinned branch.
+
+A checkout is matched to a pin by nothing it holds. Its path, the address of its `origin` and its
+history are all a copy's to choose, so a rule about "the repository that …" could be copied out
+of. The rule is about every checkout instead: with one pin in the file, a production command of a
+repository that is not pinned is refused too, until a person pins it. The address of `origin` only
+picks which pin has to be met.
+
+Two addresses are the same remote when they differ in the scheme, the user that logs in, the case
+of the host, the port the scheme uses anyway, a trailing `/` or one `.git`:
+`git@github.com:acme/shop.git` meets the pin above. Everything else is compared as written,
+the case of `acme/shop` included. A folder on this machine is pinned by its full path. Leave any
+user name or token out of the address: it is not compared, and the file can be read by everyone
+on the machine. One remote has one pinned branch. An entry that cannot be used is named and
+matches nothing, so a list with a mistake in it refuses rather than pins less. A pin in
+`~/.claude/harness/config.json` or in a repository's `.claude/harness.json` is not used, and the
+prompt says so.
+
+When the root-owned file is there and cannot be relied on (wrong owner, wrong mode, not JSON, a
+`production_pins` that is not a list), what it pins is not known. A production command that would
+be refused without a pin is still refused, and one that would run is held for a person, with
+"Could not be judged" and the reason.
+
 A shell handed a script that only exists once the line runs cannot be read: `sh -c "$(cat
 scripts/deploy.sh)" x prod`, `bash -c "$CMD"`, `eval "$CMD"`, `bash <(cat scripts/deploy.sh)`, and
 a here-document, a here-string or an `echo … | sh` the outer shell fills in first. Where
@@ -1072,20 +1116,96 @@ production commands are listed and one would not be let through now, such a line
 judged. A script that is spelled out is read as before, and so is one the inner shell fills in
 itself (`sh -c 'echo $HOME'`).
 
-**Changing a gate.** Only the person-wide file, `~/.claude/harness/config.json`, can soften a gate
-or switch it off:
+**Changing a gate.** A gate is softened or switched off in one file only, which root owns and the
+account an agent runs as cannot write. It is `harness.json` in the folder Claude Code keeps its
+managed settings in:
+
+| System | The root-owned file |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/harness.json` |
+| Linux and WSL | `/etc/claude-code/harness.json` |
+| Windows | none: no gate can be softened and no repository pinned |
 
 ```json
 { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
 ```
 
-A repository's `.claude/harness.json` can make a gate stricter for itself (`"pr-merge": "block"`)
-and never softer, because an agent working in the repository can write that file. A softer mode
-there is ignored, and the prompt says so. A stricter mode the default branch has committed counts
-even when the working copy no longer says so, like the production list. A setting that cannot be
-used never switches a gate off.
+The path is fixed. No environment variable, argument or settings key moves it, `HARNESS_HOME`
+included, since an agent can set all of those. On Windows the hook has no owner and no mode to
+check a file by, so it reads no such file there, and every gate stays at least as strict as it
+ships.
 
-An agent cannot change the person-wide file. The file tools are refused for any path that leads to
+To create the file, as root's and readable by everyone. `sudo` asks for your password: run these
+yourself, in a terminal, and never hand them to an agent:
+
+```bash
+ROOT_FILE="/Library/Application Support/ClaudeCode/harness.json"   # Linux and WSL: /etc/claude-code/harness.json
+sudo install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"
+echo '{}' | sudo tee "$ROOT_FILE" >/dev/null
+sudo chown 0:0 "$ROOT_FILE" && sudo chmod 644 "$ROOT_FILE"
+```
+
+To soften one gate, here `pr-merge` switched off:
+
+```bash
+sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
+{ "gates": { "pr-merge": "off" } }
+EOF
+```
+
+To pin one repository, find the two values in a checkout you made yourself from the real remote,
+then write them. The first command prints the address and `origin/main`, of which the branch is
+`main`:
+
+```bash
+git remote get-url origin && git symbolic-ref --short refs/remotes/origin/HEAD
+sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main" } ] } }
+EOF
+```
+
+The file is one JSON object and is written whole each time, so a file that softens a gate and pins
+a repository holds both under the one `gates`. `sudo tee` keeps the owner and the mode the first
+block set; `ls -l "$ROOT_FILE"` shows `-rw-r--r--` and `root`. Use only programs the system came
+with after `sudo`: a program or script your own account can write, run as root, hands root to
+whatever rewrites it.
+
+The file counts only when the account the session runs as could not have written it: it is a
+regular file and its folder a real folder, neither of them a link, root (uid 0) owns both, neither
+can be written by its group or by others, and neither can be written by the account the session
+runs as. Otherwise the whole file is ignored, softening and pins alike, and the next prompt or
+refusal of any gate ends with "The harness settings have a mistake", the files settings are read
+from, and the check that failed. After `sudo chmod o+w "$ROOT_FILE"`:
+
+```text
+- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
+```
+
+With the wrong owner the line reads `is owned by uid 501, not by root`, for the folder `its folder
+… is owned by uid 501, not by root`, and for a link `is a link, not a file of its own`. `sudo chown
+0:0 "$ROOT_FILE" && sudo chmod 644 "$ROOT_FILE"` puts it right. A session that itself runs as
+root, as in some containers, can write the file, so the file is ignored there: nothing softens a
+gate, and what it pins is not known. An account that can run `sudo` without typing a password is
+root for this purpose: an agent running as it can write the file.
+
+The person-wide file, `~/.claude/harness/config.json`, and a repository's `.claude/harness.json`
+can each make a gate stricter (`"pr-merge": "block"`) and never softer, because an agent can write
+both: the first as the account it runs as, the second by working in the repository. A softer mode
+in either is ignored, and the prompt names the value, the file and where a gate is softened. With
+`{ "gates": { "pr-merge": "off" } }` in the person-wide file, `gh pr merge 1` is still held, and
+the prompt ends with:
+
+```text
+- `gates.pr-merge` is `off` in ~/.claude/harness/config.json, which is softer than `ask`. The person-wide file can make a gate stricter, never softer, so it was ignored. A gate is softened only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
+
+A stricter mode the default branch has committed counts even when the working copy no longer says
+so, like the production list. A setting that cannot be used never switches a gate off. No file
+shortens a production list: a command comes off it when the default branch changes, through a pull
+request.
+
+An agent cannot change the person-wide file, which is where a person makes a gate stricter for
+every repository. The file tools are refused for any path that leads to
 it, and a path is judged by where it leads, not by how it is written: through `..`, through a link
 to the file or to the harness home, by a second name for the same file, and in other letter case,
 it ends at the same refusal. A Bash line is refused when it names the file and does more than read
@@ -1095,8 +1215,8 @@ rewritten. The same goes for `mv`, `rm` and `rmdir` of a folder that holds the h
 variable the line itself sets is filled in before the path is judged, so `F=<the file>; echo {} >
 "$F"` is refused, and a line that names the file and redirects into a path made as it runs
 (`> "$(…)"`) is refused too. Reading the file, looking inside the harness home, and changing
-anything in it but the settings are not refused. The person can switch this gate off in that same
-file.
+anything in it but the settings are not refused. This gate is switched off like any other, in the
+root-owned file.
 
 A gate that has recognised a command and cannot judge it holds it for a person and never lets it
 through: a branch or an id made when the line runs, `git` not answering, GitHub out of reach, a
@@ -1151,9 +1271,12 @@ What the gates do not see:
   together inside a program's own text (`python3 -c`, `node -e`) or from a variable set before the
   session, a pattern such as `harness/*`, a prepared folder copied over one that holds the harness
   home, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
-  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path. These are closed by
-  #16 · [Task] Only a root-owned file can soften an approval gate, after which nothing an agent
-  runs under a person's own account can switch a gate off.
+  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path. What such a write
+  can do is take back a gate the person made stricter there. It cannot soften a gate or switch
+  one off: that is read from the root-owned file alone.
+- **A write to the root-owned file.** The harness does not watch it. The system keeps the account
+  an agent runs as from writing it, and an account with `sudo` and no password is not kept from
+  anything.
 - **What the clone remembers of its remote, changed some other way.** Whether a push would move
   the default branch, and whether a branch is level with its upstream, are read from
   `refs/remotes/…` as the last fetch left it. The git commands that write those refs by hand are
@@ -1162,8 +1285,16 @@ What the gates do not see:
   name), and repointing a remote is held where production commands are listed. Not seen: the
   files under `.git` edited as files (its `config`, its refs), and a copy of the repository made
   with `git clone` or `cp`, whose `origin` is whatever it was copied from, so that a feature
-  branch is its default and level there. A deploy pipeline that builds from the server's branch is
-  the control that holds here.
+  branch is its default and level there. Pinning production closes the copy: its `origin` is not
+  the pinned remote, and its own idea of the default branch is not asked. What a pin does not
+  close is what a checkout remembers of the pinned remote being made up: `origin/main` written as
+  a file under `.git`, or a copy that fetched from somewhere else and then named the pinned
+  remote as its `origin`. The gate does not ask the remote. A deploy pipeline that builds from the
+  server's branch is the control that holds here.
+- **A production command that is on no list.** Which commands are production is still read from
+  the checkout. A copy from which the list is gone, in its working copy and on the branch the
+  copy calls its default, lists nothing, so nothing in it is a production command, pinned or
+  not. The same goes for a deploy script copied to another name.
 - **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
   it.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, a plan file
@@ -1210,6 +1341,12 @@ Things that look wrong and aren't:
   in the tree the checkout may fail, and the reset would then rewind the default branch. Commit or
   stash first, or run the reset as a command of its own.
 - **`git push origin main $EXTRA` was refused, not held.** The branch is typed in full.
+- **`"pr-merge": "off"` in `~/.claude/harness/config.json` changed nothing.** Only the root-owned
+  file softens a gate. The prompt names the ignored value and that file.
+- **A deploy that always ran was refused after another repository was pinned.** With one pin in
+  the root-owned file, every repository that lists production commands needs its own.
+- **A deploy from a fit checkout was held with "Could not be judged".** The root-owned file is
+  there and failed a check, so what it pins is not known. The prompt names the check.
 
 ### Settings
 
