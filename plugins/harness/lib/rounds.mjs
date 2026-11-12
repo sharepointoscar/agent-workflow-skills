@@ -286,12 +286,15 @@ function checkFailures(home, ctx, task) {
 export function settleRounds({ ctx, task, transcriptPath = null, home = harnessHome(), hold = null, onUnreadable = () => {} }) {
   const file = roundsPath(home, ctx.name, task.key)
   const failures = checkFailures(home, ctx, task)
+  // The file is read again under the lock before it is written: a damaged file is told of once for the call, not once for each read.
+  let told = false
   const read = () => {
     try {
       return { record: readRounds(file), unreadable: false }
     } catch (error) {
       if (!(error instanceof UnreadableRounds)) throw error
-      onUnreadable(error, file)
+      if (!told) onUnreadable(error, file)
+      told = true
       return { record: null, unreadable: true }
     }
   }
