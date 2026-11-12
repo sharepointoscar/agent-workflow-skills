@@ -192,6 +192,13 @@ export const nodeContract = (name) => ({
  * files of the check. Returns `{ commit, builder, verifier, contract }`.
  */
 export function verified(box, dir, name, { also = [] } = {}) {
+  const { commit, builder, contract } = built(box, dir, name, { also })
+  const verifier = reVerify(box, dir, name)
+  return { commit, builder, verifier, contract }
+}
+
+/** The builder's part of `verified()` alone: the check of `name` is then at needs_review, with no result recorded by another agent. */
+export function built(box, dir, name, { also = [] } = {}) {
   const branch = box.git(dir, 'rev-parse', '--abbrev-ref', 'HEAD')
   const contract = nodeContract(name)
   agreedCheck(box, dir, contract, { sessionId: BUILDER })
@@ -200,8 +207,7 @@ export function verified(box, dir, name, { also = [] } = {}) {
   for (const file of also) builder.edit(file)
   builder.run(contract.test_command).run(contract.suite_command)
   const commit = builder.commit(`feat: the ${name}`)
-  const verifier = reVerify(box, dir, name)
-  return { commit, builder, verifier, contract }
+  return { commit, builder, contract }
 }
 
 /** A verifying agent of another session runs the acceptance check of `name` again on the commit `dir` is at, and records a pass. */
