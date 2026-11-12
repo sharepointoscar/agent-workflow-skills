@@ -265,3 +265,35 @@ test('a receipt file that holds no receipt at all is said to be damaged, by name
     assert.equal(run.stdout, '')
   }
 })
+
+test('a person comparing two runs whose checkouts spell the repository Acme/Shop and acme/shop is shown two runs of one task', (t) => {
+  // Settled at the default, 2026-11-11: GitHub treats the two spellings as one
+  // repository, so they are one task. The host still tells two tasks apart.
+  const box = sandbox(t)
+  const branch = 'feat/7-receipt-probe'
+  const homes = { mixed: join(box.home, 'harness-mixed'), lower: join(box.home, 'harness-lower'), enterprise: join(box.home, 'harness-enterprise') }
+  const stop = (home, sessionId, repo) => {
+    const paths = transcriptPaths(join(box.projects, 'project'), sessionId)
+    new Transcript({ sessionId, cwd: repo, branch }).prompt('build the feature').bash('npm test', { result: 'all passing' }).write(paths.main)
+    ended(box.hook(stopPayload({ sessionId, transcriptPath: paths.main, cwd: repo, lastMessage: 'finished' }), { HARNESS_HOME: home }))
+  }
+  const mixed = box.repo('checkout-mixed', branch)
+  const lower = box.repo('checkout-lower', branch)
+  const enterprise = box.repo('checkout-enterprise', branch)
+  box.git(mixed, 'remote', 'add', 'origin', 'https://github.com/Acme/Shop.git')
+  box.git(lower, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git')
+  box.git(enterprise, 'remote', 'add', 'origin', 'git@github.ibm.com:ACME/SHOP.git')
+  stop(homes.mixed, SESSION, mixed)
+  stop(homes.lower, OTHER_SESSION, lower)
+  stop(homes.enterprise, THIRD_SESSION, enterprise)
+  assert.equal(JSON.parse(readFileSync(join(homes.mixed, 'receipts/github.com/acme/shop/7.json'), 'utf8')).remote, 'Acme/Shop', 'the receipt keeps the name as the remote spells it')
+
+  const oneTask = box.command(lower, ['--compare', homes.mixed, homes.lower, '--offline'])
+  assert.equal(oneTask.status, 0, oneTask.stderr)
+  assert.ok(!/not two runs of one task/.test(oneTask.stdout), oneTask.stdout)
+  assert.match(oneTask.stdout, /^0 of \d+ counts differ: the two runs came out the same count for count\.$/m)
+
+  const twoHosts = box.command(lower, ['--compare', join(homes.mixed, 'receipts/github.com/acme/shop/7.json'), join(homes.enterprise, 'receipts/github.ibm.com/acme/shop/7.json'), '--offline'])
+  assert.equal(twoHosts.status, 0, twoHosts.stderr)
+  assert.match(twoHosts.stdout, /these are not two runs of one task\.\n/, 'the same owner and name on another host is still another task')
+})
