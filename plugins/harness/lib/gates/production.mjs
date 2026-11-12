@@ -233,6 +233,30 @@ export function productionGate(command, repos, settings) {
   return findings
 }
 
+/**
+ * The finding for a shell handed a script that is made when the line runs
+ * (`sh -c "$(cat deploy.sh)"`, `eval "$CMD"`): the script may be a
+ * production command, and nothing on the line says it is not. It is held as
+ * not judged where the repository lists production commands and a production
+ * command would not be let through now. Never throws.
+ */
+export function unreadScriptGate(command, repos, settings) {
+  // Where the line stands, or where it stood before when that folder is not there yet.
+  const folders = existsSync(command.dir) ? [command.dir] : command.stood.filter((dir) => existsSync(dir))
+  for (const folder of folders) {
+    const production = settings.productionFor(folder)
+    if (!production.length) continue
+    return judged(GATE, command, () => {
+      const top = repos.rootOf(folder)
+      if (top === null) return []
+      const problem = command.dirRead && folder === command.dir ? obstacle(top, repos) : 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
+      if (problem === null) return []
+      return unjudged(GATE, { ...command, dir: top }, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command this repository lists, such as \`${production[0].text}\`, and ${problem}.`)
+    })
+  }
+  return []
+}
+
 /** The finding for `command` by the list of the repository `folder` is in. `folder` is where the command runs, or a folder of another repository it reaches. */
 function listedIn(folder, command, repos, settings) {
   const production = settings.productionFor(folder)

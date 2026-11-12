@@ -26,6 +26,12 @@
  * from a file or from another program (`bash < deploy.sh`, `curl … | sh`),
  * and not a program whose name is made when the line runs.
  *
+ * A shell handed a script that only exists once the line runs cannot be
+ * read at all: `sh -c "$(cat deploy.sh)"`, `bash -c "$CMD"`, `eval "$CMD"`,
+ * `bash <(…)`, and a here-document, a here-string or an `echo` that the outer
+ * shell fills in before a shell reads it. Each is handed on as a command with
+ * `unread` set, for the production gate to hold: see `unreadScriptGate`.
+ *
  * A word the shell would build from braces (`{main,}`, `{1..3}`) is not the
  * word that is typed, so it is handed on as a word made when the line runs:
  * known to be there, and not known to say what it seems to.
@@ -75,6 +81,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '-
  * @property {boolean} dirRead false when the line moves somewhere it does not spell out, such as `cd "$DIR"`
  * @property {string[]} stood  the directories the line stood in before it moved to `dir`, first to last: where the command runs instead when a `cd` on the way fails
  * @property {string} shown    the command as it was typed, for quoting back to a person
+ * @property {boolean} [unread]  true for a shell handed a script made when the line runs: `program` is then `''`, and only the production gate looks at it
  */
 
 /**
@@ -90,6 +97,8 @@ export function commands(line, cwd) {
   if (fed.length) {
     const scripts = scriptsOn(line, found)
     const files = scriptFilesOn(line, found)
+    // A script the outer shell fills in before a shell reads it is not the text on the line.
+    if (filledIn(line, found)) for (const place of fed) addUnread(place.words, place.env, place, found)
     for (const place of fed) {
       for (const script of scripts) walk(readLine(script), within(place), found, [])
       // A file the shell reads on its input is the script that runs, and the words after `-s` are the script's.
@@ -135,6 +144,31 @@ function scriptsOn(line, found) {
     scripts.push(command.args.map((arg) => arg.text).join(' '), ...command.args.map((arg) => arg.text))
   }
   return scripts
+}
+
+/** A variable or a substitution the outer shell would fill in: `$…` or a backtick, not escaped. */
+const FILLED_IN = /(?<!\\)[$`]/
+
+/**
+ * Whether a script on `line` that a shell may be handed on its input is made
+ * in part when the line runs: a here-string that is not in single quotes, a
+ * here-document whose delimiter is not quoted, or what an `echo` or `printf`
+ * prints, with a variable or a substitution in it.
+ */
+function filledIn(line, found) {
+  for (const [, , double, bare] of line.matchAll(HERE_STRING)) if (FILLED_IN.test(double ?? bare ?? '')) return true
+  for (const opener of line.matchAll(HERE_DOCUMENT)) {
+    const [whole, strip, single, double, delimiter] = opener
+    if (single !== undefined || double !== undefined || whole.includes('\\')) continue // a quoted delimiter: the shell that reads the script fills it in itself
+    const start = line.indexOf('\n', opener.index)
+    if (start === -1) continue
+    for (const text of line.slice(start + 1).split('\n')) {
+      const row = text.replace(/\r$/, '')
+      if ((strip ? row.replace(/^\t+/, '') : row) === delimiter) break
+      if (FILLED_IN.test(row)) return true
+    }
+  }
+  return found.some((command) => PRINTERS.has(command.program) && command.args.some((arg) => !arg.exact))
 }
 
 /** A file a command takes as its input: `< path`, and not `<<`, `<<<`, `<(…)` or `<&3`. */
@@ -240,11 +274,14 @@ function run({ words, env }, place, found, fed) {
   } else if (program === 'popd') {
     place.dirRead = false
   } else if (program === 'eval') {
+    if (args.some((arg) => !arg.exact)) addUnread(words, env, place, found)
     // eval runs its words in the shell itself, so a cd inside it stays.
     walk(readLine(args.map((arg) => arg.text).join(' ')), place, found, fed)
   } else if (SHELLS.has(program)) {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c$/.test(arg.text))
     if (flag !== -1) {
+      // What is typed of the script is still read: a command spelled out in it is judged as itself.
+      if (args[flag + 1] && !args[flag + 1].exact) addUnread(words, env, place, found)
       if (args[flag + 1]) walk(readLine(args[flag + 1].text), within(place), found, fed)
     } else {
       // No `-c`: the first word that is not an option is a script, and the script is what runs.
@@ -255,7 +292,9 @@ function run({ words, env }, place, found, fed) {
         if (/^-[A-Za-z]*s[A-Za-z]*$/.test(args[i].text)) fromInput = true
         i += SHELL_OPTIONS_WITH_VALUE.has(args[i].text) ? 2 : 1
       }
-      if (fromInput || !args[i]) fed.push({ ...within(place), params: args.slice(i), env })
+      if (fromInput || !args[i]) fed.push({ ...within(place), params: args.slice(i), env, words })
+      // `bash <(cat deploy.sh)`: the script is what a command prints when the line runs.
+      else if (/^[<=]\(/.test(args[i].raw)) addUnread(words, env, place, found)
       else add(args.slice(i), env, place, found)
     }
   } else if (program === 'source' || program === '.') {
@@ -272,6 +311,11 @@ function run({ words, env }, place, found, fed) {
 function add(words, env, place, found) {
   if (!words[0]?.exact) return
   found.push({ program: programName(words[0]), words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words) })
+}
+
+/** Record a shell that is handed a script made when the line runs. `words` are the shell's own, for quoting back. */
+function addUnread(words, env, place, found) {
+  found.push({ program: '', words, args: words.slice(1), env, set: new Map(place.set), dir: place.dir, dirRead: place.dirRead, stood: place.stood, shown: shown(words), unread: true })
 }
 
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)

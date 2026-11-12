@@ -12,7 +12,7 @@ import { Repos, gitGates } from './git.mjs'
 import { githubGates } from './github.mjs'
 import { kubectlGates, terraformGates } from './infra.mjs'
 import { ownSettingsGate } from './own-settings.mjs'
-import { productionGate } from './production.mjs'
+import { productionGate, unreadScriptGate } from './production.mjs'
 
 /**
  * The findings of every gate for `line`, started in `cwd`. `settings` gives
@@ -27,8 +27,13 @@ import { productionGate } from './production.mjs'
 export function findingsFor(line, cwd, settings) {
   const repos = new Repos()
   const started = commands(line, cwd)
-  const findings = [...ownSettingsGate(line, started, cwd)]
+  const findings = [...ownSettingsGate(line, started.filter((command) => !command.unread), cwd)]
   for (const command of started) {
+    // A shell handed a script made when the line runs names no program: only the production gate has something to say about it.
+    if (command.unread) {
+      findings.push(...unreadScriptGate(command, repos, settings))
+      continue
+    }
     // Any program may be on a repository's list of production commands. It is judged by what the line leaves before it runs.
     findings.push(...productionGate(command, repos, settings))
     if (command.program === 'git') findings.push(...gitGates(command, repos, settings))
