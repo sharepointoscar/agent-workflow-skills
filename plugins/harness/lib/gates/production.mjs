@@ -72,12 +72,15 @@
  * checkout where git would run a clean or process filter on a committed file
  * cannot be compared to the pinned commit at all, and is held for a person,
  * and so is one where a file on disk is not byte for byte the committed one
- * although git, converting it, reads it as that file.
+ * although git, converting it, reads it as that file. A checkout set not to
+ * see exec bits or links (`core.fileMode=false`, `core.symlinks=false`) is
+ * compared with them seen whenever the filesystem it is on keeps them, so a
+ * changed exec bit or a link replaced by a file counts as a change.
  * What a script, a Makefile target or a CI job goes on to run is not seen;
  * list the command a person types.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { git, gitOrWhy } from '../git.mjs'
@@ -321,6 +324,81 @@ function convertedOn(ask, settings) {
 /** Why a checkout with a file git converts back to the committed one cannot be judged (the orchestrator, under Bear's ruling of 2026-11-12). */
 const converts = ({ file, how }) => `the checkout converts files: ${named(file)} on disk is not the bytes the pinned commit holds, yet git reads it as the committed file, because it is told to convert it (${how.length > 0 ? how.map(named).join(', ') : 'by something the gate cannot name'}). A conversion can undo an edit, so it cannot be compared to the pinned commit. A checkout git converts files in (line endings, \`ident\`, \`working-tree-encoding\`) does not meet a pin, and a person decides.`
 
+/** The settings that, set to `false`, keep git from seeing a changed exec bit or a link replaced by a file. */
+const UNSEEN = ['core.fileMode', 'core.symlinks']
+
+/**
+ * Whether the filesystem `root` is on keeps exec bits and links, tried the
+ * way `git init` tries it before it writes `core.fileMode` and
+ * `core.symlinks`: an exec bit flipped on a file made for it, and a link
+ * made. Tried in a folder made on that filesystem and removed after: the
+ * harness scratch folder when it is on it, otherwise the repository's git
+ * folder. `{ 'core.fileMode', 'core.symlinks' }`, each `true` when kept, or
+ * `null` when no folder can be made on that filesystem.
+ */
+function keptOn(root, ask) {
+  const device = statSync(root).dev
+  for (const place of [join(harnessHome(), 'scratch'), () => ask('rev-parse', '--absolute-git-dir')]) {
+    let made = null
+    try {
+      const folder = typeof place === 'function' ? place() : place
+      if (statSync(folder).dev !== device) continue
+      made = mkdtempSync(join(folder, 'harness-probe-'))
+    } catch (error) {
+      if (error instanceof Unsure) throw error
+      continue
+    }
+    try {
+      return { 'core.fileMode': flips(join(made, 'file')), 'core.symlinks': links(join(made, 'link')) }
+    } finally {
+      rmSync(made, { recursive: true, force: true })
+    }
+  }
+  return null
+}
+
+/** Whether `file`, made for it, takes a flipped exec bit: a filesystem without exec bits lets the change be asked for and keeps the mode it had. */
+function flips(file) {
+  try {
+    writeFileSync(file, '', { mode: 0o644 })
+    const before = statSync(file).mode
+    chmodSync(file, before ^ 0o100)
+    return statSync(file).mode !== before
+  } catch {
+    return false
+  }
+}
+
+/** Whether a link can be made at `link` and is one when looked at. */
+function links(link) {
+  try {
+    symlinkSync('testing', link)
+    return lstatSync(link).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What the gate's own index is asked with so that the checkout's
+ * `core.fileMode=false` and `core.symlinks=false` count only where the
+ * filesystem truly lacks what they turn off (the orchestrator, 2026-11-12):
+ * `{ forced, cannot }`. `forced` is the `-c` pairs that set each one the
+ * checkout turns off, and the filesystem keeps, back to `true`. Git itself
+ * reads the settings, so every spelling of false counts. Nothing is tried
+ * when neither is off.
+ */
+function seenOn(root, ask) {
+  const off = UNSEEN.filter((name) => ask('config', '--type=bool', '--default=true', '--get', name) === 'false')
+  if (off.length === 0) return { forced: [], cannot: null }
+  const kept = keptOn(root, ask)
+  if (kept === null) return { forced: [], cannot: untried(off) }
+  return { forced: off.filter((name) => kept[name]).flatMap((name) => ['-c', `${name}=true`]), cannot: null }
+}
+
+/** Why a checkout set not to see exec bits or links cannot be compared when the filesystem it is on cannot be tried. */
+const untried = (off) => `the checkout is set not to see exec bits or links (${off.map((name) => named(`${name}=false`)).join(', ')}), and the gate could not make a folder on the filesystem it is on to try whether that filesystem keeps them, so it cannot be compared to the pinned commit. A checkout whose filesystem cannot be tried does not meet a pin, and a person decides.`
+
 /** Why a checkout git cannot list in one answer cannot be compared: `said` is the reason `run()` in `git.mjs` gave. */
 const tooLarge = (said) => `the checkout is too large to compare to the pinned commit: ${said}, so whether every file in it is as committed cannot be read. A checkout git cannot list in one answer does not meet a pin, and a person decides.`
 
@@ -361,8 +439,10 @@ function uncommittedAsPinned(root, branch) {
     mkdirSync(scratch, { recursive: true, mode: 0o700 })
     made = mkdtempSync(join(scratch, 'index-'))
     const own = { cwd: root, env: { GIT_INDEX_FILE: join(made, 'index') } }
+    // Set once the checkout's own settings are read, which this must not change: see `seenOn`.
+    let forced = []
     const ask = (...args) => {
-      const said = git(own, ...READ_EVERY_FILE, ...args)
+      const said = git(own, ...READ_EVERY_FILE, ...forced, ...args)
       if (said === null) throw new Unsure(`git could not say, on an index built from ${shown(commit)}, whether the tree holds work that is not committed.`)
       return said
     }
@@ -370,6 +450,9 @@ function uncommittedAsPinned(root, branch) {
     const settings = settingsOn(ask)
     const filtered = filterOn(ask, settings)
     if (filtered !== null) return { files: [], cannot: usesFilters(filtered) }
+    const seen = seenOn(root, ask)
+    if (seen.cannot !== null) return { files: [], cannot: seen.cannot }
+    forced = seen.forced
     const files = statusFiles(ask('status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'))
     const entries = (listed) => listed.split('\0').filter(Boolean)
     files.push(...entries(ask('ls-files', '-z', '--others', '--directory', '--exclude-per-directory=.gitignore')))
