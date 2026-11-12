@@ -6,6 +6,8 @@
  * assignment), no path outside the repository, no user name.
  */
 
+import { filedLine } from './receipt.mjs'
+
 const short = (sha) => (sha ? sha.slice(0, 7) : null)
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 const unique = (values) => [...new Set(values)]
@@ -100,6 +102,7 @@ export function renderSummary(receipt, issue = null) {
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,
     ...(counts.malformed_lines ? [`- Malformed transcript lines skipped: ${counts.malformed_lines}`] : []),
     `- Sessions: ${counts.sessions}, last updated ${receipt.updated_at}`,
+    filedLine(receipt),
   ]
   return `${lines.join('\n')}\n`
 }
@@ -109,11 +112,19 @@ const taskOf = (receipt) => (receipt.issue !== null ? `#${receipt.issue}` : rece
 const nameOf = (receipt) => `${taskOf(receipt)} in ${repoOf(receipt)}`
 
 /**
- * Whether two receipts are of one task: the same task of the same repository
- * on the same host. A receipt that does not say its host is not told apart
- * from the other by the host.
+ * The repository of a receipt as two receipts are matched by it: owner and
+ * name in lower case, since GitHub treats `Acme/Shop` and `acme/shop` as one
+ * repository; a repository with no remote by its folder's name as it is
+ * spelled.
  */
-const isOneTask = (a, b) => taskOf(a) === taskOf(b) && (a.remote ?? a.repo) === (b.remote ?? b.repo) && (!a.host || !b.host || a.host === b.host)
+const matchedBy = (receipt) => (receipt.remote ? receipt.remote.toLowerCase() : receipt.repo)
+
+/**
+ * Whether two receipts are of one task: the same task of the same repository
+ * on the same host, the owner and the name in any letter case. A receipt
+ * that does not say its host is not told apart from the other by the host.
+ */
+const isOneTask = (a, b) => taskOf(a) === taskOf(b) && matchedBy(a) === matchedBy(b) && (!a.host || !b.host || a.host === b.host)
 
 /** The headline of a comparison: the task, by number, title and use case when GitHub was asked. */
 function comparedTask(receipt, issue) {

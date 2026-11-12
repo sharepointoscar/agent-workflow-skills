@@ -2034,7 +2034,171 @@ test('a test command a person refused to let run is no test run, and running it 
   assert.deepEqual(main.retries, [], 'the command that ran was not tried twice: the first was refused')
   assert.equal(receipt.counts.retries, 0)
   assert.deepEqual(main.tools, { Bash: 4 }, 'all four are calls the agent made')
-  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 3, total: 3 }, 'and each refusal is a correction')
+  // Settled at the default, 2026-11-11: a call refused by settings, not by a person, is not a user correction.
+  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 1, total: 1 }, 'and only the refusal by the person is a correction: nobody refused the two the settings refused')
+  assert.equal(receipt.counts.user_corrections, 1)
   const summary = box.command(repo, ['--offline']).stdout
   assert.match(summary, /^- Tests: 1 run, 1 passed/m, summary)
+})
+
+test('a person comparing two runs counts only what a person corrected: a tool call refused by the permission settings, with nobody asked, is not a user correction', (t) => {
+  // Settled at the default, 2026-11-11. In a headless run nobody is asked, and
+  // every call the settings refuse was counted as if a person had refused it,
+  // so two runs of one task differed by how they were permitted, not by how
+  // often a person stepped in.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  // As Claude Code 2.1.311 writes a call that its settings refuse with nobody to ask (seen live, headless).
+  const bySettings = { ok: false, result: '', toolUseResult: 'Error: This command requires approval', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'bashMiss:no-rule-match' } } }
+  // Only what was seen in a real transcript is told apart. A refusal marked like a person's whose
+  // source is anything else is counted as a person's: how a hook's refusal is written was not seen.
+  const byAnother = { ok: false, result: '', toolUseResult: 'Error: refused', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'something-not-seen' } } }
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('tidy the notes')
+    .bash('rm -rf notes', bySettings)
+    .bash('git push --force', bySettings)
+    .read(join(repo, 'note.txt'))
+    .say('Done.')
+    .prompt('and the rest')
+    .bash('rm -rf rest', byAnother)
+    .say('Done.')
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 1, total: 1 }, 'the two the settings refused are no corrections; the one whose source was never seen is still counted')
+  assert.equal(receipt.counts.user_corrections, 1)
+  assert.deepEqual(main.tools, { Bash: 3, Read: 1 }, 'the refused calls are still calls the agent made')
+  assert.deepEqual(main.retries, [], 'and a refused call is no attempt')
+  assert.match(box.command(repo, ['--offline']).stdout, /^- User prompts: 2, user corrections: 1$/m)
+})
+
+test('a person reading a receipt can tell how each agent came to be filed in it: by its own HARNESS-TASK line, its commits, its session\'s line or its directory, and under a host taken from the harness home', async (t) => {
+  const { renderSummary } = await import('../lib/summary.mjs')
+  // Settled at the default, 2026-11-11. QA showed that a subagent whose brief
+  // names another repository is added to that repository's receipt with
+  // nothing marking it: work an agent only claims by a line could not be told
+  // from work seen in a checkout.
+  const filedIn = (box, receipt) => Object.fromEntries(box.readReceipt(receipt).agents.map((a) => [a.role, [a.filed_by, a.host_from, a.checkout]]))
+
+  // Its own line, for the subagent; its directory, for the session that sent it.
+  let box = sandbox(t)
+  let session = orchestrated(box, { brief: 'HARNESS-TASK acme/tools#7\n\nBuild the fix in the worktree.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+  ended(session.subagentStop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['own_line', null, 'found'] }, "when the subagent stops: its own brief's line")
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['own_line', null, 'found'] }, "and when its session stops")
+  assert.deepEqual(filedIn(box, 'receipts/shop/3.json'), { main: ['directory', null, null] }, 'the session is filed by the directory it worked in')
+  const shown = box.command(session.worktree, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Filed by: own HARNESS-TASK line ×1$/m, 'the receipt view says so')
+  assert.equal(shown.stdout.match(/^- Filed by: /gm).length, 1, 'once')
+  assert.match(renderSummary(box.readReceipt('receipts/github.com/acme/tools/7.json')), /^- Filed by: own HARNESS-TASK line ×1$/m, 'it is a line of the summary, so it is posted with it')
+
+  // Its own line, naming a repository it worked in no checkout of: the work is claimed, not seen.
+  box = sandbox(t)
+  session = orchestrated(box, { brief: 'HARNESS-TASK acme/elsewhere#9\n\nBuild the fix.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/acme/elsewhere/9.json'), { subagent: ['own_line', null, 'not_found'] }, 'the entry says no checkout of that repository was found for it')
+  assert.match(renderSummary(box.readReceipt('receipts/acme/elsewhere/9.json')), /^- Filed by: own HARNESS-TASK line ×1 \(1 claimed, no checkout seen\)$/m, 'and the view says the work is claimed')
+  assert.match(box.command(session.shop, ['--offline']).stdout, /^- Filed by: directory ×1$/m)
+
+  // Its commits.
+  box = sandbox(t)
+  session = orchestrated(box, { brief: 'Build the fix in the tools worktree.', calls: (sub, { worktree }) => sub.bash(`git -C ${worktree} commit -q -m "fix: the total"`, { result: '' }) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['commits', null, null] }, 'where its commits landed')
+  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: commits ×1$/m)
+
+  // Its session's line, for a subagent with none of its own; that line is the session's own.
+  box = sandbox(t)
+  session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.', brief: 'Look at the worktree and report.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { main: ['own_line', null, 'not_found'], subagent: ['session_line', null, 'found'] }, 'the session named the repository from elsewhere; its subagent was seen in a checkout of it')
+  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1 \(1 claimed, no checkout seen\), session's HARNESS-TASK line ×1$/m)
+
+  // Its directory, with no line and no commit elsewhere.
+  box = sandbox(t)
+  session = orchestrated(box, { brief: 'Build the fix.', calls: (sub, { worktree }) => sub.bash(`git -C ${worktree} log --oneline -1`, { result: 'abc1234 chore: first commit' }) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/shop/3.json'), { main: ['directory', null, null], subagent: ['directory', null, null] })
+  assert.match(box.command(session.shop, ['--offline']).stdout, /^- Filed by: directory ×2$/m)
+
+  // A line that names no host, from an agent in no checkout: filed under the one host the harness home holds the repository under.
+  box = sandbox(t)
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  const worktree = checkoutOf(box, 'tools-dot-com', 'https://github.com/acme/tools.git')
+  ended(shortSession(box, worktree, 'wt/7-fix', { sessionId: OTHER_SESSION }).stop())
+  ended(outside(box, shop, { line: 'HARNESS-TASK acme/tools#7' }).stop())
+  const byWhom = Object.fromEntries(box.readReceipt('receipts/github.com/acme/tools/7.json').agents.map((a) => [a.session_id, [a.filed_by, a.host_from, a.checkout]]))
+  assert.deepEqual(byWhom, { [OTHER_SESSION]: ['directory', null, null], [SESSION]: ['own_line', 'harness_home', 'not_found'] }, 'the agent seen in the checkout is told from the one that only named the repository')
+  assert.match(box.command(worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1 \(1 claimed, no checkout seen\), directory ×2; host taken from the harness home ×1$/m)
+})
+
+test('a person comparing two runs counts only the tests that ran and the calls a person refused: a command refused by a hook of this plugin, or by a deny rule of the settings, did not run', (t) => {
+  // Seen live on Claude Code 2.1.311, headless, 2026-11-11: this plugin's rules
+  // hook refused `git add -A`, a project deny rule refused `rm -rf notes`, and
+  // both were written with `toolDenialKind: "permission-rule"`, not as a
+  // person's refusal. Nobody refused them, and neither ran: read as calls that
+  // ran and failed, a refused test command was a failed test run, and the same
+  // command sent again, or run once it was allowed, was a retry.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('stage the work and run the tests')
+    .deniedBash('git add -A && npm test', { by: 'hook' })
+    .deniedBash('git add -A && npm test', { by: 'hook' })
+    .deniedBash('npm test', { by: 'rule' })
+    .bash('npm test', { result: 'all passing' })
+    .say('Done.')
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.test_commands, [{ command: 'npm test', runner: 'npm test', result: 'passed' }], 'the one test run is the one that ran')
+  assert.deepEqual([receipt.counts.test_commands, receipt.counts.tests_passed, receipt.counts.tests_failed, receipt.counts.tests_unknown], [1, 1, 0, 0], 'no refused command is a failed test run, or one with an unknown result')
+  assert.deepEqual(main.retries, [], 'a refused command is no attempt: sent again, or run once it is allowed, it is no retry')
+  assert.equal(receipt.counts.retries, 0)
+  assert.deepEqual(main.tools, { Bash: 4 }, 'all four are calls the agent made')
+  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 0, total: 0 }, 'and nobody corrected the agent: a hook and a rule refused, not a person')
+  assert.equal(receipt.counts.user_corrections, 0)
+  const summary = box.command(repo, ['--offline']).stdout
+  assert.match(summary, /^- Tests: 1 run, 1 passed, 0 failed \(npm test\)$/m, summary)
+  assert.match(summary, /^- Retries: 0$/m, summary)
+  assert.match(summary, /^- User prompts: 1, user corrections: 0$/m, summary)
+})
+
+test('a person reading a receipt in which two agents were filed by their own HARNESS-TASK lines can tell the one seen in a checkout from the one that only named the repository', (t) => {
+  // Both entries are filed the same way, so only `checkout` tells them apart:
+  // the session named the repository from another one, its subagent worked in
+  // a checkout of it.
+  const box = sandbox(t)
+  const session = orchestrated(box, {
+    sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.',
+    brief: 'HARNESS-TASK acme/tools#7\n\nBuild the fix in the worktree.',
+    calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')),
+  })
+  ended(session.subagentStop())
+  ended(session.stop())
+
+  const filed = Object.fromEntries(box.readReceipt('receipts/github.com/acme/tools/7.json').agents.map((a) => [a.role, [a.filed_by, a.host_from, a.checkout]]))
+  assert.deepEqual(filed, { main: ['own_line', null, 'not_found'], subagent: ['own_line', null, 'found'] }, 'each entry says whether a checkout was found for it')
+
+  const shown = box.command(session.worktree, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Filed by: own HARNESS-TASK line ×2 \(1 claimed, no checkout seen\)$/m, 'the view counts the claimed one apart from the one that was seen')
+
+  const asJson = box.command(session.worktree, ['--json'])
+  assert.equal(asJson.status, 0, asJson.stderr)
+  assert.deepEqual(Object.fromEntries(JSON.parse(asJson.stdout).agents.map((a) => [a.role, a.checkout])), { main: 'not_found', subagent: 'found' }, 'and --json says which of the two it is')
 })

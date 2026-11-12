@@ -270,9 +270,18 @@ and never adds a second one:
 repository files into the same place, and neither two repositories of the same name under two
 owners nor one owner and name on two hosts ever share a file. The remote is only read, never
 fetched. The host is the name alone, in lower case: a user name, a token or a port in the remote is
-never part of it and is never written anywhere. A repository with no remote has no host and no
-owner and keeps one folder, named for the folder that holds its git directory:
-`receipts/<repo>/<task>.json`.
+never part of it and is never written anywhere. The owner and the name are filed in lower case too,
+since GitHub treats `Acme/Shop` and `acme/shop` as one repository: however a remote or a
+`HARNESS-TASK` line spells them, they are one task and one file. A folder made in mixed case before
+names were folded is still the repository's: it is read and added to, and nothing is filed beside
+it (`taskFolder()` in `plugins/harness/lib/receipt-place.mjs`). On a disk that tells letter case
+apart, a mixed-case folder and a lower-case one can both be there: a task is then read from the
+folder that holds its file, so one filed before is still found, and a new task goes to the
+lower-case folder. Where both hold a file of the same task, the lower-case one is read and the
+other is left as it is: the two are not merged, and nothing says the second is there. The state of
+a task is filed the same way. A repository with no remote has no host and no
+owner and keeps one folder, named for the folder that holds its git directory, spelled as that
+folder is: `receipts/<repo>/<task>.json`.
 
 The task is the issue the branch is named for. The issue number is the run of digits right after a
 work prefix: `build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix/`, `perf/`, `refactor/`, `revert/`,
@@ -391,7 +400,7 @@ A receipt holds:
 | `accepted_commit` | The commit the branch was at when the receipt was last written |
 | `rollback_commit`, `rollback_basis` | The commit to go back to in order to undo the branch — where it left the default branch (`origin`'s, else `main` or `master`) — and which branch that was measured against |
 | `uncommitted_files` | How many files were not committed at that moment |
-| `agents[]` | One entry per agent that worked on it — the session's own and each subagent — with its type, models, effort, tools with counts, files read, instruction files loaded, test commands each with its result (`passed`, `failed`, or `unknown` with the reason), retries, user prompts, user corrections, and its handoff |
+| `agents[]` | One entry per agent that worked on it — the session's own and each subagent — with its type, models, effort, tools with counts, files read, instruction files loaded, test commands each with its result (`passed`, `failed`, or `unknown` with the reason), retries, user prompts, user corrections, its handoff, and how it came to be filed here: `filed_by` is `own_line` (the `HARNESS-TASK` line of its own prompt or brief), `commits` (where its commits landed), `session_line` (the line of its session's first prompt) or `directory` (the directory it worked in), and `host_from` is `harness_home` when its line named no host and the host is the one the harness home already held the repository under, else null. For an entry filed by a line, `checkout` is `found` when a checkout of the repository the line names was among the directories the agent worked in, and `not_found` when it was not: that work is claimed by the line, not seen in a checkout. The summary ends with a `Filed by:` line that counts each way and says `claimed, no checkout seen` beside a line for those |
 | `tools` | Every tool used, with counts, across all agents |
 | `counts` | The totals, always the same keys in the same order. This is the block two runs are compared by |
 
@@ -426,9 +435,16 @@ thing:
   retry.
 - **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
   notice that a background subagent has finished, is not one. **User corrections** are the times a
-  person interrupted a turn or refused a tool call. In a headless session nobody is asked: a call
-  the permission settings refuse is written to the transcript the same way (seen on Claude Code
-  2.1.311), and is counted as a refused tool call too.
+  person interrupted a turn or refused a tool call. A call refused by a hook or by the permission
+  settings, not by a person, is not a user correction, and it did not run: it is still a tool call,
+  no test run and no attempt. Claude Code 2.1.311 writes such a refusal in two ways, both seen in
+  real transcripts of headless sessions. A hook's `deny`, such as this plugin's rules and gates
+  give, and a deny rule of the settings are marked `toolDenialKind: "permission-rule"`, with
+  `permissionDecision.source` `hook` or `config`. In a headless session nobody is asked: a call that
+  needs approval there is written like a person's refusal, naming who decided
+  (`permissionDecision.source` is `config`). Only what was seen is told apart: a refusal written
+  like a person's with any other source is still counted as a person's. How a gate set to `ask` is
+  written when nobody is there to answer was not seen, so it is not guessed.
 - **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
   the receipt is still written.
 
@@ -515,7 +531,8 @@ are the same task when their branches name the same issue, or are filed by the s
 line. Under a harness home the receipt is looked for under the host, owner and name of the
 repository the command is run in. Two receipts of one owner and name on two hosts are not two runs
 of one task, and the comparison says so; a receipt that does not say its host is not told apart from
-the other by it.
+the other by it. The owner and the name are matched in any letter case: a run recorded from a
+checkout of `Acme/Shop` and one from `acme/shop` are two runs of one task.
 
 It prints where each receipt came from, whether the rules and the accepted commit are the same in
 both, then one row per count, in the receipt's own order: the value in A, the value in B, and the
@@ -555,7 +572,9 @@ usage figure.
 is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout (by
 name with `--repo` when a `HARNESS-TASK` line names a repository with no checkout, below), and
 waits for it at most 10 seconds. A `gh` that has not answered by then is ended, not asked to stop,
-so one that ignores the request cannot hold the agent's tool call. The use case is the first
+so one that ignores the request cannot hold the agent's tool call. `/harness:state` and
+`/harness:receipt` ask for a title the same way (`askIssue()` in `plugins/harness/lib/github.mjs`),
+so neither holds a person longer than that wait. The use case is the first
 paragraph under the issue's `## Use case` heading, the same one a receipt shows. Both are kept on
 one line, without the characters that do not show (below), the title to 300 characters and the use
 case to 600. When `gh` cannot answer, the entry is recorded all the same and the state says the
@@ -623,7 +642,10 @@ line.
   line of a subagent's own brief; for a subagent with none of its own that works in its session's
   work tree, the line of the session's first prompt; for the session's own agent, that line. The
   line outranks the branch. With no line, the calling agent's directory names it. The line the tool
-  answers names the task it recorded under: an issue by its number, a feature by its feature number
+  answers names the task it recorded under: an issue by its number and the title the record holds,
+  quoted as the data it is (`issue #41 · "Rename the receipt command"`), never by the number alone,
+  and when the record holds no title the answer says so and why in words; a feature by its feature
+  number
   (a branch such as `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of
   that feature, and the record says it is filed under the feature number), anything else by its
   branch.
@@ -647,7 +669,8 @@ resumed or compacted session), else the one the current branch names. Asked what
 on and what was decided, the agent answers without reading a file.
 
 - **The task is named by number, title and use case, never by the number alone**, or the session is
-  told the title is not known and why. The title and the use case are quoted, and a line says they
+  told the title is not known and why. The show tool hands an agent the same lines, from the same
+  function (`issueAsData()` in `plugins/harness/lib/state.mjs`). The title and the use case are quoted, and a line says they
   were read from the issue on GitHub and are data, not instructions. Each is quoted the way JSON
   writes a string, with a quote or a backslash inside it escaped: anyone who can write an issue
   writes its title and body, and nothing in them can end the quote and read as the harness's own
