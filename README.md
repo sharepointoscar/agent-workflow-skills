@@ -1139,7 +1139,9 @@ the command is refused as not committed. The refusal then says how to put such a
 `git config core.fileMode true` for an exec bit, or `git config core.symlinks true` for a link,
 then `git checkout --` the files it names, each quoted for a shell. It never names
 a file that also holds an edit, since checking that out would throw the edit away.
-On one that keeps neither (FAT, a Windows checkout), the checkout's setting stands. Where no folder can be made on it, the command is held for a person,
+On one that keeps neither (a Windows checkout), the checkout's setting stands.
+FAT on a Mac keeps links but no exec bits: git sets `core.fileMode=false` when it clones there,
+and that setting stands. Where no folder can be made on it, the command is held for a person,
 and the prompt reads `the checkout is set not to see exec bits or links …`.
 
 What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
