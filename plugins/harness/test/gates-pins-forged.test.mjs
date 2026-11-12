@@ -743,11 +743,11 @@ test('a large pinned checkout is compared like any other (the orchestrator, 2026
 test('a pinned checkout git cannot list in the 64 MiB the harness reads of one answer is held for a person, saying it was too large to compare, and never runs (the orchestrator, 2026-11-12)', (t) => {
   const box = sandbox(t)
   const { repo } = pinned(box)
-  // A `git` first on `PATH` that answers the full listing of the gate's own index with 70 MB, and passes every other call to the real git.
+  // A `git` first on `PATH` that answers a full listing of the gate's own index (`ls-files -z`, `ls-files -s -z`) with 70 MB, and passes every other call to the real git.
   // Seventy megabytes of names would take a test minutes to make on disk; what is proven here is what the gate does with an answer that size.
   const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
   const dir = join(box.root, 'planted-large')
-  write(join(dir, 'git'), `#!/bin/sh\ncase "$*" in\n  *" ls-files -z") head -c 70000000 /dev/zero | tr '\\000' a ; exit 0 ;;\nesac\nexec '${real}' "$@"\n`)
+  write(join(dir, 'git'), `#!/bin/sh\ncase "$*" in\n  *" ls-files -z" | *" ls-files -s -z") head -c 70000000 /dev/zero | tr '\\000' a ; exit 0 ;;\nesac\nexec '${real}' "$@"\n`)
   chmodSync(join(dir, 'git'), 0o755)
   const env = { PATH: `${dir}:${box.env.PATH}` }
 
