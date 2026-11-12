@@ -14,8 +14,9 @@ import { commands } from './gates/commands.mjs'
 import { reach } from './gates/reach.mjs'
 import { harnessHome, tildify } from './home.mjs'
 
-const HELD = "Held by the harness for a person's approval."
-const TO_AN_AGENT = 'To an agent reading this in place of a result: the call was not made, and that is not a failure to work around. Only a person can do this. Do not reach the same result another way. Say that it is waiting for a person.'
+/** The first and last paragraphs of what a person is shown at the prompt of a held call; the task graph holds its calls with the same words. */
+export const HELD = "Held by the harness for a person's approval."
+export const TO_AN_AGENT = 'To an agent reading this in place of a result: the call was not made, and that is not a failure to work around. Only a person can do this. Do not reach the same result another way. Say that it is waiting for a person.'
 
 /** What a person reads at the prompt of a call that agrees to the check of `label` in `repo`. */
 export function heldAgree(record, label, repo) {
@@ -115,7 +116,8 @@ export function fileToolInto(tool, input, cwd, dir) {
 
 /**
  * Whether the Bash `line` may write into the folder `name` of the harness
- * home: `check` for the checks, `rounds` for the repair rounds.
+ * home: `check` for the checks, `rounds` for the repair rounds, `graph` for
+ * the task graphs.
  *
  * A line is about the folder when it spells its path, when a word of one of
  * its commands leads into it, or when a command runs inside it. Such a line
@@ -128,13 +130,16 @@ export function fileToolInto(tool, input, cwd, dir) {
  * name.
  */
 export function commandInto(line, cwd, name) {
-  if (typeof line !== 'string' || !line.replace(/["'\\]/g, '').includes(name)) return false
+  // In any letter case: a disk that does not tell case apart writes `GRAPH/` into `graph/`, and `reach()` folds case for the same reason.
+  if (typeof line !== 'string' || !line.replace(/["'\\]/g, '').toLowerCase().includes(name)) return false
   const dir = join(harnessHome(), name)
   const base = reach(dir)
   const text = line.replace(/["']/g, '')
   const user = homedir()
   const spellings = [dir, `$HARNESS_HOME/${name}`, `\${HARNESS_HOME}/${name}`]
   if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
+
+  const folded = text.toLowerCase()
 
   const run = commands(line, cwd)
   const leads = (command, word) => {
@@ -144,7 +149,7 @@ export function commandInto(line, cwd, name) {
     return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
   }
   const about =
-    spellings.some((spelling) => text.includes(spelling)) ||
+    spellings.some((spelling) => folded.includes(spelling.toLowerCase())) ||
     run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
   if (!about) return false
 

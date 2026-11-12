@@ -172,8 +172,8 @@ function agreeFor(caller) {
 const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/
 const EVIDENCE_SHOWN = 160
 
-/** The tool call `id` of the calling agent's own transcript, when it ran and came back; else `null`. */
-function ownCall(caller, id) {
+/** The tool call `id` of the calling agent's own transcript, when it ran and came back; else `null`. A call of a check tool is never one. */
+export function ownCall(caller, id) {
   if (typeof caller.transcript_path !== 'string' || !caller.transcript_path) return null
   if (caller.agent_id && !AGENT_ID.test(caller.agent_id)) return null
   const path = caller.agent_id ? join(subagentsDir(caller.transcript_path), `agent-${caller.agent_id}.jsonl`) : caller.transcript_path

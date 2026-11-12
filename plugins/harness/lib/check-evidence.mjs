@@ -301,7 +301,7 @@ export function callRecordOf(transcripts, id) {
       const blocks = [].concat(entry.message?.content ?? [])
       if (!found && entry.type === 'assistant') {
         const use = blocks.find((block) => block?.type === 'tool_use' && block.id === id && typeof block.name === 'string')
-        if (use) found = { name: use.name, result: false, decided: null, refused: false }
+        if (use) found = { name: use.name, input: use.input ?? null, result: false, decided: null, refused: false }
       } else if (found && entry.type === 'user' && blocks.some((block) => block?.type === 'tool_result' && block.tool_use_id === id)) {
         const decided = entry.permissionDecision
         Object.assign(found, { result: true, decided: decided && typeof decided === 'object' && !Array.isArray(decided) ? decided : null, refused: entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use' })

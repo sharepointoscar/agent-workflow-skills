@@ -1,0 +1,211 @@
+/**
+ * Where the nodes of a task graph stand now, and which node owns a file.
+ *
+ * What a node's runs record (`lib/graph.mjs`) is read against git here: a
+ * node is found by the checkout of its branch, and a file an agent is about
+ * to change is matched against the files the nodes of every open graph of
+ * its repository own.
+ */
+
+import { existsSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { inFiles } from './check.mjs'
+import { changedSince } from './check-tree.mjs'
+import { git, repoContext, workTreeOf } from './git.mjs'
+import { personApproval } from './check-state.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
+import { oneLine } from './state.mjs'
+import { issueFromBranch } from './task.mjs'
+
+/**
+ * Every checkout of the repository `root` is part of: `{ path, head, branch }`
+ * each, as `git worktree list` gives them, or `[]` when git cannot say.
+ */
+export function checkoutsOf(root) {
+  const out = root ? git(root, 'worktree', 'list', '--porcelain') : null
+  if (!out) return []
+  return out.split(/\n\n+/).map((block) => {
+    const entry = { path: null, head: null, branch: null }
+    for (const line of block.split('\n')) {
+      if (line.startsWith('worktree ')) entry.path = line.slice('worktree '.length)
+      else if (line.startsWith('HEAD ')) entry.head = line.slice('HEAD '.length)
+      else if (line.startsWith('branch refs/heads/')) entry.branch = line.slice('branch refs/heads/'.length)
+    }
+    return entry
+  }).filter((entry) => entry.path)
+}
+
+/** The checkout of the repository `root` is part of that has `branch` checked out, or `null`. */
+export function checkoutOf(root, branch) {
+  return checkoutsOf(root).find((entry) => entry.branch === branch)?.path ?? null
+}
+
+/**
+ * The files `node` owns that changed after the commit of the pass that
+ * stands for it: `{ changed, lost }`. They are read in the checkout of the
+ * branch it passed on, committed or not, and new files git does not ignore;
+ * with no such checkout, on that branch. `lost` says the commit it passed on
+ * is not in the repository any more, so nothing can be compared with it. A
+ * branch that is gone leaves nothing to compare, and nothing is said to have
+ * changed. `root` is any checkout of the repository.
+ */
+export function changedAfterPass(node, root) {
+  const passed = standingPass(node)
+  const none = { changed: [], lost: false }
+  if (!passed?.commit || !passed.branch || !root) return none
+  if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { changed: [], lost: true }
+  const checkout = checkoutOf(root, passed.branch)
+  let files
+  if (checkout) files = changedSince(checkout, passed.commit)
+  else {
+    const branch = `refs/heads/${passed.branch}`
+    if (git(root, 'rev-parse', '--verify', '--quiet', branch) === null) return none
+    const out = git(root, 'diff', '--name-only', '--no-renames', '-z', passed.commit, branch)
+    files = out === null ? null : out.split('\0').filter(Boolean)
+  }
+  if (files === null) return { changed: [], lost: true }
+  return { changed: files.filter((file) => inFiles(node.files, file)).sort(), lost: false }
+}
+
+/**
+ * Where `node` stands now: `{ state, changed, lost, reopen, unproven }`. It
+ * is the state its runs record (see the top of `lib/graph.mjs`), except that
+ * a passed node a person reopened is `reopened` (`reopen` is that reopen),
+ * and a passed node a file of which changed after the commit it passed on,
+ * or whose commit is gone, is `needs_review`: its check reruns before it
+ * passes again. `unproven` is the last reopen recorded that does not count,
+ * as `{ at, why }`. `root` is any checkout of the repository; without one,
+ * nothing is compared with the commit it passed on.
+ */
+export function liveStatus(node, root) {
+  const state = recordedState(node)
+  if (state !== 'passed') return { state, changed: [], lost: false, reopen: null, unproven: null }
+  const reopens = lastRun(node).reopens ?? []
+  let unproven = null
+  for (const reopen of [...reopens].reverse()) {
+    const approval = reopenApproval(reopen, node)
+    if (approval.counts) return { state: 'reopened', changed: [], lost: false, reopen, unproven: null }
+    unproven ??= { at: reopen.at, why: approval.why }
+  }
+  const after = changedAfterPass(node, root)
+  return { state: after.changed.length || after.lost ? 'needs_review' : 'passed', ...after, reopen: null, unproven }
+}
+
+/**
+ * Whether a person approved, at the prompt, the one held call `stamp`
+ * records, a call of `tool` that `did` something ("reopened it"): `{ counts,
+ * why }`, by the rule an agreement to a check is held to
+ * (`personApproval()` in `check-state.mjs`). The transcript it is read in is
+ * the one Claude Code named for the agent that made the call, and those of
+ * its subagents.
+ */
+export function approvedByPerson(stamp, tool, did) {
+  const id = stamp?.tool_use_id
+  if (typeof id !== 'string' || !id) return { counts: false, why: 'it names no tool call, so no transcript can show that a person approved it' }
+  const transcripts = typeof stamp.transcript_path === 'string' && stamp.transcript_path ? [{ session_id: stamp.session_id ?? null, path: stamp.transcript_path }] : []
+  return personApproval(transcripts, id, { tools: [tool], toolsSaid: `the ${tool} tool`, did, where: 'the transcript of the agent that made it' })
+}
+
+/**
+ * Whether the reopen recorded on `node` counts: `approvedByPerson()`, and the
+ * call the person approved is the reopen of this very node, with the reason
+ * recorded with it. The stamp is only read off the graph file, so the
+ * transcript says which task the person agreed to reopen, and why.
+ */
+function reopenApproval(reopen, node) {
+  const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
+  if (!approval.counts) return approval
+  const asked = approval.input?.node
+  if (asked !== node.issue) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${Number.isInteger(asked) ? `#${asked}` : 'no task'}, not #${node.issue}` }
+  const reason = typeof approval.input?.reason === 'string' ? oneLine(approval.input.reason) : null
+  if (reason !== reopen.reason) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved gave another reason than the one recorded with this reopen` }
+  return approval
+}
+
+/** Whether a person closed the graph `record`: its last close counts (`approvedByPerson()`). */
+export const isClosed = (record) => Boolean(record?.closed) && approvedByPerson(record.closed, CLOSE_TOOL, 'closed it').counts
+
+/** A close recorded on `record` that does not count, as `{ at, why }`, or `null`. */
+function unclosedOf(record) {
+  if (!record?.closed) return null
+  const approval = approvedByPerson(record.closed, CLOSE_TOOL, 'closed it')
+  return approval.counts ? null : { at: record.closed.at, why: approval.why }
+}
+
+/** The state of `node` now, as `liveStatus()` reads it. */
+export const liveState = (node, root) => liveStatus(node, root).state
+
+/** Whether a node in `state` has passed and was not reopened, whether or not its files changed since: its label and its files are then as it passed. */
+export const hasPassed = (state) => state === 'passed' || state === 'needs_review'
+
+/** `graphView()` with every node as it is now, in the repository of the checkout `root`. */
+export const liveView = (record, root) => ({ ...graphView(record, (node) => liveStatus(node, root)), unclosed: unclosedOf(record) })
+
+/**
+ * `path` as the file system names it, with every link on the way resolved:
+ * the part of it that is there is resolved, and the rest, a file that does
+ * not exist yet, is put back on. Git names the top of a checkout this way,
+ * so a path is only compared with one named the same way. The system's own
+ * resolution is used, which also gives each name the letter case the disk
+ * keeps it in: on a disk that does not tell case apart, `SRC/total/index.mjs`
+ * is `src/total/index.mjs`, and is owned as it is.
+ */
+export function realOf(path) {
+  let there = path
+  const rest = []
+  while (!existsSync(there)) {
+    const up = dirname(there)
+    if (up === there) return path
+    rest.unshift(basename(there))
+    there = up
+  }
+  try {
+    return join(realpathSync.native(there), ...rest)
+  } catch {
+    return path
+  }
+}
+
+/** The checkout that holds `path`, a file that may not exist yet: the nearest folder above it that is there, and its work tree. */
+function checkoutHolding(path) {
+  let there = path
+  while (!existsSync(there)) {
+    const up = dirname(there)
+    if (up === there) return null
+    there = up
+  }
+  return workTreeOf(there)
+}
+
+/**
+ * The nodes of the open graphs of the repository that holds `path` that own
+ * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout }`
+ * each (`state`, `changed` and `lost` as `liveStatus()` gives them), where
+ * `file` is the path from the top of the repository and `ownCheckout` says
+ * whether the checkout that holds `path` is on a branch named for the issue
+ * of the node, where its own work is done. `cache` keeps what git said of each checkout,
+ * for the paths of one call. `[]` when the path is in no repository or the
+ * repository has no graph.
+ */
+export function ownersOf(home, path, cache = new Map()) {
+  const at = isAbsolute(path) ? path : null
+  if (!at) return []
+  const checkout = checkoutHolding(at)
+  if (!checkout) return []
+  if (!cache.has(checkout)) {
+    const ctx = repoContext(checkout)
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: ctx.branch ? issueFromBranch(ctx.branch) : null } : null)
+  }
+  const known = cache.get(checkout)
+  if (!known || !known.graphs.length) return []
+  const file = relative(known.root, realOf(resolve(at)))
+  if (!file || file === '..' || file.startsWith(`..${sep}`) || isAbsolute(file)) return []
+  const posix = file.split(sep).join('/')
+  const owners = []
+  for (const { record } of known.graphs) {
+    for (const node of record.nodes) {
+      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
+    }
+  }
+  return owners
+}
