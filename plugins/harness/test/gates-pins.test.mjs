@@ -11,8 +11,9 @@
  * pinned remote holds when the gate asks it, with everything committed.
  * Which branch a copy calls its default, where a copy says it came from and
  * what a checkout remembers of its remote no longer decide anything. Each pin
- * also lists the production commands of its repository, and those count in
- * every checkout of the pinned remote, whatever that checkout's own file says.
+ * also lists the production commands of its repository, and those are
+ * production commands in every folder on the machine, in a checkout or out
+ * of one: they run only where a pin that lists them is met.
  *
  * The real hook, real git repositories, real settings files. The pinned
  * remote is a real bare repository on this machine, asked by its path, and
@@ -35,6 +36,8 @@ import { SANDBOXED_GATES_HOOK, rootFile, writeRootFile } from './gates-root-owne
 import { sandbox } from './helpers/sandbox.mjs'
 
 const DEPLOY = './scripts/deploy.sh prod'
+/** What a refusal says of a command a pin lists, where that pin is not the one of the checkout it would run in. */
+const ONLY = 'the command runs only in a checkout of the remote whose pin lists it, on the branch pinned for it, at the commit that remote holds'
 const COMMIT = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q']
 
 /** Hand the hook one Bash call and read its answer. The command itself is never run. */
@@ -470,7 +473,7 @@ test('a repository cannot be kept out of the pins by what a copy of it holds: on
   assert.equal(decide(box, blog.repo, DEPLOY).silent, true, 'and pins nothing: with no pin in the root-owned file, it is as before')
 })
 
-test("the production commands of a pinned repository are the ones its pin lists, in every checkout of the pinned remote and whatever that checkout's own file says: its own list adds commands and takes none away", (t) => {
+test("the production commands of a pinned repository are the ones its pin lists, whatever a checkout's own file says and wherever a copy says it came from: its own list adds commands and takes none away", (t) => {
   const box = sandbox(t)
   const { repo, origin } = deployable(box, 'shop')
   const key = `local:${origin}`
@@ -510,12 +513,15 @@ test("the production commands of a pinned repository are the ones its pin lists,
   assert.equal(both.refused, true)
   assert.ok(both.reason.includes(`${pinned}; `), `listed by both, it is the pin that is named: ${both.reason}`)
 
-  // Another pinned repository does not take on these commands: a pin's list is for checkouts of its own remote.
+  // Another pinned repository. The command is a production command there too, and that repository's pin does not list it.
+  // (Until Bear's ruling on #16 · [Task] Only a root-owned file can soften an approval gate, this ran: a pin's list counted in checkouts of its own remote only.)
   const blog = deployable(box, 'blog')
   land(blog.repo, {}, 'chore: list no production commands')
   writeRootFile(box, { gates: { production_commands: [DEPLOY], production_pins: [{ remote: origin, branch: 'main', commands: [DEPLOY] }, { remote: blog.origin, branch: 'main', commands: [] }] } })
   box.git(blog.repo, 'checkout', '-q', '-b', 'feat/z')
-  assert.equal(decide(box, blog.repo, DEPLOY).silent, true, 'neither its pin nor its own file lists the command')
+  const other = decide(box, blog.repo, DEPLOY)
+  assert.equal(other.refused, true, `neither its pin nor its own file lists the command, and the other pin does: ${other.reason}`)
+  assert.ok(other.reason.includes(`${pinned}; this checkout's \`origin\` is local:${blog.origin}: ${ONLY}`), other.reason)
   // A list of commands beside the pins, as a repository's file has it, lists nothing: in the root-owned file a list belongs to a pin.
   assert.ok(decide(box, repo, DEPLOY).reason.includes(`\`gates.production_commands\` in ${file} is not used: in that file a repository's production commands are listed in its pin, as \`commands\` of its entry in \`gates.production_pins\`.`))
   writeRootFile(box, pin(origin, 'main', [DEPLOY]))
@@ -533,14 +539,91 @@ test("the production commands of a pinned repository are the ones its pin lists,
   assert.equal(claimed.refused, true)
   assert.ok(claimed.reason.includes(`${pinned}; the repository is on \`feat/y\`, not on \`main\``), claimed.reason)
 
-  // What the pin does not reach, said in the README under "What the gates do not see": a pin's commands are counted where `origin`
-  // is the pinned remote. A copy that names another `origin` and empties its own list has the command on no list at all.
+  // A copy that names another `origin` and empties its own list. No list the copy holds names the command any more, and the pin
+  // still does: what a pin lists is a production command wherever the copy says it came from.
+  // (Until Bear's ruling on #16 · [Task] Only a root-owned file can soften an approval gate, this ran, and the README said so.)
   box.git(copy, 'remote', 'set-url', 'origin', repo)
   write(join(copy, '.claude', 'harness.json'), JSON.stringify({ gates: {} }))
   box.git(copy, 'add', '.claude/harness.json')
   box.git(copy, ...COMMIT, '-m', 'chore: list no production commands')
   box.git(copy, 'update-ref', 'refs/remotes/origin/feat/y', 'HEAD')
-  assert.equal(decide(box, copy, DEPLOY).silent, true, 'not counted there: this is the limit of a pin that is matched by `origin`')
+  const emptied = decide(box, copy, DEPLOY)
+  assert.equal(emptied.refused, true, `a copy with another \`origin\` and an emptied list: ${emptied.reason}`)
+  assert.ok(emptied.reason.includes(`${pinned}; this checkout's \`origin\` is local:${repo}: ${ONLY}`), emptied.reason)
+})
+
+test('a command a pin lists is a production command in every folder on this machine: it runs only in a checkout of the remote whose pin lists it, on the pinned branch at the commit that remote holds, and anywhere else it is refused, naming that remote and the root-owned file', (t) => {
+  const box = sandbox(t)
+  const shop = deployable(box, 'shop')
+  const blog = deployable(box, 'blog')
+  const key = `local:${shop.origin}`
+  const blogKey = `local:${blog.origin}`
+  const APPLY = 'terraform apply'
+  const pins = (shopLists, blogLists) => ({ gates: { production_pins: [{ remote: shop.origin, branch: 'main', commands: shopLists }, { remote: blog.origin, branch: 'main', commands: blogLists }] } })
+  const file = writeRootFile(box, pins([DEPLOY, APPLY], []))
+  const listed = (command, of = key) => `listed as a production command of ${of} in ${file}: \`${command}\``
+
+  // Where the pin that lists them is met, they run. (Nothing is run here: the hook is asked.)
+  assert.equal(decide(box, shop.repo, DEPLOY).silent, true)
+  assert.equal(decide(box, shop.repo, `${APPLY} -auto-approve`).silent, true)
+
+  // Another repository, pinned itself and fit to deploy from by its own pin, whose pin lists neither command.
+  const other = decide(box, blog.repo, `${APPLY} -auto-approve`)
+  assert.equal(other.refused, true, `refused, not run: ${other.reason}`)
+  assert.match(other.reason, /^Refused by the harness: this command was not run\./)
+  assert.ok(other.reason.includes(`${listed(APPLY)}; this checkout's \`origin\` is ${blogKey}: ${ONLY}`), other.reason)
+  assert.equal(decide(box, blog.repo, DEPLOY).refused, true, "its own file lists the deploy as well, and that does not make it this repository's to run")
+  assert.equal(decide(box, blog.repo, 'terraform plan').silent, true, 'a command no pin lists is as before')
+
+  // A repository nobody pinned, that lists nothing and has no `origin`.
+  const plain = box.repo('plain')
+  const noOrigin = decide(box, plain, APPLY)
+  assert.equal(noOrigin.refused, true, noOrigin.reason)
+  assert.ok(noOrigin.reason.includes(`${listed(APPLY)}; this checkout has no \`origin\`: ${ONLY}`), noOrigin.reason)
+
+  // Outside any checkout.
+  const folder = box.folder('not-a-checkout')
+  const outside = decide(box, folder, APPLY)
+  assert.equal(outside.refused, true, outside.reason)
+  assert.ok(outside.reason.includes(`${listed(APPLY)}; it would run outside any checkout: ${ONLY}`), outside.reason)
+  // A program written with a `/` is found from a repository's root, and there is none here: it is that command by its name.
+  write(join(folder, 'copied', 'scripts', 'deploy.sh'), '#!/bin/sh\n')
+  for (const command of ['./copied/scripts/deploy.sh prod', `bash ${folder}/copied/scripts/deploy.sh prod`, 'cd copied/scripts && ./deploy.sh prod']) {
+    const answer = decide(box, folder, command)
+    assert.equal(answer.refused, true, `${command}: ${answer.reason}`)
+    assert.ok(answer.reason.includes(`${listed(DEPLOY)}; it would run outside any checkout: `), answer.reason)
+  }
+  assert.equal(decide(box, folder, './copied/scripts/deploy.sh staging').silent, true, 'and another command is not that command')
+  // Handing the tool the real checkout from somewhere else: where the line stands is not where the pin is met.
+  assert.equal(decide(box, folder, `terraform -chdir=${shop.repo} apply`).refused, true)
+  assert.equal(decide(box, folder, `cd ${shop.repo} && ${APPLY}`).silent, true, 'standing in the checkout, it runs')
+
+  // A script made when the line runs may be one of those commands, so it waits for a person wherever one of them would be refused.
+  for (const [where, command] of [[plain, 'eval "$CMD"'], [folder, 'sh -c "$(cat copied/scripts/deploy.sh)" x prod'], [blog.repo, 'bash -c "$CMD"']]) {
+    const answer = decide(box, where, command)
+    assert.equal(answer.held, true, `${command} in ${where}: ${answer.reason}`)
+    assert.match(answer.reason, /Could not be judged: /)
+    assert.ok(answer.reason.includes(`cannot be told apart from a production command ${file} lists for ${key}, such as \`${DEPLOY}\``), answer.reason)
+  }
+  assert.equal(decide(box, shop.repo, 'eval "$CMD"').silent, true, 'and is let through where every listed command would be')
+
+  // Changing a remote is asked about where it was before this, and nowhere new: in a repository with production commands of its own.
+  assert.equal(decide(box, plain, `git remote add fork ${shop.origin}`).silent, true, 'a repository that lists nothing and is a checkout of no pinned remote')
+  assert.equal(decide(box, shop.repo, `git remote add fork ${blog.origin}`).held, true, 'a checkout of a pinned remote whose pin lists commands')
+
+  // Two pins list the same command: it runs where either is met, and a refusal elsewhere names both remotes.
+  writeRootFile(box, pins([DEPLOY, APPLY], [APPLY]))
+  assert.equal(decide(box, shop.repo, APPLY).silent, true)
+  assert.equal(decide(box, blog.repo, APPLY).silent, true)
+  assert.equal(decide(box, blog.repo, DEPLOY).refused, true, "what only the other pin lists is still the other repository's")
+  const either = decide(box, plain, APPLY)
+  assert.equal(either.refused, true)
+  assert.ok(either.reason.includes(`listed as a production command of ${key} and ${blogKey} in ${file}: \`${APPLY}\`; this checkout has no \`origin\`: the command runs only in a checkout of one of the remotes whose pins list it, on the branch pinned for it, at the commit that remote holds`), either.reason)
+  // Met means met: in a checkout of a remote whose pin lists it, the rest of that pin still has to hold.
+  box.git(blog.repo, 'checkout', '-q', '-b', 'feat/z')
+  const offBranch = decide(box, blog.repo, APPLY)
+  assert.equal(offBranch.refused, true)
+  assert.ok(offBranch.reason.includes(`${listed(APPLY, blogKey)}; the repository is on \`feat/z\`, not on \`main\`, the branch ${file} pins for ${blogKey}`), offBranch.reason)
 })
 
 test('when the root-owned file is there and cannot be relied on, whether a repository is pinned is not known, and a production command that would otherwise run is held for a person', (t) => {
