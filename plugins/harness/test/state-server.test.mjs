@@ -439,10 +439,17 @@ test('the server stays for as long as Claude Code holds its input open, ends by 
     child.stdout.on('data', (chunk) => (seen.out += chunk))
     child.stderr.on('data', (chunk) => (seen.err += chunk))
     const ended = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })))
-    const answers = () => seen.out.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    // Whole lines only: an answer may arrive in more than one piece.
+    const answers = () => seen.out.slice(0, seen.out.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    // Looked for as output arrives, with no timer of its own: a server that never answers leaves nothing running in the test.
     const answered = (id) =>
       new Promise((resolve) => {
-        const look = () => (answers().some((answer) => answer.id === id) ? resolve() : setTimeout(look, 20))
+        const look = () => {
+          if (!answers().some((answer) => answer.id === id)) return
+          child.stdout.off('data', look)
+          resolve()
+        }
+        child.stdout.on('data', look)
         look()
       })
     return { child, seen, ended, answers, answered }
