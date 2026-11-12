@@ -24,8 +24,8 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { DECLARED_IS_DATA, quoted } from '../lib/check.mjs'
 import { writesOf } from '../lib/check-evidence.mjs'
-import { REOPEN_TOOL, TOOL_PREFIX, graphDir, graphLabel, lastRun, nodeLabel, short } from '../lib/graph.mjs'
-import { ownersOf } from '../lib/graph-state.mjs'
+import { REOPEN_TOOL, TOOL_PREFIX, afterPass, graphDir, graphLabel, lastRun, nodeLabel, short } from '../lib/graph.mjs'
+import { hasPassed, ownersOf } from '../lib/graph-state.mjs'
 import { harnessHome } from '../lib/home.mjs'
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
@@ -70,9 +70,10 @@ function targetsOf(input) {
   return []
 }
 
-/** What the agent is told when the file it would change belongs to a node that passed. */
-function frozen({ record, node, pass: passed, file }) {
-  return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}). A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
+/** What the agent is told when the file it would change belongs to a node that passed, whether or not it needs review. */
+function frozen({ record, node, state, changed, lost, pass: passed, file }) {
+  const review = state === 'needs_review' ? ` It needs review: ${afterPass(passed, changed, lost)}, so its check reruns before it passes again; until then it stays frozen.` : ''
+  return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}).${review} A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
 }
 
 /** What the agent is told when the file it would change belongs to a node running elsewhere. */
@@ -93,7 +94,7 @@ function beforeWrite(input) {
   const cache = new Map()
   for (const target of targets) {
     for (const owner of ownersOf(harnessHome(), target, cache)) {
-      if (owner.state === 'passed') return denyToolCall(frozen(owner))
+      if (hasPassed(owner.state)) return denyToolCall(frozen(owner))
       if (owner.state === 'running' && !owner.ownCheckout) return denyToolCall(elsewhere(owner))
     }
   }

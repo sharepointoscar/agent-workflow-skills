@@ -10,6 +10,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { inFiles } from './check.mjs'
+import { changedSince } from './check-tree.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
 import { graphView, graphsOf, recordedState, standingPass } from './graph.mjs'
 import { issueFromBranch } from './task.mjs'
@@ -37,13 +38,55 @@ export function checkoutOf(root, branch) {
   return checkoutsOf(root).find((entry) => entry.branch === branch)?.path ?? null
 }
 
-/** The state of `node` now (see the top of `lib/graph.mjs`). */
-export function liveState(node) {
-  return recordedState(node)
+/**
+ * The files `node` owns that changed after the commit of the pass that
+ * stands for it: `{ changed, lost }`. They are read in the checkout of the
+ * branch it passed on, committed or not, and new files git does not ignore;
+ * with no such checkout, on that branch. `lost` says the commit it passed on
+ * is not in the repository any more, so nothing can be compared with it. A
+ * branch that is gone leaves nothing to compare, and nothing is said to have
+ * changed. `root` is any checkout of the repository.
+ */
+export function changedAfterPass(node, root) {
+  const passed = standingPass(node)
+  const none = { changed: [], lost: false }
+  if (!passed?.commit || !passed.branch || !root) return none
+  if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { changed: [], lost: true }
+  const checkout = checkoutOf(root, passed.branch)
+  let files
+  if (checkout) files = changedSince(checkout, passed.commit)
+  else {
+    const branch = `refs/heads/${passed.branch}`
+    if (git(root, 'rev-parse', '--verify', '--quiet', branch) === null) return none
+    const out = git(root, 'diff', '--name-only', '--no-renames', '-z', passed.commit, branch)
+    files = out === null ? null : out.split('\0').filter(Boolean)
+  }
+  if (files === null) return { changed: [], lost: true }
+  return { changed: files.filter((file) => inFiles(node.files, file)).sort(), lost: false }
 }
 
-/** `graphView()` with the state of every node as it is now. */
-export const liveView = (record) => graphView(record, liveState)
+/**
+ * Where `node` stands now: `{ state, changed, lost }`. It is the state its
+ * runs record (see the top of `lib/graph.mjs`), except that a passed node a
+ * file of which changed after the commit it passed on, or whose commit is
+ * gone, is `needs_review`: its check reruns before it passes again. `root`
+ * is any checkout of the repository; without one, the recorded state stands.
+ */
+export function liveStatus(node, root) {
+  const state = recordedState(node)
+  if (state !== 'passed') return { state, changed: [], lost: false }
+  const after = changedAfterPass(node, root)
+  return { state: after.changed.length || after.lost ? 'needs_review' : 'passed', ...after }
+}
+
+/** The state of `node` now, as `liveStatus()` reads it. */
+export const liveState = (node, root) => liveStatus(node, root).state
+
+/** Whether a node in `state` has passed, whether or not its files changed since: its label and its files are then as it passed. */
+export const hasPassed = (state) => state === 'passed' || state === 'needs_review'
+
+/** `graphView()` with every node as it is now, in the repository of the checkout `root`. */
+export const liveView = (record, root) => graphView(record, (node) => liveStatus(node, root))
 
 /**
  * `path` as the file system names it, with every link on the way resolved:
@@ -80,7 +123,8 @@ function checkoutHolding(path) {
 
 /**
  * The nodes of the open graphs of the repository that holds `path` that own
- * it: `{ record, node, state, pass, file, ctx, ownCheckout }` each, where
+ * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout }`
+ * each (`state`, `changed` and `lost` as `liveStatus()` gives them), where
  * `file` is the path from the top of the repository and `ownCheckout` says
  * whether the checkout that holds `path` is on a branch named for the issue
  * of the node, where its own work is done. `cache` keeps what git said of each checkout,
@@ -104,7 +148,7 @@ export function ownersOf(home, path, cache = new Map()) {
   const owners = []
   for (const { record } of known.graphs) {
     for (const node of record.nodes) {
-      if (inFiles(node.files, posix)) owners.push({ record, node, state: liveState(node), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
+      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
     }
   }
   return owners

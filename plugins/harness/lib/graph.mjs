@@ -17,6 +17,10 @@
  *   running   a run started, and has neither failed nor passed
  *   failed    its run failed: it runs again, with the feedback it failed with
  *   passed    its run passed, on the commit its issue's check was verified on
+ *   needs_review  it passed, and a file it owns changed after that commit,
+ *             or the commit is gone: its check reruns, then it passes again
+ *             on the new commit, the earlier pass kept beside it. Its files
+ *             stay frozen meanwhile (`liveStatus()` in `graph-state.mjs`)
  *   reopened  a person reopened it after it passed: it runs again
  */
 
@@ -361,24 +365,43 @@ export const nodeIn = (record, issue) => record.nodes.find((node) => node.issue 
 
 /**
  * Where every node of the graph `record` stands: `{ nodes, startable }`.
- * Each of `nodes` is `{ node, state, waitingFor }`, where `waitingFor` are
- * the tasks it depends on that have not passed. `startable` are the nodes
- * that can start now: waiting, reopened or failed, with every task they
- * depend on passed. `stateOf` gives the state of a node: by default as its
- * runs record it.
+ * Each of `nodes` is `{ node, state, changed, lost, waitingFor }`, where
+ * `waitingFor` are the tasks it depends on that have not passed; a task that
+ * needs review has not. `startable` are the nodes that can start now:
+ * waiting, reopened or failed, with every task they depend on passed.
+ * `stateOf` gives the state of a node, or `{ state, changed, lost }` as
+ * `liveStatus()` in `graph-state.mjs` does: by default as its runs record it.
  */
 export function graphView(record, stateOf = recordedState) {
-  const states = new Map(record.nodes.map((node) => [node.issue, stateOf(node)]))
+  const statuses = new Map(record.nodes.map((node) => {
+    const found = stateOf(node)
+    return [node.issue, typeof found === 'string' ? { state: found, changed: [], lost: false } : found]
+  }))
   const nodes = record.nodes.map((node) => {
-    const state = states.get(node.issue)
-    const waitingFor = node.depends_on.filter((issue) => states.get(issue) !== 'passed')
-    return { node, state, waitingFor }
+    const { state, changed, lost } = statuses.get(node.issue)
+    const waitingFor = node.depends_on.filter((issue) => statuses.get(issue).state !== 'passed')
+    return { node, state, changed, lost, waitingFor }
   })
   const startable = nodes.filter(({ state, waitingFor }) => ['waiting', 'reopened', 'failed'].includes(state) && !waitingFor.length)
   return { nodes, startable }
 }
 
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
+
+/** How many changed files are named; the rest are counted. */
+const CHANGED_SHOWN = 10
+
+/**
+ * What changed after the commit `pass` was recorded on, as a person reads
+ * it: `"a" and "b" changed after commit abc1234, which it passed on`.
+ */
+export function afterPass(pass, changed, lost) {
+  if (lost) return `the commit it passed on, ${short(pass.commit)}, is not in the repository any more, so nothing it was verified on is there`
+  const named = changed.slice(0, CHANGED_SHOWN).map(quoted)
+  const rest = changed.length - named.length
+  const files = rest ? `${named.join(', ')} and ${plural(rest, 'other file')}` : listed(named)
+  return `${files} changed after commit ${short(pass.commit)}, which it passed on`
+}
 
 /**
  * The graph as a person or an agent reads it: every task with its state, the
@@ -390,13 +413,14 @@ export function renderGraph(record, view) {
   const byIssue = new Map(record.nodes.map((node) => [node.issue, node]))
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
   const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
-  for (const { node, state } of view.nodes) {
+  for (const { node, state, changed, lost } of view.nodes) {
     const run = lastRun(node)
     const pass = standingPass(node)
     lines.push(`${nodeLabel(node)}: ${state}`)
     if (state === 'running') lines.push(`  started ${run.started.at}${run.feedback ? `, again, with the feedback ${quoted(run.feedback)}` : ''}`)
     if (state === 'failed') lines.push(`  failed ${run.failed.at}, feedback ${quoted(run.failed.feedback)}`)
     if (pass) lines.push(`  passed on commit ${short(pass.commit)}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
+    if (state === 'needs_review') lines.push(`  ${afterPass(pass, changed, lost)}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)
     lines.push(`  label ${node.label}: requires ${listed(requiredBy(node.label))}`)
     lines.push(`  owns ${node.files.map(quoted).join(', ')}`)
     lines.push(`  depends on ${node.depends_on.length ? named(node.depends_on) : 'nothing'}`)

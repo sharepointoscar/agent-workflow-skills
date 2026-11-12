@@ -8,12 +8,12 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
+import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
 import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
-import { checkoutOf, liveState, liveView } from './graph-state.mjs'
+import { checkoutOf, hasPassed, liveState, liveView } from './graph-state.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
@@ -206,7 +206,7 @@ function declareFor(caller, args) {
 function showFor(caller) {
   const { ctx, label, record } = graphFor(caller, 'show')
   if (!record) return { text: `No task graph is declared for ${label} in ${ctx.name}. An orchestrator declares one with the ${DECLARE_TOOL} tool.`, isError: false }
-  return { text: renderGraph(record, liveView(record)), isError: false }
+  return { text: renderGraph(record, liveView(record, ctx.root)), isError: false }
 }
 
 /** The graph a call that changes it is about. Throws `Refusal` when there is none. */
@@ -237,9 +237,12 @@ function write(where, tool, apply) {
 
 const has = (count) => (count === 1 ? 'has' : 'have')
 
-/** What can start now, in one sentence, or nothing. */
-function startable(record) {
-  const view = liveView(record)
+/**
+ * What can start now, in one sentence, or nothing. It asks git, so it is
+ * worked out after a change is written and its lock let go, never under it.
+ */
+function startable(record, root) {
+  const view = liveView(record, root)
   return view.startable.length ? ` Can start now: ${listed(view.startable.map(({ node }) => nodeLabel(node)))}.` : ''
 }
 
@@ -247,18 +250,19 @@ function startFor(caller, args) {
   const where = openGraph(caller, 'start')
   const node = nodeFor(where, args.node, 'start')
   const name = nodeLabel(node)
-  const at = liveView(where.record).nodes.find((each) => each.node.issue === node.issue)
+  const at = liveView(where.record, where.ctx.root).nodes.find((each) => each.node.issue === node.issue)
   const refuse = (why) => {
     throw new Refusal(`${name} ${why}. Nothing was started. ${DECLARED_IS_DATA}`)
   }
   if (at.state === 'running') refuse(`is running already, since ${lastRun(node).started.at}`)
+  if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at.changed, at.lost)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
   if (at.state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it does not run again: a passed task is frozen, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (at.waitingFor.length) refuse(`cannot start: it waits for ${listed(at.waitingFor.map((issue) => nodeLabel(nodeIn(where.record, issue))))}, which ${has(at.waitingFor.length)} not passed`)
   // Within a graph no two tasks own the same file (`checkNodes()`); across the graphs of a repository, no two run on one.
   for (const { file, record } of graphsOf(harnessHome(), where.ctx.name)) {
     if (!record || record.closed || file === where.file) continue
     for (const other of record.nodes) {
-      if (liveState(other) !== 'running') continue
+      if (recordedState(other) !== 'running') continue
       const shared = sharedFile(node.files, other.files)
       if (shared) refuse(`cannot start: ${quoted(shared[0])} of #${node.issue} and ${quoted(shared[1])} of ${nodeLabel(other)} of the task graph of ${graphLabel(record)} can match the same file, and #${other.issue} is running. ${NEVER_SHARED}. It starts once #${other.issue} has passed or failed`)
     }
@@ -281,14 +285,15 @@ function failFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
-  const state = liveState(node)
+  const state = liveState(node, where.ctx.root)
   if (state === 'waiting') refuse(`has not started, so it cannot fail: only a running task fails`)
-  if (state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it cannot fail: only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
+  if (hasPassed(state)) refuse(`passed on commit ${short(standingPass(node).commit)}, so it cannot fail: only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (state === 'failed') refuse(`failed already, at ${lastRun(node).failed.at}: start it again with the ${START_TOOL} tool`)
-  const next = write(where, 'fail', (record, now) => {
+  const written = write(where, 'fail', (record, now) => {
     lastRun(nodeIn(record, node.issue)).failed = { ...stampOf(caller, now), feedback }
-    return startable(record)
+    return record
   })
+  const next = startable(written, where.ctx.root)
   return { text: `${name} failed. It runs again when it is started with the ${START_TOOL} tool, with the feedback ${quoted(feedback)}; the tasks that passed keep the commit they passed on.${next} ${DECLARED_IS_DATA}`, isError: false }
 }
 
@@ -353,7 +358,7 @@ function labelFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
-  if (liveState(node) === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so its label stays as it passed`)
+  if (hasPassed(liveState(node, where.ctx.root))) refuse(`passed on commit ${short(standingPass(node).commit)}, so its label stays as it passed`)
   if (label === node.label) return { text: `${name} is labelled ${label} already: nothing changed. ${DECLARED_IS_DATA}`, isError: false }
   if (!asStrict(node.label, label)) refuse(`is labelled ${node.label}, which requires ${listed(requiredBy(node.label))}, and ${label} requires ${listed(requiredBy(label))}: a label is only made stricter`)
   write(where, 'label', (record, now) => {
@@ -377,9 +382,9 @@ function reviewFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`The second opinion on ${name} is refused: ${why}. ${nothing} ${DECLARED_IS_DATA}`)
   }
-  const state = liveState(node)
+  const state = liveState(node, where.ctx.root)
   if (state === 'waiting') refuse('it has not started')
-  if (state === 'passed') refuse(`it passed on commit ${short(standingPass(node).commit)}`)
+  if (state === 'passed') refuse(`it passed on commit ${short(standingPass(node).commit)}, and nothing it owns changed since`)
   if (state === 'failed') refuse(`it failed, and a second opinion is given on a task that is running`)
   const issue = `issue #${node.issue}`
   const { check, evaluation } = workOf(where, node, refuse, caller.transcript_path)
@@ -404,7 +409,7 @@ function passFor(caller, args) {
   const where = openGraph(caller, 'pass')
   const node = nodeFor(where, args.node, 'pass')
   const name = nodeLabel(node)
-  const state = liveState(node)
+  const state = liveState(node, where.ctx.root)
   const refuse = (why) => {
     throw new Refusal(`${name} cannot pass: ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
@@ -417,12 +422,17 @@ function passFor(caller, args) {
   const review = lastRun(node).reviews.at(-1) ?? null
   const { check, evaluation } = proofOf(where, node, refuse, review?.transcript_path ?? null)
   requiredChecks(node, { head: evaluation.head, check, builders: evaluation.evidence.builders }, refuse)
-  const answer = write(where, 'pass', (record, now) => {
+  const before = standingPass(node)
+  // A pass again on the commit it already passed on would not be a rerun: the files changed after it, or the commit is gone.
+  if (state === 'needs_review' && before.commit === evaluation.head) refuse(`it needs review, and the check of issue #${node.issue} is verified on commit ${short(before.commit)}, which it passed on already. It passes again on the commit it is at now`)
+  const written = write(where, 'pass', (record, now) => {
     const run = lastRun(nodeIn(record, node.issue))
     run.passes.push({ ...stampOf(caller, now), commit: evaluation.head, clean: evaluation.clean, branch: check.branch, check_digest: check.digest, label: node.label, checks: requiredBy(node.label) })
-    return startable(record)
+    return record
   })
-  return { text: `${name} passed on commit ${short(evaluation.head)}: the check of issue #${node.issue} is verified there, with a clean tree. Its files are frozen from now: an edit to them is refused, and only a person reopens it.${answer} ${DECLARED_IS_DATA}`, isError: false }
+  const answer = startable(written, where.ctx.root)
+  const again = state === 'needs_review' ? ` again on commit ${short(evaluation.head)}, after ${short(before.commit)}: the check of issue #${node.issue} was run again and is verified there, with a clean tree. The pass on ${short(before.commit)} is kept beside it` : ` on commit ${short(evaluation.head)}: the check of issue #${node.issue} is verified there, with a clean tree`
+  return { text: `${name} passed${again}. Its files are frozen from now: an edit to them is refused, and only a person reopens it.${answer} ${DECLARED_IS_DATA}`, isError: false }
 }
 
 const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, label: labelFor, review: reviewFor, pass: passFor }
