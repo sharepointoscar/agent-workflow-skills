@@ -33,7 +33,9 @@
  * one of any folder it is handed (`terraform -chdir=<dir>`, `make -C <dir>`,
  * `npm --prefix <dir>`). It is refused when any of them lists it and is not
  * fit to deploy from, since which folder a tool works in is the tool's to
- * decide. When the folder the line stands in is not there yet, the command
+ * decide. It is refused as well where git answers for files kept somewhere
+ * else than the folder it is asked in (`core.worktree`, `GIT_WORK_TREE`):
+ * what git says there is not about the files the command would use. When the folder the line stands in is not there yet, the command
  * is looked up where the line stood before, and held if it is listed: the
  * branch it would deploy from is not known until the line has run.
  *
@@ -70,7 +72,7 @@
 
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { git, gitOrWhy } from '../git.mjs'
 import { mayBe, oneWord } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
@@ -89,6 +91,34 @@ const real = (path) => {
   }
 }
 const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
+/** A path as the system itself names it, links followed and letters in the case the disk has them. */
+const onDisk = (path) => {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path
+  }
+}
+
+/**
+ * Whether `folder` is in the work tree at `top`, or is its top.
+ *
+ * Git says in a folder which work tree it answers for, and that is not
+ * always one the folder is in: a git directory can be set to answer for
+ * files kept somewhere else (`core.worktree`), from a folder that only
+ * points at it (a `.git` file), and `GIT_WORK_TREE` does the same for every
+ * folder. Everything git then says, of the remote, the branch, the commit
+ * and what is committed, is about those other files, and none of it about
+ * the ones a command typed in the folder would use.
+ */
+function inTree(folder, top) {
+  const here = onDisk(folder)
+  const tree = onDisk(top)
+  return here === tree || here.startsWith(tree.endsWith(sep) ? tree : tree + sep)
+}
+
+/** Why what git says in `folder` is not about the files there: it answers for the work tree at `top`, and the folder is not in it. */
+const notItsFiles = (folder, top) => `it would run in ${folder}, and git answers there for the files in ${top}, which that folder is not in (a \`core.worktree\` setting, or \`GIT_WORK_TREE\`), so nothing git says there is about the files this command would use`
 
 /**
  * Whether `command` is the production command `entry`: `'yes'`, `'no'`, or
@@ -463,6 +493,7 @@ export function unreadScriptGate(command, repos, settings) {
       const problem =
         !(command.dirRead && folder === command.dir) ? 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
         : top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}`
+        : !inTree(folder, top) ? notItsFiles(folder, top)
         : obstacle(top, repos, settings.pins, entry.elsewhere)
       if (problem === null) return []
       const lists = entry.elsewhere ? `${settings.pins.file} lists for ${remotesNamed(entry.elsewhere)}` : 'this repository lists'
@@ -489,12 +520,14 @@ function listedIn(folder, command, repos, settings) {
   } catch {
     root = null // git gives no answer: a program written with a `/` is then matched from where the line stands
   }
+  // Git may answer here for a work tree this folder is not in. The folder is then in no repository as far as its files go.
+  const rooted = root !== null && inTree(folder, root)
   let match = 'no'
   let entry
   for (entry of production) {
     // In a folder that is not there yet, a program written with a `/` cannot be followed to its file, and is matched by name.
     // So is one in a folder that is in no repository, which has no root to find the file from.
-    match = isEntry(entry, stoodHere ? { ...command, dirRead: false } : command, root ?? folder, root !== null)
+    match = isEntry(entry, stoodHere ? { ...command, dirRead: false } : command, rooted ? root : folder, rooted)
     if (match !== 'no') break
   }
   if (match === 'no') return []
@@ -511,6 +544,8 @@ function listedIn(folder, command, repos, settings) {
     if (entry.unsure) throw new Unsure(notRead(entry))
     const top = repos.rootOf(folder)
     if (top === null && !entry.elsewhere) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
+    // Asked before anything else of the checkout: when git answers for other files, none of its other answers count.
+    if (top !== null && !inTree(folder, top)) return found(GATE, command, `${listed}; ${notItsFiles(folder, top)}`)
     const problem = top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}` : obstacle(top, repos, settings.pins, entry.elsewhere)
     if (problem === null) return []
     // The finding is filed under the repository that lists the command, whose settings are the ones that speak. Outside any
