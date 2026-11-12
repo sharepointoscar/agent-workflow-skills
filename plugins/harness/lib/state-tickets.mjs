@@ -18,6 +18,11 @@
  * A ticket is used once: the server deletes it as it reads it. One whose call
  * never arrived (another hook refused it, the person interrupted) is deleted
  * by the hook when it next leaves one, once it is older than `TICKET_TTL_MS`.
+ *
+ * The hook also keeps the `HARNESS-TASK` line of each `Agent` call's brief,
+ * for the subagent the call starts. `SubagentStart` carries no brief and no
+ * id of the call (seen live on 2.1.311), so a subagent that starts takes the
+ * newest brief of its session and type (`claimBrief()`).
  */
 
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
@@ -58,6 +63,69 @@ export function leaveTicket(home, toolUseId, fields, now = Date.now()) {
   mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR })
   sweep(dir, TICKET_TTL_MS, now)
   writeJsonAtomic(ticketFile(home, toolUseId), { ...fields, written_at: new Date(now).toISOString() })
+}
+
+/** The folder of the briefs kept for the subagents of the session `sessionId`. */
+const briefsDir = (home, sessionId) => join(home, 'state-tickets', 'briefs', fileSafe(String(sessionId)))
+
+/**
+ * Keep the brief of the `Agent` call `toolUseId` of session `sessionId`
+ * until its subagent starts: `fields` hold its `line` (the text of its
+ * `HARNESS-TASK` line, or `null`), the subagent's `agent_type` and the
+ * calling agent's `cwd`. A brief with no line is kept too, so that the
+ * subagent it starts is not taken for the one before it.
+ */
+export function leaveBrief(home, sessionId, toolUseId, fields, now = Date.now()) {
+  if (typeof sessionId !== 'string' || !sessionId) throw new Error('the Agent call has no session_id, so its brief cannot be kept')
+  if (typeof toolUseId !== 'string' || !toolUseId) throw new Error('the Agent call has no tool_use_id, so its brief cannot be kept')
+  const dir = briefsDir(home, sessionId)
+  mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR })
+  sweep(dir, TICKET_TTL_MS, now)
+  writeJsonAtomic(join(dir, `${fileSafe(toolUseId)}.json`), { ...fields, written_at: new Date(now).toISOString() })
+}
+
+/**
+ * The brief of a subagent of type `agentType` that starts in session
+ * `sessionId`: the newest one kept for that session whose type is the same,
+ * or that names none. It is deleted as it is taken. `null` when none is
+ * kept.
+ *
+ * The newest, not the oldest: seen live, each `Agent` call's hook runs
+ * after the previous subagent started and about 45 ms before its own, so the
+ * newest brief is the subagent's own. One whose call never started a
+ * subagent (the person rejected it, another hook refused it) is older, and
+ * is left for `sweep()`.
+ */
+export function claimBrief(home, sessionId, agentType, now = Date.now()) {
+  if (typeof sessionId !== 'string' || !sessionId) return null
+  const dir = briefsDir(home, sessionId)
+  sweep(dir, TICKET_TTL_MS, now)
+  let names
+  try {
+    names = readdirSync(dir).filter((name) => name.endsWith('.json'))
+  } catch {
+    return null
+  }
+  const briefs = []
+  for (const name of names) {
+    try {
+      const brief = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+      if (brief !== null && typeof brief === 'object' && typeof brief.written_at === 'string') briefs.push({ name, brief })
+    } catch {
+      // Gone already, or not a brief: it is no subagent's.
+    }
+  }
+  const fits = ({ brief }) => !agentType || !brief.agent_type || brief.agent_type === agentType
+  const newestFirst = briefs.filter(fits).sort((a, b) => b.brief.written_at.localeCompare(a.brief.written_at) || b.name.localeCompare(a.name))
+  for (const { name, brief } of newestFirst) {
+    try {
+      unlinkSync(join(dir, name))
+      return brief
+    } catch {
+      // Another subagent took it at the same moment: the next one is this one's.
+    }
+  }
+  return null
 }
 
 /**

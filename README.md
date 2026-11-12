@@ -667,9 +667,18 @@ on and what was decided, the agent answers without reading a file.
 
 An agent learns to record from three places: the description of the record tool, the description
 of `/harness:state`, which is in every session's list of commands, and the lines at the end of the
-state it is handed. A subagent is not
-handed the state: the hook answers the session, and a subagent does not see what its session was
-given. Put the state in a subagent's brief when it needs it.
+state it is handed.
+
+**What a subagent is handed.** A subagent does not see what its session was given, so a subagent
+whose brief starts with a `HARNESS-TASK` line is handed the state of that task when it starts, on
+`SubagentStart`, under a line that names the line it was handed it for. A brief with no line, or a
+task with no state, hands it nothing. `SubagentStart` carries no brief and no id of the `Agent`
+call (seen on Claude Code 2.1.311), so the hook keeps the line of each `Agent` call's brief when
+the call is made, on `PreToolUse`, and a subagent that starts takes the newest one kept for its
+session and type. Seen live, each `Agent` call's hook runs after the previous subagent started and
+about 45 ms before its own, so the newest is its own, even after a call that never started a
+subagent. What a subagent records is filed by the line of its own transcript, never by this
+pairing.
 
 `HARNESS_HOME` moves the state with the receipts.
 

@@ -83,7 +83,7 @@ export function lineText(line) {
  * it names one. When none is found, the names as the line spells them, with
  * no checkout (`root: null`).
  */
-function byLine(line, dirs) {
+export function byLine(line, dirs) {
   const roots = [...new Set(dirs.map(workTreeOf).filter(Boolean))].slice(0, MAX_CHECKOUTS)
   const named = line.repo.toLowerCase()
   const isNamed = (ctx) => ctx && (ctx.remote ?? ctx.name).toLowerCase() === named && (line.host === undefined || ctx.host === line.host)

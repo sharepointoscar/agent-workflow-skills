@@ -16,8 +16,11 @@
  *
  * On `PreToolUse` for a tool of the state server it leaves the server a
  * ticket for the call, saying which agent is calling and where it works
- * (`lib/state-tickets.mjs`). It says nothing then: it never decides whether
- * a call may go ahead.
+ * (`lib/state-tickets.mjs`). On `PreToolUse` for `Agent` it keeps the
+ * `HARNESS-TASK` line of the brief, and on `SubagentStart` it hands the
+ * subagent the state of the task its brief's line names, saying which line
+ * that is. It says nothing before a call: it never decides whether a call
+ * may go ahead.
  *
  * It can never keep a session from starting or a call from being made.
  * Whatever happens it exits 0. A task with no state file yet is given one
@@ -36,8 +39,9 @@
 import { harnessHome, logError } from '../lib/home.mjs'
 import { readHookInput } from '../lib/hook.mjs'
 import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
-import { NoPlace, placeOf } from '../lib/state-place.mjs'
-import { leaveTicket } from '../lib/state-tickets.mjs'
+import { NoPlace, byLine, lineText, placeOf } from '../lib/state-place.mjs'
+import { claimBrief, leaveBrief, leaveTicket } from '../lib/state-tickets.mjs'
+import { parseTaskLine } from '../lib/task.mjs'
 
 /** What a session on a detached HEAD whose first prompt names no task is told. */
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
@@ -66,6 +70,45 @@ function stateContext(cwd, transcriptPath) {
   }
 }
 
+/** The `HARNESS-TASK` line that opens `text`, or `null` when there is none in either form. */
+function lineOf(text) {
+  const line = parseTaskLine(text)
+  return line && !line.malformed ? line : null
+}
+
+/** Keep the line of the brief of an `Agent` call, for the subagent it starts. */
+function briefFor(input) {
+  const line = lineOf(input.tool_input?.prompt)
+  leaveBrief(harnessHome(), input.session_id, input.tool_use_id, {
+    line: line ? lineText(line) : null,
+    agent_type: typeof input.tool_input?.subagent_type === 'string' && input.tool_input.subagent_type ? input.tool_input.subagent_type : null,
+    cwd: typeof input.cwd === 'string' ? input.cwd : null,
+  })
+}
+
+/**
+ * What a subagent that starts is handed: the state of the task its brief's
+ * line names, under a line that says which, or `null` for a brief with no
+ * line or a task with no state.
+ */
+function subagentContext(input) {
+  const brief = claimBrief(harnessHome(), input.session_id, typeof input.agent_type === 'string' ? input.agent_type : null)
+  const line = lineOf(brief?.line)
+  if (!line) return null
+  const { ctx, task } = byLine(line, [input.cwd, brief.cwd])
+  const file = statePath(harnessHome(), ctx.name, task.key)
+  // Which line it is handed the state for: were it ever paired with another subagent's brief, the subagent can see so.
+  const handed = `This subagent's brief starts with \`${lineText(line)}\`, so it is handed the recorded state of that task.`
+  try {
+    const state = readState(file)
+    return state ? `${handed}\n\n${renderContext(state)}` : null
+  } catch (error) {
+    if (!(error instanceof UnreadableState)) throw error
+    logError('state', error, { event: 'SubagentStart', file })
+    return `${handed}\n\n${renderUnreadable({ ctx, task, file, reason: error.message })}`
+  }
+}
+
 /** Leave the state server the ticket of a call of one of its tools. */
 function ticketFor(input) {
   leaveTicket(harnessHome(), input.tool_use_id, {
@@ -85,8 +128,9 @@ try {
   const input = readHookInput()
   event = input.hook_event_name ?? null
   if (event === 'PreToolUse' && typeof input.tool_name === 'string' && input.tool_name.startsWith(TOOL_PREFIX)) ticketFor(input)
-  const additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : null
-  if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }))
+  if (event === 'PreToolUse' && input.tool_name === 'Agent') briefFor(input)
+  const additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : event === 'SubagentStart' ? subagentContext(input) : null
+  if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }))
 } catch (error) {
   logError('state', error, { event })
 }
