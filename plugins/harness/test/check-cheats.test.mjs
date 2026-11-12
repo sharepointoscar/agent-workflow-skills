@@ -480,6 +480,7 @@ test('the README tells a person where a run of the declared command counts, what
     'only `grantScope: "once"` is accepted until another value is seen and ruled on',
     'the source value of an "always allow" grant has not been seen, and such a grant must not count',
     'What the transcript records for an `agree` call a person approved at the prompt',
+    'the prompt of the `agree` that follows says so',
   ]) assert.ok(part.includes(said), `the README says: ${said}`)
   assert.ok(!part.includes('It is recognised after a `cd`'), 'the README no longer says that a run after any cd counts')
   // Settled by the owner on 2026-11-12: a variable in front makes it another command, so the README no longer says it counts.
