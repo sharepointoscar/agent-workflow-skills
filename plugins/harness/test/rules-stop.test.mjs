@@ -150,20 +150,28 @@ const personSettings = (box) => join(box.harnessHome, 'config.json')
 const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
 const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
 
-test('the end-of-turn rule set to `off` lets the turn end; set to `warn` it ends and the person is shown what was left', (t) => {
+test('the end-of-turn rule set to `off` in the root-owned file lets the turn end; set to `warn` there it ends and the person is shown what was left', (t) => {
+  // #17 moved both settings from the person-wide file to the root-owned one: only that file softens a rule (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
   write(join(repo, 'new.txt'))
 
-  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  writeRootFile(box, { rules: { 'uncommitted-files': 'off' } })
   assert.equal(endTurn(box, repo).silent, true, 'off: the turn ends and nothing is said')
 
-  set(personSettings(box), { rules: { 'uncommitted-files': 'warn' } })
+  writeRootFile(box, { rules: { 'uncommitted-files': 'warn' } })
   const warned = endTurn(box, repo)
   assert.equal(warned.sentBack, false, 'warn: the turn ends')
   assert.match(warned.toldPerson, /`uncommitted-files`/)
   assert.match(warned.toldPerson, /^\?\? new\.txt$/m, 'the person is shown the file')
   assert.match(warned.toldPerson, /set to warn/)
+
+  // The same `off` in the person-wide file holds nothing open: the turn is sent back, and the setting is named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  const ignored = endTurn(box, repo)
+  assert.equal(ignored.sentBack, true)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "uncommitted-files" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 
   set(personSettings(box), '{ "rules": { "uncommitted-files": "off" }')
   const broken = endTurn(box, repo)
@@ -194,8 +202,16 @@ test('when git does not answer at the end of a turn, the turn ends and the perso
   assert.match(bare.reason, /`bare-issue-number`/)
   assert.match(bare.toldPerson, /`uncommitted-files`.*git could not be asked/s)
 
-  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  // #17 moved the `off` from the person-wide file to the root-owned one: only that file switches a rule off.
+  writeRootFile(box, { rules: { 'uncommitted-files': 'off' } })
   assert.equal(endTurn(box, repo, { env: impatient }).silent, true, 'a rule that is off is not reported as unchecked')
+
+  // Switched off in the person-wide file, the rule is still on, and still reported as not checked.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  const stillOn = endTurn(box, repo, { env: impatient })
+  assert.equal(stillOn.silent, false)
+  assert.match(stillOn.toldPerson, /`uncommitted-files`.*git could not be asked/s, stillOn.toldPerson)
 })
 
 test('a turn whose last message says "fixed #12" is sent back once with that text; "fixed #12 · Title" ends', (t) => {
@@ -250,26 +266,42 @@ test('a turn that breaks both end-of-turn rules is sent back once, with both in 
   assert.match(both.reason, /^\?\? new\.txt$/m)
   assert.ok(both.reason.includes('#12 in "fixed #12"'))
 
-  // Ruling 6 moved this setting from the repository file to the person-wide one: only the person may soften a rule.
-  set(personSettings(box), { rules: { 'uncommitted-files': 'warn' } })
+  // Ruling 6 moved this setting from the repository file to the person-wide one, and #17 moved it to the root-owned file: only that file softens a rule.
+  writeRootFile(box, { rules: { 'uncommitted-files': 'warn' } })
   const mixed = endTurn(box, repo, { message: 'fixed #12' })
   assert.equal(mixed.sentBack, true, 'the rule still blocking holds the turn')
   assert.match(mixed.reason, /`bare-issue-number`[\s\S]*set to warn[\s\S]*`uncommitted-files`/, 'what holds the turn comes first, the warning after')
+
+  // Set to warn in the person-wide file, both rules hold the turn, files first, and the setting is named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'uncommitted-files': 'warn' } })
+  const ignored = endTurn(box, repo, { message: 'fixed #12' })
+  assert.match(ignored.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/)
+  assert.doesNotMatch(ignored.reason, /set to warn/)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "uncommitted-files" to "warn", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 })
 
-test('the bare-number rule set to `off` lets the turn end; set to `warn` it ends and the person is shown the text', (t) => {
+test('the bare-number rule set to `off` in the root-owned file lets the turn end; set to `warn` there it ends and the person is shown the text', (t) => {
+  // #17 moved both settings from the person-wide file to the root-owned one: only that file softens a rule (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
 
-  set(personSettings(box), { rules: { 'bare-issue-number': 'off' } })
+  writeRootFile(box, { rules: { 'bare-issue-number': 'off' } })
   assert.equal(endTurn(box, repo, { message: 'fixed #12' }).silent, true, 'off: the turn ends and nothing is said')
 
-  set(personSettings(box), { rules: { 'bare-issue-number': 'warn' } })
+  writeRootFile(box, { rules: { 'bare-issue-number': 'warn' } })
   const warned = endTurn(box, repo, { message: 'fixed #12' })
   assert.equal(warned.sentBack, false, 'warn: the turn ends')
   assert.match(warned.toldPerson, /`bare-issue-number`/)
   assert.ok(warned.toldPerson.includes('#12 in "fixed #12"'), 'the person is shown the offending text')
   assert.match(warned.toldPerson, /set to warn/)
+
+  // The same `off` in the person-wide file: the turn is sent back, and the setting is named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'bare-issue-number': 'off' } })
+  const ignored = endTurn(box, repo, { message: 'fixed #12' })
+  assert.equal(ignored.sentBack, true)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "bare-issue-number" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 })
 
 test('a stop that carries no last message ends the turn', (t) => {
@@ -284,7 +316,7 @@ test('a stop that carries no last message ends the turn', (t) => {
 })
 
 test('a repository cannot switch an end-of-turn rule off: the turn is still sent back, and the ignored setting is named', (t) => {
-  // Ruling 6: only the person-wide settings may soften a rule, at the end of a turn as at a tool call.
+  // Ruling 6, and #17: only the root-owned file may soften a rule, at the end of a turn as at a tool call.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
   set(repoSettings(repo), { rules: { 'bare-issue-number': 'off', 'uncommitted-files': 'warn' } })
@@ -295,6 +327,15 @@ test('a repository cannot switch an end-of-turn rule off: the turn is still sent
   assert.match(turn.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/, 'both rules still hold the turn')
   assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "bare-issue-number" to "off", which is softer than "block"`), turn.reason)
   assert.ok(turn.reason.includes(`${repoSettings(repo)} sets the rule "uncommitted-files" to "warn", which is softer than "block"`), turn.reason)
+  assert.ok(turn.reason.includes(softenedIn(rootFile(box), process.platform, 'rule')), `and where a rule is softened: ${turn.reason}`)
+
+  // Nor can the person-wide file.
+  set(repoSettings(repo), {})
+  set(personSettings(box), { rules: { 'bare-issue-number': 'off', 'uncommitted-files': 'warn' } })
+  const person = endTurn(box, repo, { message: 'fixed #12' })
+  assert.equal(person.sentBack, true)
+  assert.match(person.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/)
+  assert.ok(person.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "bare-issue-number" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), person.reason)
 })
 
 test('a turn still broken after it was sent back once ends, and the person is told each rule still broken and what was left', (t) => {
@@ -318,9 +359,15 @@ test('a turn still broken after it was sent back once ends, and the person is to
   assert.equal(subagent.sentBack, false)
   assert.match(subagent.toldPerson, /`uncommitted-files`[\s\S]*`bare-issue-number`/, 'a subagent that stops still broken is named the same way')
 
-  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  // #17 moved the `off` from the person-wide file to the root-owned one: only that file switches a rule off.
+  writeRootFile(box, { rules: { 'uncommitted-files': 'off' } })
   const one = endTurn(box, repo, { message: 'fixed #12', again: true })
   assert.doesNotMatch(one.toldPerson, /uncommitted-files/, 'a rule that is off is not named')
+  writeRootFile(box, {})
+
+  // Switched off in the person-wide file, the rule is still named.
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off' } })
+  assert.match(endTurn(box, repo, { message: 'fixed #12', again: true }).toldPerson, /`uncommitted-files`/, 'a person-wide off is no off')
   set(personSettings(box), {})
 
   commitAll(box, repo, 'new.txt', 'other.txt')
