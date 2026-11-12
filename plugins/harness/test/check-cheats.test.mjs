@@ -293,6 +293,49 @@ test('a person can rely on a blocked task starting over, and an agreed check bei
   assert.match(work.stop(DONE).sentBack, /The check is not agreed by a person: /)
 })
 
+test('a person asked to agree after an agent started a blocked check over, or replaced an agreed one, with no person approving it, is told so at the prompt: that the task was blocked, or which check was replaced, the check before beside the check now, and that approving starts it over', (t) => {
+  {
+    const { box, repo, work } = agreed(t)
+    work.edit('src/total.mjs').run(TEST, { ok: false })
+    assert.equal(stateOf(box, repo), 'blocked')
+    catchUp(box)
+    const restart = work.call('declare', CONTRACT, { person: 'absent' })
+    assert.match(replay(box, repo, 'declare', restart.toolUseId, CONTRACT), /declared again/)
+    assert.equal(stateOf(box, repo), 'proposed')
+    const { held } = callCheck(box, repo, 'agree', {}, { person: 'absent' })
+    assert.ok(held, 'agree is held for a person')
+    assert.doesNotMatch(held, /what "done" will mean for this task/, 'not the plain request to agree')
+    assert.match(held, /was started over with no person approving it/)
+    assert.match(held, /the task was blocked/)
+    assert.match(held, /The check before it was started over:/)
+    assert.match(held, /The check now, which you are asked to agree to:/)
+    assert.match(held, /Approving starts it over/)
+    assert.equal(callCheck(box, repo, 'agree').isError, false)
+    assert.equal(stateOf(box, repo), 'ready', 'approved with that in front of the person, the check starts over')
+  }
+  {
+    const { box, repo, work } = agreed(t)
+    const fewer = { ...CONTRACT, suite_command: 'npm run test:all', checks: CONTRACT.checks.slice(0, 1) }
+    const replace = work.call('declare', fewer, { person: 'absent' })
+    assert.match(replay(box, repo, 'declare', replace.toolUseId, fewer), /was replaced/)
+    const { held } = callCheck(box, repo, 'agree', {}, { person: 'absent' })
+    assert.doesNotMatch(held, /what "done" will mean for this task/)
+    assert.match(held, /replaced the check that was agreed before, with no person approving it/)
+    assert.match(held, /The check that was agreed before:[^]*"npm test"/)
+    assert.match(held, /The check that replaced it, which you are asked to agree to:[^]*"npm run test:all"/)
+    assert.match(held, /It has fewer: the check agreed before has 2 acceptance checks, and this one has 1\./)
+    assert.match(held, /Approving starts it over/)
+  }
+  {
+    const box = sandbox(t)
+    const repo = box.repo('shop', 'feat/14-proof')
+    assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+    const absent = callCheck(box, repo, 'agree', {}, { person: 'absent' })
+    replay(box, repo, 'agree', absent.toolUseId)
+    assert.match(callCheck(box, repo, 'agree', {}, { person: 'absent' }).held, /what "done" will mean for this task/, 'a replayed agree is asked for again plainly')
+  }
+})
+
 test('a person is not told a task is done on a result that something in front of the command made up: a failing command, a shell function, an alias, a trap or a changed PATH put before the declared test or the suite leaves its result unknown, never a red run and never a pass', (t) => {
   for (const line of [`false && ${TEST}`, `exit 1 && ${TEST}`, `node() { return 1; }; ${TEST}`, `function node { return 1; }; ${TEST}`, `export PATH=/nowhere; ${TEST}`, `ulimit -t 0; ${TEST}`]) {
     const { work } = agreed(t)
