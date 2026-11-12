@@ -1211,6 +1211,22 @@ What listing a command in a pin costs:
   file, so it cannot be compared to the pinned commit.
   A Git LFS checkout is one, so it does not meet a pin. The gate never starts the filter, and it
   still asks the remote, so a commit the remote does not hold is still refused.
+- **A checkout git converts files in.** Git can be told to change a file's bytes on their way in
+  and out of the repository: `ident` folds `$Id: … $` back to `$Id$`, `text`, `eol`, `crlf` and the
+  `core.autocrlf` setting turn CRLF line endings back to LF, and `working-tree-encoding` reads a
+  file kept in another encoding, such as UTF-16. An edit can hide in what git undoes: a script with
+  CRLF endings reads as the committed one, and a line that ends in a backslash no longer joins the
+  next. So once git finds nothing changed, every committed file is read a second time, as it is on
+  disk, and where one is not byte for byte the committed one,
+  the pinned command is held for a person.
+  The prompt reads `the checkout converts files: …`, names the file and what git is told to
+  convert it with, and gives the reason: a conversion can undo an edit,
+  so it cannot be compared to the pinned commit.
+  Where no byte changes, nothing is held: with `* text=auto` and every file as committed, the
+  checkout meets the pin. A checkout git wrote converted does not:
+  `core.autocrlf=true` or `eol=crlf` writes CRLF endings, and `ident` writes the file's blob id
+  into `$Id$`. The gate still asks the remote,
+  so a commit the remote does not hold is still refused.
 
 **A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
 A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
@@ -1457,6 +1473,9 @@ What the gates do not see:
   With nothing pinned, a filter git runs on a file also counts: a `filter.<name>.clean` command,
   picked for a file by `.git/info/attributes`, by the file `core.attributesFile` names, or by a
   `.gitattributes`, that hands git the committed bytes makes an edited file read as unchanged.
+  With nothing pinned, a conversion git is told to make counts too, once the edit is staged: a
+  script given CRLF endings under `text` or `core.autocrlf`, or an edit inside `$Id: … $` under
+  `ident`, then `git add`, reads as unchanged.
 - **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
   hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
   `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
