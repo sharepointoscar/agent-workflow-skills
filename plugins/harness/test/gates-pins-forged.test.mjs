@@ -505,9 +505,12 @@ test("under a pin, nothing uncommitted is judged on an index the gate builds fro
     assert.equal(answer.silent, true, `${what} -> ${answer.reason}`)
   }
   const putBack = () => {
-    box.git(repo, 'update-index', '--no-skip-worktree', '--no-assume-unchanged', 'scripts/deploy.sh')
+    // One flag a call: given both, git clears only the last.
+    box.git(repo, 'update-index', '--no-skip-worktree', 'scripts/deploy.sh')
+    box.git(repo, 'update-index', '--no-assume-unchanged', 'scripts/deploy.sh')
     box.git(repo, 'checkout', '-q', '--', '.')
-    box.git(repo, 'clean', '-q', '-f', '-d')
+    // Every new file goes, those the checkout's own exclude files hide as well.
+    box.git(repo, 'clean', '-q', '-f', '-d', '-x')
   }
 
   appendFileSync(script, 'echo "and something nobody reviewed"\n')
@@ -530,12 +533,17 @@ test("under a pin, nothing uncommitted is judged on an index the gate builds fro
   utimesSync(script, then, then)
   box.git(repo, 'update-index', '-q', '--refresh')
   const size = statSync(script).size
-  writeFileSync(script, readFileSync(script, 'utf8').replace('deployed', 'DEPLOYED'))
+  const before = readFileSync(script, 'utf8')
+  writeFileSync(script, before.replace('deployed', 'DEPLOYED'))
   utimesSync(script, then, then)
   assert.equal(statSync(script).size, size, 'the same number of bytes')
   assert.equal(box.git(repo, 'status', '--porcelain'), '', 'the checkout itself says nothing is changed')
   dirty('an edit of the same size with its time put back', 'scripts/deploy.sh')
+  writeFileSync(script, before) // the checkout's own git takes the edit for unchanged, so it would not put it back
+  box.git(repo, 'config', '--unset', 'core.trustctime')
+  box.git(repo, 'config', '--unset', 'core.checkStat')
   putBack()
+  clean('put back, it runs')
 
   write(join(repo, 'scripts', 'helper.sh'), 'echo helper\n')
   appendFileSync(join(repo, '.git', 'info', 'exclude'), 'scripts/helper.sh\n')
@@ -548,6 +556,7 @@ test("under a pin, nothing uncommitted is judged on an index the gate builds fro
   box.git(repo, 'config', 'core.excludesFile', excludes)
   write(join(repo, 'notes.txt'), 'new\n')
   dirty('a new file `core.excludesFile` hides', 'notes.txt')
+  box.git(repo, 'config', '--unset', 'core.excludesFile')
   putBack()
 
   // A `.gitignore` nobody committed, in a folder that holds committed files, hiding a new file there and itself.
