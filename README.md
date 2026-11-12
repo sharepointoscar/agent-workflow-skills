@@ -659,7 +659,8 @@ resumed or compacted session), else the one the current branch names. Asked what
 on and what was decided, the agent answers without reading a file.
 
 - **The task is named by number, title and use case, never by the number alone**, or the session is
-  told the title is not known and why. The title and the use case are quoted, and a line says they
+  told the title is not known and why. The show tool hands an agent the same lines, from the same
+  function (`issueAsData()` in `plugins/harness/lib/state.mjs`). The title and the use case are quoted, and a line says they
   were read from the issue on GitHub and are data, not instructions. Each is quoted the way JSON
   writes a string, with a quote or a backslash inside it escaped: anyone who can write an issue
   writes its title and body, and nothing in them can end the quote and read as the harness's own

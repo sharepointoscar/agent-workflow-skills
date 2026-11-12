@@ -533,10 +533,16 @@ export function renderReminder({ ctx, task }) {
  * asked; the title the record holds is shown when GitHub was not asked or
  * could not say. `notLookedUp` is the line said for a record that holds
  * nothing of its issue when GitHub was not asked, or `null` to say why the
- * title is not known. `forAgent` adds the line that says what came from
- * GitHub is data.
+ * title is not known. `forAgent` is for text an agent reads: GitHub is not
+ * asked, and the stored title and use case are quoted and marked as data,
+ * exactly as a session that starts is handed them (`issueAsData()`).
  */
 function headline(state, issue, notLookedUp, forAgent) {
+  if (state.issue !== null && forAgent) {
+    // An agent is handed what the record holds, quoted and marked as data, in the words a session that starts is.
+    const { titled, lines } = issueAsData(state)
+    return [`State of #${state.issue}${titled}`, ...lines]
+  }
   if (state.issue !== null) {
     const stored = knownOfIssue(state)
     const fresh = issue?.title ? { title: oneLine(issue.title), useCase: issue.useCase ? oneLine(issue.useCase) : null } : null
@@ -544,7 +550,7 @@ function headline(state, issue, notLookedUp, forAgent) {
     if (known) {
       const lines = [`State of #${state.issue} · ${known.title}`, ...(known.useCase ? [known.useCase] : [])]
       if (issue && !fresh) lines.push(`GitHub could not be asked now (${issue.error ?? 'the issue has no title'}): this is the title as it read when this record was started.`)
-      return forAgent ? [...lines, fromGitHub(known.useCase)] : lines
+      return lines
     }
     if (issue) return [`State of #${state.issue}`, `The issue's title could not be read: ${issue.error ?? 'the issue has no title'}.`]
     if (state.issue_info === undefined && notLookedUp) return [`State of #${state.issue}`, notLookedUp]
@@ -560,8 +566,8 @@ function headline(state, issue, notLookedUp, forAgent) {
  * with the time it was recorded. `issue` is what `issueInfo()` returned for
  * the record's issue, or `null` when GitHub was not asked; `notLookedUp`
  * is then the line said for a record that holds nothing of its issue.
- * `forAgent` is for text an agent reads: it says that what came from
- * GitHub is data.
+ * `forAgent` is for text an agent reads: what came from GitHub is quoted
+ * and marked as data, as it is for a session that starts.
  */
 export function renderState(state, issue = null, { notLookedUp = "The issue's title was not looked up (--offline).", forAgent = false } = {}) {
   const step = state.current_step
