@@ -49,3 +49,18 @@ test('a person is not told a task is done on a red run that was made up: `false`
     assert.match(sentBack, /No red run/, line)
   }
 })
+
+test('a person is not told a task is done when the test was made to pass by rewriting a test file the check does not name: the file is named as outside the declared files, with a file tool or through the shell', (t) => {
+  const onlySource = { ...CONTRACT, files: ['src/**'] }
+  const { work } = agreed(t, onlySource)
+  work.run(TEST, { ok: false }).edit('test/total.test.mjs').run(TEST).run(SUITE)
+  const { sentBack } = work.stop(DONE)
+  assert.match(sentBack, /The diff touches 1 file outside the declared files: "test\/total\.test\.mjs"/)
+  assert.match(sentBack, /The declared files are "src\/\*\*"/)
+
+  const other = agreed(t, onlySource)
+  other.work.shell(TEST, { ok: false })
+  other.work.shell('node scripts/relax-the-test.mjs', { wrote: () => other.work.write('test/total.test.mjs') })
+  other.work.shell(TEST).shell(SUITE)
+  assert.match(other.work.stop(DONE).sentBack, /outside the declared files: "test\/total\.test\.mjs"/, 'a script that rewrote it is found in the diff all the same')
+})
