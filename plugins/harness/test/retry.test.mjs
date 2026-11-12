@@ -244,18 +244,19 @@ test('the same command line in another directory is another command, with a coun
   assert.match(fourth.reason, /3 identical attempts at this command have failed/)
 })
 
-test('a person sets the limit in one line of their settings, and raising it lets a stopped command run again', (t) => {
+test('a person sets the limit in one line of the root-owned file, and raising it there lets a stopped command run again; the person-wide file can lower it and never raise it', (t) => {
+  // #17 moved the raise from the person-wide file to the root-owned one: only that file raises the limit (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
   const session = claude(box, repo)
-  settings(personFile(box), { retry: { limit: 5 } })
+  writeRootFile(box, { retry: { limit: 5 } })
 
   failing(session, 'ls /nonexistent', 5)
   const sixth = session.bash('ls /nonexistent')
   assert.equal(sixth.refused, true, 'five failures are allowed, and the sixth attempt is refused')
   assert.match(sixth.reason, /5 identical attempts at this command have failed in this session, and the limit is 5/)
 
-  settings(personFile(box), { retry: { limit: 6 } })
+  writeRootFile(box, { retry: { limit: 6 } })
   failing(session, 'ls /nonexistent', 1)
   assert.match(session.bash('ls /nonexistent').reason, /6 identical attempts .* the limit is 6/, 'the settings are read each time, so the new limit holds at once')
 
@@ -263,6 +264,15 @@ test('a person sets the limit in one line of their settings, and raising it lets
   const lowered = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000003' })
   failing(lowered, 'ls /nonexistent', 2)
   assert.match(lowered.bash('ls /nonexistent').reason, /2 identical attempts .* the limit is 2/, 'a person may lower it as well')
+
+  // The same raise in the person-wide file is ignored, and named with the root-owned file.
+  writeRootFile(box, {})
+  settings(personFile(box), { retry: { limit: 5 } })
+  const raised = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000004' })
+  failing(raised, 'ls /nonexistent', 3)
+  const fourth = raised.bash('ls /nonexistent')
+  assert.match(fourth.reason, /3 identical attempts .* the limit is 3/, 'five in the person-wide file raises nothing')
+  assert.ok(fourth.reason.includes(`${personFile(box)} sets "retry.limit" to 5. The person-wide settings can lower the limit, and never raise it or switch it off, so the limit stays at 3. ${softenedIn(rootFile(box), process.platform, 'retry')}`), fourth.reason)
 })
 
 test('a repository can lower the limit for itself, and can never raise it or switch it off', (t) => {
@@ -296,23 +306,34 @@ test('a repository can lower the limit for itself, and can never raise it or swi
   failing(claude(box, plain), 'ls /nonexistent', 3)
   assert.match(claude(box, plain).bash('ls /nonexistent').reason, /the limit is 3/, "another repository does not see either file")
 
-  // Measured against what the person set, not against the default.
-  settings(personFile(box), { retry: { limit: 5 } })
+  // Measured against what the root-owned file set, not against the default (#17 moved the five there from the person-wide file).
+  writeRootFile(box, { retry: { limit: 5 } })
   settings(repoFile(loose), { retry: { limit: 4 } })
   failing(inLoose, 'ls /nonexistent', 1)
-  assert.match(inLoose.bash('ls /nonexistent').reason, /4 identical attempts .* the limit is 4/, 'four is lower than the five the person set')
+  assert.match(inLoose.bash('ls /nonexistent').reason, /4 identical attempts .* the limit is 4/, 'four is lower than the five the root-owned file set')
   settings(repoFile(loose), { retry: { limit: 6 } })
   failing(inLoose, 'ls /nonexistent', 1)
   const capped = inLoose.bash('ls /nonexistent')
   assert.match(capped.reason, /5 identical attempts .* the limit is 5/, 'six is higher, so five holds')
   assert.match(capped.reason, /so the limit stays at 5\./)
+
+  // Five in the person-wide file is no raise to measure against: the default holds, and both raises are named.
+  writeRootFile(box, {})
+  settings(personFile(box), { retry: { limit: 5 } })
+  const inFresh = claude(box, loose, { sessionId: 'cccccccc-0000-4000-8000-000000000005' })
+  failing(inFresh, 'ls /nonexistent', 3)
+  const held = inFresh.bash('ls /nonexistent')
+  assert.match(held.reason, /3 identical attempts .* the limit is 3/)
+  assert.ok(held.reason.includes(`${personFile(box)} sets "retry.limit" to 5. The person-wide settings can lower the limit`), held.reason)
+  assert.ok(held.reason.includes(`${repoFile(loose)} sets "retry.limit" to 6. A repository's settings can lower the limit`), held.reason)
 })
 
-test('a person can switch the limit off for themselves, and a repository can still set one of its own', (t) => {
+test('a person can switch the limit off in the root-owned file, and a repository can still set one of its own; switched off in the person-wide file, it still holds', (t) => {
+  // #17 moved the switch from the person-wide file to the root-owned one: only that file switches the limit off (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
   const careful = box.repo('careful', 'feat/9-retry')
-  settings(personFile(box), { retry: { limit: 'off' } })
+  writeRootFile(box, { retry: { limit: 'off' } })
   settings(repoFile(careful), { retry: { limit: 2 } })
 
   failing(claude(box, repo), 'ls /nonexistent', 6)
@@ -320,6 +341,15 @@ test('a person can switch the limit off for themselves, and a repository can sti
   const inCareful = claude(box, careful)
   failing(inCareful, 'ls /nonexistent', 2)
   assert.match(inCareful.bash('ls /nonexistent').reason, /2 identical attempts .* the limit is 2/, 'a repository may be stricter than the person')
+
+  // The same switch in the person-wide file is ignored, and named with the root-owned file.
+  writeRootFile(box, {})
+  settings(personFile(box), { retry: { limit: 'off' } })
+  const inShop = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000006' })
+  failing(inShop, 'ls /nonexistent', 3)
+  const fourth = inShop.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'switched off in the person-wide file, the limit of three still holds')
+  assert.ok(fourth.reason.includes(`${personFile(box)} sets "retry.limit" to "off". The person-wide settings can lower the limit, and never raise it or switch it off, so the limit stays at 3. ${softenedIn(rootFile(box), process.platform, 'retry')}`), fourth.reason)
 })
 
 test('a limit that cannot be used never loosens anything: the limit that held before still holds, and the refusal says what is wrong', (t) => {
@@ -355,8 +385,9 @@ test('a limit that cannot be used never loosens anything: the limit that held be
   assert.equal(broken.refused, true, 'a settings file that is not JSON switches nothing off')
   assert.match(broken.reason, /is not valid JSON/)
 
-  // In a repository's file too, and there the person's own limit is what holds.
-  settings(person, { retry: { limit: 4 } })
+  // In a repository's file too, and there the root-owned file's limit is what holds (#17 moved the four there from the person-wide file).
+  settings(person, {})
+  writeRootFile(box, { retry: { limit: 4 } })
   settings(repoFile(repo), { retry: { limit: 0 } })
   failing(session, 'ls /nonexistent', 1)
   const fifth = session.bash('ls /nonexistent')

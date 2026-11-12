@@ -14,8 +14,9 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { sandboxedHook } from './root-owned.mjs'
+import { rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
 /** The retry hook as the tests start it: the function `hooks/retry.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
 const RETRY_HOOK = sandboxedHook('retry', ['lib', 'retry-hook.mjs'], 'retryHook')
@@ -641,7 +642,8 @@ test('an agent whose command has failed ten times in a row is stopped and sent t
   assert.deepEqual(logged(box), [], 'none of it was an error, and the older record was not started again')
 })
 
-test('a person sets the backstop in one line of their settings or switches it off, and a repository can lower it for itself and never raise it or switch it off: a backstop that cannot be used never loosens anything, and the refusal says what is wrong', (t) => {
+test('a person lowers the backstop in one line of their settings and switches it off only in the root-owned file, and a repository can lower it for itself and never raise it or switch it off: a backstop that cannot be used never loosens anything, and the refusal says what is wrong', (t) => {
+  // #17 moved switching the backstop and the limit off from the person-wide file to the root-owned one (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
   const person = join(box.harnessHome, 'config.json')
@@ -662,13 +664,22 @@ test('a person sets the backstop in one line of their settings or switches it of
   assert.equal(afterDifferent(3), null, 'the person set four: three failures are let through')
   assert.match(afterDifferent(4) ?? 'let through', /failed 4 times in a row in this session, and the backstop is 4, so it is not tried again\. The errors were not all the same, which is why the limit of 3 identical attempts did not stop it\./)
 
-  settings(person, { retry: { backstop: 'off' } })
+  settings(person, {})
+  writeRootFile(box, { retry: { backstop: 'off' } })
   assert.equal(afterDifferent(25), null, 'switched off, it stops nothing')
-  settings(person, { retry: { limit: 'off', backstop: 'off' } })
+  writeRootFile(box, { retry: { limit: 'off', backstop: 'off' } })
   assert.equal(afterDifferent(25), null, 'with both switched off nothing is stopped')
 
+  // Switched off in the person-wide file, it still stops the command at ten, and the refusal names the root-owned file.
+  writeRootFile(box, {})
+  settings(person, { retry: { backstop: 'off' } })
+  const unswitched = afterDifferent(10) ?? 'let through'
+  assert.match(unswitched, /failed 10 times in a row in this session, and the backstop is 10/, 'the person-wide file cannot switch the backstop off')
+  assert.ok(unswitched.includes(`${person} sets "retry.backstop" to "off". The person-wide settings can lower the backstop, and never raise it or switch it off, so the backstop stays at 10. ${softenedIn(rootFile(box), process.platform, 'retry')}`), unswitched)
+
   // A repository can lower it, and can never raise it or switch it off.
-  settings(person, { retry: { limit: 'off' } })
+  settings(person, {})
+  writeRootFile(box, { retry: { limit: 'off' } })
   settings(repoFile, { retry: { backstop: 2 } })
   assert.match(afterDifferent(2) ?? 'let through', /failed 2 times in a row in this session, and the backstop is 2, so it is not tried again\. The errors were not all the same\.\n/, 'lowered to two; with the limit switched off the refusal does not name one')
   for (const asked of [20, 'off']) {
