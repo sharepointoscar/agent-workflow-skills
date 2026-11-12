@@ -289,3 +289,23 @@ test("the README says, beside the other limits of a pin, what Bear's ruling of 2
   assert.doesNotMatch(unseen, /A filter that hands git the committed bytes makes an edited file read as\s+unchanged, and the pinned command runs with the edit/)
   said(unseen, 'With nothing pinned, a filter', 'what a filter still hides')
 })
+
+test("the README says, beside the other limits of a pin, exactly which conversions hold a checkout under a pin (the orchestrator, under Bear's ruling of 2026-11-12 on #16 · [Task] Only a root-owned file can soften an approval gate): `ident`, `text`, `eol`, `crlf`, `working-tree-encoding` and `core.autocrlf`, only where a file on disk is not byte for byte the committed one, in the words the hook uses", () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const unseen = PART.slice(PART.indexOf('\nWhat the gates do not see:\n'), PART.indexOf('\nThings that look wrong and aren\'t:\n'))
+  const pinning = PART.slice(PART.indexOf('\n**Pinning production.**'), PART.indexOf('\n**Changing a gate.**'))
+  const limits = pinning.slice(pinning.indexOf('\nWhat listing a command in a pin costs:\n'))
+  const said = (text, words, what) => assert.ok(text.includes(words), `${what}: "${words}"`)
+
+  const start = limits.indexOf('\n- **A checkout git converts files in.**')
+  assert.ok(start !== -1, 'a limit of its own, beside the others')
+  const after = limits.slice(start + 1).search(/\n(?:- |\n)/)
+  const bullet = limits.slice(start, after === -1 ? undefined : start + 1 + after)
+  for (const words of ['the checkout converts files', 'so it cannot be compared to the pinned commit']) {
+    said(bullet, words, 'the README quotes the hook')
+    said(production, words, 'as the production gate says it')
+  }
+  for (const words of ['`ident`', '`text`', '`eol`', '`crlf`', '`working-tree-encoding`', '`core.autocrlf`']) said(bullet, words, 'each conversion that holds a checkout')
+  for (const words of ['byte for byte', '`* text=auto`', 'held for a person', 'a second time', 'still refused']) said(bullet, words, 'when it holds, when it does not, and what it costs')
+  said(unseen, 'With nothing pinned, a conversion', 'what a conversion still hides')
+})
