@@ -12,9 +12,51 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { homedir } from 'node:os'
-import { sep } from 'node:path'
-import { ROOT_SETTINGS_FILE, rootSettingsFile } from '../lib/gates/root-settings.mjs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile } from '../lib/gates/root-settings.mjs'
+
+/** What the system says of a file root owns, asked from another account: the one thing a test cannot make for real. */
+const ROOT_OWNS = () => ({ uid: 0, writable: false })
+/** The same, with the answer for one path replaced. */
+const except = (path, answer) => (stats, asked) => (asked === path ? { ...ROOT_OWNS(), ...answer } : ROOT_OWNS())
+
+/**
+ * A folder and a settings file in it, as `sudo` would leave them: the folder
+ * `755`, the file `644`. The modes are real; who owns them is said by the
+ * reader a test hands in.
+ */
+function rootOwned(t, value = { gates: { 'pr-merge': 'off' } }) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'harness-root-')))
+  t.after(() => {
+    try {
+      chmodSync(join(base, 'ClaudeCode'), 0o755)
+      chmodSync(join(base, 'ClaudeCode', 'harness.json'), 0o644)
+    } catch {
+      // a test may have replaced either with something that has no mode to set
+    }
+    rmSync(base, { recursive: true, force: true })
+  })
+  const folder = join(base, 'ClaudeCode')
+  const file = join(folder, 'harness.json')
+  mkdirSync(folder)
+  chmodSync(folder, 0o755)
+  writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
+  chmodSync(file, 0o644)
+  return { base, folder, file }
+}
+
+/** Assert that `read` is a file that was ignored, for the one reason `why`. */
+function ignored(read, file, why, message) {
+  assert.equal(read.counts, false, `${message}: it does not count`)
+  assert.deepEqual(read.gates, {}, `${message}: nothing in it is read`)
+  assert.equal(read.present, true, `${message}: it is known to be there`)
+  assert.equal(read.problems.length, 1, `${message}: one sentence says why: ${JSON.stringify(read.problems)}`)
+  assert.ok(read.problems[0].includes(file), `${message}: the sentence names the file: ${read.problems[0]}`)
+  assert.match(read.problems[0], why, message)
+  assert.match(read.problems[0], /ignored/, message)
+}
 
 test("the one file that can soften a gate is beside Claude Code's managed settings, outside the home folder: on macOS and Linux it has one fixed place, and on any other system there is none", () => {
   // The folders are the ones Claude Code's documentation gives for `managed-settings.json`.
@@ -29,5 +71,116 @@ test("the one file that can soften a gate is beside Claude Code's managed settin
   assert.equal(ROOT_SETTINGS_FILE, rootSettingsFile(process.platform), 'the hook reads the place of the system it runs on')
   if (ROOT_SETTINGS_FILE !== null) {
     assert.ok(!ROOT_SETTINGS_FILE.startsWith(homedir() + sep), 'which is not under the home folder of the account the agent runs as')
+  }
+})
+
+test('a file root owns, in a folder root owns, that nobody else can write, counts, and a file that is not there is no mistake', (t) => {
+  const { folder, file } = rootOwned(t, { gates: { 'pr-merge': 'off', 'push-default-branch': 'ask' } })
+
+  const read = readRootSettings(file, ROOT_OWNS)
+  assert.equal(read.counts, true)
+  assert.equal(read.present, true)
+  assert.equal(read.file, file)
+  assert.deepEqual(read.gates, { 'pr-merge': 'off', 'push-default-branch': 'ask' }, 'what it holds is read')
+  assert.deepEqual(read.problems, [], 'and there is nothing to say about it')
+
+  // A file with no `gates` softens nothing and is no mistake.
+  writeFileSync(file, '{}')
+  assert.deepEqual({ ...readRootSettings(file, ROOT_OWNS) }, { file, present: true, counts: true, gates: {}, problems: [] })
+
+  // Not there: most people never make one.
+  rmSync(file)
+  assert.deepEqual({ ...readRootSettings(file, ROOT_OWNS) }, { file, present: false, counts: false, gates: {}, problems: [] }, 'no file')
+  rmSync(folder, { recursive: true })
+  assert.deepEqual({ ...readRootSettings(file, ROOT_OWNS) }, { file, present: false, counts: false, gates: {}, problems: [] }, 'no folder')
+
+  // A system with no such file: nothing is looked for.
+  assert.deepEqual({ ...readRootSettings(null, ROOT_OWNS) }, { file: null, present: false, counts: false, gates: {}, problems: [] })
+})
+
+test('a file the account the agent runs as could have written is ignored and named: not owned by root, in a folder not owned by root, or writable by that account', (t) => {
+  const { folder, file } = rootOwned(t)
+
+  ignored(readRootSettings(file, except(file, { uid: 501 })), file, /is owned by uid 501, not by root/, 'the file belongs to another account')
+  ignored(readRootSettings(file, except(folder, { uid: 501 })), file, /its folder .* is owned by uid 501, not by root/, 'the folder belongs to another account')
+  // Root owns it, and this account can write it all the same: the session runs as root, or was granted the right some other way.
+  ignored(readRootSettings(file, except(file, { writable: true })), file, /can be written by the account this session runs as/, 'the file can be written from here')
+  ignored(readRootSettings(file, except(folder, { writable: true })), file, /its folder .* can be written by the account this session runs as/, 'the folder can be written from here')
+
+  // With nobody saying otherwise, the system is asked, and a file this test made is not root's.
+  const asked = readRootSettings(file)
+  assert.equal(asked.counts, false, 'the file this test wrote softens nothing')
+  assert.deepEqual(asked.gates, {})
+  assert.equal(asked.problems.length, 1)
+  assert.match(asked.problems[0], /not by root|can be written by the account this session runs as/)
+})
+
+test('a file that its group or anyone else can write is ignored and named, and so is one in a folder they can write', (t) => {
+  const { folder, file } = rootOwned(t)
+
+  // `sudo chmod o+w` on the file, and `g+w`.
+  chmodSync(file, 0o646)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /can be written by its group or by others \(mode 646\)/, 'others can write the file')
+  chmodSync(file, 0o664)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /can be written by its group or by others \(mode 664\)/, 'its group can write the file')
+  chmodSync(file, 0o644)
+  assert.equal(readRootSettings(file, ROOT_OWNS).counts, true, 'put right, it counts again')
+
+  // A folder others can write is a folder in which the file can be swapped for another.
+  chmodSync(folder, 0o757)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /its folder .* can be written by its group or by others \(mode 757\)/, 'others can write the folder')
+  chmodSync(folder, 0o775)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /its folder .* can be written by its group or by others \(mode 775\)/, 'its group can write the folder')
+  chmodSync(folder, 0o755)
+  assert.equal(readRootSettings(file, ROOT_OWNS).counts, true)
+
+  // Stricter than it has to be is fine, as long as this account can still read it.
+  chmodSync(file, 0o444)
+  assert.equal(readRootSettings(file, ROOT_OWNS).counts, true, 'read-only for everyone')
+})
+
+test('a link is not the file: a link where the file should be, and a link where its folder should be, are ignored and named', (t) => {
+  const { base, folder, file } = rootOwned(t)
+  const elsewhere = join(base, 'elsewhere')
+  mkdirSync(elsewhere)
+  chmodSync(elsewhere, 0o755)
+  writeFileSync(join(elsewhere, 'harness.json'), JSON.stringify({ gates: { 'pr-merge': 'off' } }))
+  chmodSync(join(elsewhere, 'harness.json'), 0o644)
+
+  // The file is a link to a file that would itself count.
+  rmSync(file)
+  symlinkSync(join(elsewhere, 'harness.json'), file)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is a link, not a file of its own/, 'a link to a file')
+
+  // Something that is not a file at all.
+  rmSync(file)
+  mkdirSync(file)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is not a regular file/, 'a folder where the file should be')
+
+  // The folder is a link to a folder that would itself count.
+  rmSync(folder, { recursive: true })
+  symlinkSync(elsewhere, folder)
+  ignored(readRootSettings(file, ROOT_OWNS), file, /its folder .* is a link, not a folder of its own/, 'a link to a folder')
+})
+
+test('a root-owned file that cannot be used is ignored and named, never half read: not JSON, not an object, `gates` not an object, too large, not readable', (t) => {
+  const { file } = rootOwned(t)
+
+  writeFileSync(file, '{ "gates": { "pr-merge": "off" ')
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is not valid JSON/, 'cut short')
+  writeFileSync(file, '')
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is not valid JSON/, 'empty')
+  writeFileSync(file, '["pr-merge"]')
+  ignored(readRootSettings(file, ROOT_OWNS), file, /does not hold a JSON object/, 'a list')
+  writeFileSync(file, JSON.stringify({ gates: 'off' }))
+  ignored(readRootSettings(file, ROOT_OWNS), file, /`gates` in .* is not an object/, '`gates` is a word')
+  writeFileSync(file, JSON.stringify({ gates: { 'pr-merge': 'off' }, pad: 'x'.repeat(2 * 1024 * 1024) }))
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is larger than/, 'megabytes of it')
+
+  // Root can read anything, so this part says nothing when the tests themselves run as root.
+  if (process.getuid() !== 0) {
+    writeFileSync(file, JSON.stringify({ gates: { 'pr-merge': 'off' } }))
+    chmodSync(file, 0o000)
+    ignored(readRootSettings(file, ROOT_OWNS), file, /could not be read \(EACCES\)/, 'root kept it to itself')
   }
 })
