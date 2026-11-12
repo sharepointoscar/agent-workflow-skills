@@ -118,7 +118,7 @@ export function personApproval(transcripts, id, { tools, toolsSaid, did, where }
   if (source === 'config') return not(`the transcript records the tool call ${id} as let through by the settings (${LET_THROUGH_BY[decided.reasonType] ?? `reason ${quoted(String(decided.reasonType ?? 'not given'))}`}), not by a person at the prompt`)
   if (!source || !source.startsWith(PERSON) || source === PERSON_REFUSED) return not(`the transcript records the tool call ${id} as let through by ${quoted(String(source ?? 'nothing named'))}, not by a person at the prompt`)
   if (decided.grantScope !== ONE_CALL) return not(`the transcript records the tool call ${id} as approved by a person with ${typeof decided.grantScope === 'string' ? `grantScope ${quoted(decided.grantScope)}` : 'no grantScope'}, and only an approval of that one call (grantScope "once") counts until another grant is seen and ruled on`)
-  return { counts: true, why: null, tool: call.name }
+  return { counts: true, why: null, tool: call.name, input: call.input ?? null }
 }
 
 /** What is missing for the builder's "done", in the order it is said: `{ code, text }` each. */

@@ -14,6 +14,7 @@ import { changedSince } from './check-tree.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
 import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
+import { oneLine } from './state.mjs'
 import { issueFromBranch } from './task.mjs'
 
 /**
@@ -82,7 +83,7 @@ export function liveStatus(node, root) {
   const reopens = lastRun(node).reopens ?? []
   let unproven = null
   for (const reopen of [...reopens].reverse()) {
-    const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
+    const approval = reopenApproval(reopen, node)
     if (approval.counts) return { state: 'reopened', changed: [], lost: false, reopen, unproven: null }
     unproven ??= { at: reopen.at, why: approval.why }
   }
@@ -103,6 +104,22 @@ export function approvedByPerson(stamp, tool, did) {
   if (typeof id !== 'string' || !id) return { counts: false, why: 'it names no tool call, so no transcript can show that a person approved it' }
   const transcripts = typeof stamp.transcript_path === 'string' && stamp.transcript_path ? [{ session_id: stamp.session_id ?? null, path: stamp.transcript_path }] : []
   return personApproval(transcripts, id, { tools: [tool], toolsSaid: `the ${tool} tool`, did, where: 'the transcript of the agent that made it' })
+}
+
+/**
+ * Whether the reopen recorded on `node` counts: `approvedByPerson()`, and the
+ * call the person approved is the reopen of this very node, with the reason
+ * recorded with it. The stamp is only read off the graph file, so the
+ * transcript says which task the person agreed to reopen, and why.
+ */
+function reopenApproval(reopen, node) {
+  const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
+  if (!approval.counts) return approval
+  const asked = approval.input?.node
+  if (asked !== node.issue) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${Number.isInteger(asked) ? `#${asked}` : 'no task'}, not #${node.issue}` }
+  const reason = typeof approval.input?.reason === 'string' ? oneLine(approval.input.reason) : null
+  if (reason !== reopen.reason) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved gave another reason than the one recorded with this reopen` }
+  return approval
 }
 
 /** Whether a person closed the graph `record`: its last close counts (`approvedByPerson()`). */
