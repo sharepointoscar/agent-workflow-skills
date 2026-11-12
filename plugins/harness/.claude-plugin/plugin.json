@@ -19,6 +19,10 @@
     "graph": {
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs"]
+    },
+    "lessons": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/servers/lessons.mjs"]
     }
   },
   "commands": {
