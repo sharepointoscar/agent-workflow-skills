@@ -113,6 +113,18 @@ function glob(value, at) {
 }
 
 /**
+ * The patterns of a `files` argument, checked and each on one line, with
+ * none twice: paths from the top of the repository, at least one and at most
+ * `FILES_MAX`. Throws `RefusedContract`. The task graph checks the files a
+ * node owns with it too, so a pattern means one thing everywhere.
+ */
+export function filePatterns(value) {
+  if (!Array.isArray(value) || !value.length) throw new RefusedContract('`files` is the list of files the diff may touch, as paths or patterns from the top of the repository (src/**, README.md), and it holds at least one.')
+  if (value.length > FILES_MAX) throw new RefusedContract(`\`files\` holds ${value.length} patterns, and at most ${FILES_MAX} are kept.`)
+  return [...new Set(value.map(glob))]
+}
+
+/**
  * The contract in the arguments of a `declare` call, checked and with every
  * text on one line. Throws `RefusedContract`.
  */
@@ -120,9 +132,7 @@ export function checkContract(args) {
   const test_command = command('test_command', args.test_command)
   const suite_command = command('suite_command', args.suite_command)
 
-  if (!Array.isArray(args.files) || !args.files.length) throw new RefusedContract('`files` is the list of files the diff may touch, as paths or patterns from the top of the repository (src/**, README.md), and it holds at least one.')
-  if (args.files.length > FILES_MAX) throw new RefusedContract(`\`files\` holds ${args.files.length} patterns, and at most ${FILES_MAX} are kept.`)
-  const files = [...new Set(args.files.map(glob))]
+  const files = filePatterns(args.files)
 
   if (!Array.isArray(args.checks) || !args.checks.length) throw new RefusedContract('`checks` is the list of acceptance checks as a person would observe them, each with an `id`, an `action` and an `observation`, and it holds at least one.')
   if (args.checks.length > CHECKS_MAX) throw new RefusedContract(`\`checks\` holds ${args.checks.length} checks, and at most ${CHECKS_MAX} are kept.`)
