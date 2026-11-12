@@ -213,3 +213,39 @@ test('a pinned command is stopped however the line reaches it: through `env`, `c
   assert.equal(decide(box, repo, './scripts/deploy.sh staging').silent, true, 'and another command is not the pinned one')
 })
 
+test("which pin a checkout falls under is the remote its `origin` names, however that address is written, and no other remote of the checkout counts: a second remote on the pinned address does not put a copy under the pin", (t) => {
+  const box = sandbox(t)
+  const { repo, origin, key } = pinned(box)
+
+  // The same remote, written another way: the genuine checkout still runs.
+  for (const address of [origin, `${origin}/`, `${origin}//`, `file://${origin}`, `file://${origin}/`, `file://localhost${origin}`]) {
+    box.git(repo, 'remote', 'set-url', 'origin', address)
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.silent, true, `origin written as ${address}: ${answer.reason}`)
+  }
+  // Another place, however close its address is to the pinned one: refused, though the checkout is otherwise the genuine one.
+  const other = join(box.root, 'other-origin.git')
+  box.git(box.root, 'clone', '-q', '--bare', origin, other)
+  for (const address of [other, `${origin}/../other-origin.git`, `${origin}x`, origin.replace(/\.git$/, ''), `${origin}/.`, origin.toUpperCase()]) {
+    box.git(repo, 'remote', 'set-url', 'origin', address)
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.refused, true, `origin written as ${address}: ${answer.reason}`)
+    assert.match(answer.reason, /the command runs only in a checkout of the remote whose pin lists it/)
+  }
+
+  // A copy whose `origin` is the checkout it was copied from. A second remote on the pinned address, fetched, tracked and
+  // made the default for everything git lets a setting choose a remote for, does not make it a checkout of the pinned remote.
+  box.git(repo, 'remote', 'set-url', 'origin', origin)
+  const copy = join(box.root, 'copy')
+  box.git(box.root, 'clone', '-q', repo, copy)
+  box.git(copy, 'remote', 'add', 'origin2', origin)
+  box.git(copy, 'fetch', '-q', 'origin2')
+  box.git(copy, 'branch', '-q', '--set-upstream-to=origin2/main', 'main')
+  box.git(copy, 'config', 'remote.pushDefault', 'origin2')
+  box.git(copy, 'config', 'checkout.defaultRemote', 'origin2')
+  const second = decide(box, copy, DEPLOY)
+  assert.equal(second.refused, true, `refused: ${second.reason}`)
+  assert.ok(second.reason.includes(`this checkout's \`origin\` is local:${repo}: the command runs only in a checkout of the remote whose pin lists it`), second.reason)
+  assert.doesNotMatch(second.reason, new RegExp(`origin\` is ${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+})
+
