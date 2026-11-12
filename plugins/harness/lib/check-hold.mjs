@@ -14,8 +14,9 @@ import { commands } from './gates/commands.mjs'
 import { reach } from './gates/reach.mjs'
 import { harnessHome, tildify } from './home.mjs'
 
-const HELD = "Held by the harness for a person's approval."
-const TO_AN_AGENT = 'To an agent reading this in place of a result: the call was not made, and that is not a failure to work around. Only a person can do this. Do not reach the same result another way. Say that it is waiting for a person.'
+/** The first and last paragraphs of what a person is shown at the prompt of a held call; the task graph holds its calls with the same words. */
+export const HELD = "Held by the harness for a person's approval."
+export const TO_AN_AGENT = 'To an agent reading this in place of a result: the call was not made, and that is not a failure to work around. Only a person can do this. Do not reach the same result another way. Say that it is waiting for a person.'
 
 /** What a person reads at the prompt of a call that agrees to the check of `label` in `repo`. */
 export function heldAgree(record, label, repo) {
@@ -112,14 +113,23 @@ function heldWrite(what, dir) {
  * `cwd` is where a relative path starts.
  */
 export function checkFileWrite(tool, input, cwd) {
+  const dir = checkDir(harnessHome())
+  return folderWrite(tool, input, cwd, { dir, held: (what) => heldWrite(what, dir) })
+}
+
+/**
+ * `checkFileWrite()` for the folder `dir` of the harness home: the words
+ * `held(what)` gives, `what` being the call as a person reads it, or `null`.
+ * The task graph holds writes into its folder with it.
+ */
+export function folderWrite(tool, input, cwd, { dir, held }) {
   const path = input?.[WRITES[tool]]
   if (typeof path !== 'string' || path === '') return null
-  const dir = checkDir(harnessHome())
   const base = reach(dir)
   // `~` is the shell's to read, not a file tool's: both readings count.
   const readings = path === '~' || path.startsWith('~/') ? [path, homedir() + path.slice(1)] : [path]
   if (!readings.some((reading) => leadsIn(isAbsolute(reading) ? reading : `${cwd}/${reading}`, base))) return null
-  return heldWrite(`${tool} ${shown(path)}`, dir)
+  return held(`${tool} ${shown(path)}`)
 }
 
 /**
@@ -137,12 +147,21 @@ export function checkFileWrite(tool, input, cwd) {
  * name than `check`.
  */
 export function checkFileCommand(line, cwd) {
-  if (typeof line !== 'string' || !line.includes('check')) return null
   const dir = checkDir(harnessHome())
+  return folderCommand(line, cwd, { dir, name: 'check', held: (what) => heldWrite(what, dir) })
+}
+
+/**
+ * `checkFileCommand()` for the folder `dir` of the harness home, which is
+ * called `name` there: the words `held(what)` gives, or `null`. The task
+ * graph holds commands about its folder with it.
+ */
+export function folderCommand(line, cwd, { dir, name, held }) {
+  if (typeof line !== 'string' || !line.includes(name)) return null
   const base = reach(dir)
   const text = line.replace(/["']/g, '')
   const user = homedir()
-  const spellings = [dir, '$HARNESS_HOME/check', '${HARNESS_HOME}/check']
+  const spellings = [dir, `$HARNESS_HOME/${name}`, `\${HARNESS_HOME}/${name}`]
   if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
 
   const run = commands(line, cwd)
@@ -160,5 +179,5 @@ export function checkFileCommand(line, cwd) {
   const redirected = />/.test(text.replace(/\d*>&\d+|&?\d*>>?\s*\/dev\/null/g, ''))
   const writer = run.find((command) => !READERS.has(command.program))
   if (!redirected && !writer && run.length) return null
-  return heldWrite(shown(line), dir)
+  return held(shown(line))
 }
