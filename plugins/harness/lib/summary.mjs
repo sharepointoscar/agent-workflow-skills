@@ -62,6 +62,24 @@ function handoffText(receipt, subagents) {
 }
 
 /**
+ * The check of the task as the receipt holds it: one line with the state and
+ * the exit code of the red run, the green run and the suite run, then one
+ * line per acceptance check with `pass`, `fail` or `unverified`. No line for
+ * a receipt written before the check was kept. The id of a check is text an
+ * agent declared: it is quoted, and nothing else an agent wrote is shown.
+ */
+function checkLines(check) {
+  if (check === undefined) return []
+  if (check === null) return ['- Check: none declared']
+  if (check.state === 'unreadable') return ['- Check: the check file could not be read']
+  const run = (name, kept) => `${name} ${kept ? `exit ${kept.exit}` : 'not seen'}`
+  return [
+    `- Check: ${check.state}, ${run('red run', check.red_run)}, ${run('green run', check.green_run)}, ${run('suite run', check.suite_run)}`,
+    ...(check.checks ?? []).map((each, i) => `    ${i + 1}. ${JSON.stringify(String(each.id))}: ${['pass', 'fail'].includes(each.result) ? each.result : 'unverified'}`),
+  ]
+}
+
+/**
  * Render `receipt` as text. `issue` is what `issueInfo()` returned for the
  * receipt's issue, or `null` when GitHub was not asked.
  */
@@ -97,6 +115,7 @@ export function renderSummary(receipt, issue = null) {
     `- Tools: ${plural(counts.tool_calls, 'call')}${tools.length ? ` (${tools.join(', ')})` : ''}`,
     `- Context: ${plural(counts.files_read, 'file')} read, ${plural(instructionFiles.length, 'instruction file')} loaded`,
     `- Tests: ${counts.test_commands ? `${plural(counts.test_commands, 'run')}, ${counts.tests_passed} passed, ${counts.tests_failed} failed${counts.tests_unknown ? `, ${counts.tests_unknown} result unknown` : ''} (${runners.join(', ')})` : 'none run'}`,
+    ...checkLines(receipt.check),
     `- Retries: ${counts.retries}`,
     `- Handoffs: ${handoffText(receipt, subagents)}`,
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,

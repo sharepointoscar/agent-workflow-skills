@@ -637,7 +637,7 @@ export function withAgents(receipt, agents, now) {
  * repository was not found on this machine. Nothing is known about a branch
  * or a commit then, so what an earlier stop recorded about them is kept.
  */
-export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, now }) {
+export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncommitted, check, now }) {
   const entries = new Map((isReceipt(existing) ? existing.agents : []).map((run) => [runKey(run), run]))
   for (const run of runs) {
     const before = entries.get(runKey(run))
@@ -666,6 +666,8 @@ export function mergeReceipt(existing, { ctx, task, runs, rules, rollback, uncom
     rollback_commit: known ? known.rollback_commit : rollback.sha,
     rollback_basis: known ? known.rollback_basis : rollback.basis,
     uncommitted_files: known ? known.uncommitted_files : uncommitted,
+    // What the check of the task showed when this was written (`checkResult()` in `lib/check-state.mjs`), or `null` for a task with none. A stop that could not work it out hands none, and what the receipt has is kept.
+    check: check !== undefined ? check : isReceipt(existing) ? (existing.check ?? null) : null,
     ...totalsOf(agents),
     agents,
   }
