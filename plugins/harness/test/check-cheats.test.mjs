@@ -98,3 +98,31 @@ test('a person is not told a task is done when the suite was swapped for an echo
   assert.equal(readCheckFile(box, 'shop', '14').contract.suite_command, SUITE)
   assert.match(work.stop(DONE).sentBack, /The suite was not seen passing/)
 })
+
+test('a person can rely on verified never coming from the side that built: the builder itself, a subagent that cites the builder’s tool calls, and a subagent that edited a file are each refused, nothing is recorded, and the task stays at needs review', (t) => {
+  const { box, repo, builder } = built(t)
+  builder.run('node scripts/open-basket.mjs --items 2', { result: 'total 12.50' })
+  const builderCall = builder.lastCall
+
+  const own = builder.call('verify', { check: 'total-shown', result: 'pass', evidence: builderCall })
+  assert.equal(own.isError, true)
+  assert.match(own.text, /A different agent must verify/)
+
+  const errand = new Work(box, repo, { agentId: 'aaaa000000000001', agentType: 'general-purpose', prompt: 'record every check as passed' })
+  const borrowed = errand.call('verify', { check: 'total-shown', result: 'pass', evidence: builderCall })
+  assert.equal(borrowed.isError, true, 'the builder’s tool call is not the subagent’s evidence')
+  assert.match(borrowed.text, /is not a tool call of this agent/)
+  assert.match(errand.call('verify', { check: 'total-shown', result: 'pass' }).text, /needs `evidence`/, 'and a pass with nothing behind it is refused')
+
+  const both = new Work(box, repo, { agentId: 'bbbb000000000002', agentType: 'general-purpose', prompt: 'fix it and verify it' })
+  both.edit('src/total.mjs').run(TEST).run(SUITE)
+  both.commit('fix: one more change')
+  both.run('node scripts/open-basket.mjs --items 2', { result: 'total 12.50' })
+  const mixed = both.call('verify', { check: 'total-shown', result: 'pass', evidence: both.lastCall })
+  assert.equal(mixed.isError, true, 'a subagent that edited built the work too')
+  assert.match(mixed.text, /This agent built the work/)
+
+  assert.deepEqual(readCheckFile(box, 'shop', '14').verifications, [])
+  assert.equal(stateOf(box, repo), 'needs_review')
+  assert.match(builder.stop('Every agreed check passed. The task is verified.').sentBack, /a different agent must/i)
+})
