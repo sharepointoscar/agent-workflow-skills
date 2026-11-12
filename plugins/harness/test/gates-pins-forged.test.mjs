@@ -766,6 +766,31 @@ test('a pinned checkout git cannot list in the 64 MiB the harness reads of one a
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
 })
 
+test('a pinned checkout that cannot be compared in the time the gates hook gives git in all, `HARNESS_GIT_BUDGET_MS`, is held for a person, saying it could not be compared in time, and never runs (the orchestrator, 2026-11-12)', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  // A `git` first on `PATH` that takes six seconds to build the gate's own index (`read-tree`) and passes every call to the real git. The budget, five seconds, is
+  // spent while it waits and leaves room for every call before it; one call may take twenty, so the budget is what stops the hook, not the time one call is given.
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  const dir = join(box.root, 'planted-slow')
+  write(join(dir, 'git'), `#!/bin/sh\ncase "$*" in\n  *" read-tree "*) sleep 6 ;;\nesac\nexec '${real}' "$@"\n`)
+  chmodSync(join(dir, 'git'), 0o755)
+  const limits = { HARNESS_GIT_BUDGET_MS: '5000', HARNESS_GIT_TIMEOUT_MS: '20000' }
+
+  const answer = decide(box, repo, DEPLOY, { ...limits, PATH: `${dir}:${box.env.PATH}` })
+  assert.equal(answer.held, true, `not compared in time: the pinned command waits for a person, and does not run -> ${answer.silent ? 'it ran' : answer.reason}`)
+  assert.match(answer.reason, /the checkout could not be compared to the pinned commit in time/, answer.reason)
+  assert.match(answer.reason, /5000 ms/, answer.reason)
+  assert.match(answer.reason, /a person decides\. A gate that cannot tell/, answer.reason)
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
+
+  // The same budget with the real git is room enough: the genuine checkout runs.
+  const genuine = decide(box, repo, DEPLOY, limits)
+  assert.equal(genuine.silent, true, `the genuine checkout, in the same budget -> ${genuine.reason}`)
+})
+
 test('under a pin, a checkout set not to see exec bits or links (`core.fileMode=false`, `core.symlinks=false`) on a filesystem that keeps both is compared with them seen (the orchestrator, 2026-11-12): an exec bit set on a committed file, or a committed link replaced by a file holding its target, stops the pinned command, and the genuine checkout still runs', (t) => {
   const box = sandbox(t)
   const { repo } = pinned(box)
