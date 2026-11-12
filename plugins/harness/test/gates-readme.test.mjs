@@ -260,7 +260,7 @@ test("the README says what Bear's rulings on #16 · [Task] Only a root-owned fil
     '`cp scripts/deploy.sh /tmp/x.sh && /tmp/x.sh prod`',
     "`alias d='./scripts/deploy.sh prod'; d`",
     '`PATH=./scripts:$PATH deploy.sh prod`',
-    '`eval "$(cat cmds)"`',
+    '`bash -c "$CMD"`, `eval "$CMD"`, with `CMD` set before the line',
     '`./scripts/deploy.sh pro?`',
     '`(sleep 30; echo … >> scripts/deploy.sh) &`',
   ]) said(unseen, words, 'a form that still gets through')
