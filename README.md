@@ -1069,24 +1069,69 @@ and pulling run, and a repository that lists no production commands has its remo
 the checkout, and a copy answers as it likes: `git clone` of a checkout that is on a feature branch
 gives a copy to which that branch is the default, level and clean, and without a pin a production
 command runs there. The pin closes that route. It names, per repository, the remote production is
-built from and its branch, in the root-owned file described under "Changing a gate" and in no
-other:
+built from, its branch, and the commands that are production there, in the root-owned file
+described under "Changing a gate" and in no other:
 
 ```json
-{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main" } ] } }
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] } ] } }
 ```
 
 Once that file pins anything, a production command runs only in a checkout whose `origin` is a
-pinned remote, on the branch pinned for it, level with `origin/<that branch>` as last fetched,
-with nothing uncommitted. What the checkout says its default branch is no longer counts. The copy
-above is refused with
+pinned remote, on the branch pinned for it, at the very commit the pinned remote has as that
+branch, with nothing uncommitted. The gate asks the remote itself for that commit, every time,
+with `git ls-remote`,
+by the address written in the root-owned file, never by the one the checkout gives for its
+`origin`. What the checkout remembers of its remote (`origin/main`) is not asked: one `git
+update-ref` rewrites it. Neither is what the checkout says its default branch is. The copy above
+is refused with
 
 ```text
 Found: ./scripts/deploy.sh prod (listed as a production command: `./scripts/deploy.sh prod`; this checkout's `origin` is local:/Users/you/shop, and /Library/Application Support/ClaudeCode/harness.json pins production to `main` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)
 ```
 
 and a copy that renames its `origin` to the pinned address is refused for the branch it is on, or
-for not being level with the pinned branch.
+for the commit it stands on, which the pinned remote does not have as `main`:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; `main` is at 4f9d2c7a1b3e here, and the pinned remote github.com/acme/shop has `main` at 8a1c5e0b7d92: a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it)
+```
+
+A genuine checkout gets the same refusal when the remote has moved on since its last pull, and when
+it holds a commit that was never pushed. `git pull --ff-only` puts the first right. The second
+lands through a pull request.
+
+A pinned remote that gives no answer is a refusal too, never a reason to take the checkout's word
+for it: the network is off, the address no longer exists, this account may not read it, or it did
+not answer within the time one `git` call is given (`HARNESS_GIT_TIMEOUT_MS`, 5 seconds unless
+set). The refusal says which, and names the remote:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; the pinned remote github.com/acme/shop gave no answer (git could not read from it: it cannot be reached from here, or this account may not read it), so where its `main` is cannot be known: a production command runs only from the commit the pinned remote itself holds)
+```
+
+So a pinned repository deploys only where its remote can be reached, with a way in that git can
+use without asking for a password. Git's own settings can answer for an address from another
+place, through a `url.<base>.insteadOf` rule or a remote set up under that address as its name. The
+gate first asks git where it would really go for the pinned address, and refuses when that is not
+the pinned remote.
+
+Each pin lists the production commands of its repository, written as in a repository's own list.
+They count in every checkout whose `origin` is the pinned remote, whatever that checkout's own
+`.claude/harness.json` says, in its working copy or on its default branch: the list in the
+root-owned file is not the repository's to shorten.
+A repository's own list adds commands and takes none away. A pin has to say which commands it
+lists:
+`commands` has to be there, and may be empty (`[]`). A pin without it cannot be used and is named,
+because which commands are production is not left to a default. A command in it that is not typed
+in full is left out and counted in the prompt, and the pin stands with the rest.
+
+**A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
+Every command its own list names is refused there, with the pinned remotes named, as in the first
+refusal above. The pin's commands are not counted in it, because a pin's list is matched by
+`origin`. So a copy that names another `origin` and also empties its own list, in its working copy
+and on the branch it calls its default,
+has the command on no list, and it runs. A copy that names the pinned remote as its `origin` is
+under the pin again, with the pin's commands, and has to stand on the remote's commit.
 
 A checkout is matched to a pin by nothing it holds. Its path, the address of its `origin` and its
 history are all a copy's to choose, so a rule about "the repository that …" could be copied out
@@ -1098,9 +1143,10 @@ Two addresses are the same remote when they differ in the scheme, the user that 
 of the host, the port the scheme uses anyway, a trailing `/` or one `.git`:
 `git@github.com:acme/shop.git` meets the pin above. Everything else is compared as written,
 the case of `acme/shop` included. A folder on this machine is pinned by its full path. Leave any
-user name or token out of the address: it is not compared, and the file can be read by everyone
-on the machine. One remote has one pinned branch. An entry that cannot be used is named and
-matches nothing, so a list with a mistake in it refuses rather than pins less. A pin in
+user name or token out of the address: the file can be read by everyone on the machine. Git asks
+the remote with the address as it is written, so the account needs its own way in, such as a
+credential helper or an ssh key. One remote has one pinned branch. An entry that cannot be used is
+named and matches nothing, so a list with a mistake in it refuses rather than pins less. A pin in
 `~/.claude/harness/config.json` or in a repository's `.claude/harness.json` is not used, and the
 prompt says so.
 
@@ -1153,16 +1199,20 @@ sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
 EOF
 ```
 
-To pin one repository, find the two values in a checkout you made yourself from the real remote,
-then write them. The first command prints the address and `origin/main`, of which the branch is
-`main`:
+To pin one repository, find its remote and branch in a checkout you made yourself from the real
+remote, then write them with the commands that are production there. The first command prints the
+address and `origin/main`, of which the branch is `main`:
 
 ```bash
 git remote get-url origin && git symbolic-ref --short refs/remotes/origin/HEAD
 sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
-{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main" } ] } }
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] } ] } }
 EOF
 ```
+
+In that checkout, on `main`, pulled and clean, `./scripts/deploy.sh prod` then runs with no
+prompt. On another branch, on a commit that was never pushed, or with the remote out of reach, it
+is refused with one of the lines under "Pinning production".
 
 The file is one JSON object and is written whole each time, so a file that softens a gate and pins
 a repository holds both under the one `gates`. `sudo tee` keeps the owner and the mode the first
@@ -1200,9 +1250,10 @@ the prompt ends with:
 ```
 
 A stricter mode the default branch has committed counts even when the working copy no longer says
-so, like the production list. A setting that cannot be used never switches a gate off. No file
-shortens a production list: a command comes off it when the default branch changes, through a pull
-request.
+so, like the production list. A setting that cannot be used never switches a gate off. No file an
+agent can write shortens a production list: a command comes off a repository's own list when the
+default branch changes, through a pull request, and off a pin's list when the root-owned file is
+written again.
 
 An agent cannot change the person-wide file, which is where a person makes a gate stricter for
 every repository. The file tools are refused for any path that leads to
@@ -1285,16 +1336,21 @@ What the gates do not see:
   name), and repointing a remote is held where production commands are listed. Not seen: the
   files under `.git` edited as files (its `config`, its refs), and a copy of the repository made
   with `git clone` or `cp`, whose `origin` is whatever it was copied from, so that a feature
-  branch is its default and level there. Pinning production closes the copy: its `origin` is not
-  the pinned remote, and its own idea of the default branch is not asked. What a pin does not
-  close is what a checkout remembers of the pinned remote being made up: `origin/main` written as
-  a file under `.git`, or a copy that fetched from somewhere else and then named the pinned
-  remote as its `origin`. The gate does not ask the remote. A deploy pipeline that builds from the
-  server's branch is the control that holds here.
-- **A production command that is on no list.** Which commands are production is still read from
-  the checkout. A copy from which the list is gone, in its working copy and on the branch the
-  copy calls its default, lists nothing, so nothing in it is a production command, pinned or
-  not. The same goes for a deploy script copied to another name.
+  branch is its default and level there. Pinning production closes both for a production command:
+  a copy's `origin` is not the pinned remote, its own idea of the default branch is not asked, and
+  neither is what a checkout remembers of the pinned remote, because the remote itself is asked.
+  What a pin rests on instead is how git on this machine reaches the pinned address, and that is
+  the account's own to set: a proxy, an ssh command or host alias, a certificate store. The gate
+  checks that git's settings do not send the address to another place (`url.<base>.insteadOf`, a
+  remote set up under that address) and nothing past that. And a pinned remote the account can
+  push to without a review, such as a folder on this machine or a branch with no protection, holds
+  whatever is pushed to it. Branch protection on the server, and a deploy pipeline that builds
+  from the server's branch, are the controls that hold there.
+- **A production command that is on no list.** A pin's commands are counted where `origin` is the
+  pinned remote, and a repository's own list is read from the checkout. A copy that names another
+  `origin` and from which the list is gone, in its working copy and on the branch the copy calls
+  its default, lists nothing, so nothing in it is a production command. The same goes for a folder
+  that is no repository at all, and for a deploy script copied to another name.
 - **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
   it.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, a plan file
@@ -1312,7 +1368,13 @@ Things that look wrong and aren't:
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
 - **"Level with its upstream" means level with `origin/<default>` as of the last fetch.** The hook
-  does not fetch, and what the local branch is set to track does not count.
+  does not fetch, and what the local branch is set to track does not count. That is a repository
+  that is not pinned. A pinned one is held to the commit its pinned remote has when it is asked.
+- **A deploy that ran a minute ago was refused as not at the remote's commit.** The pinned remote
+  is asked every time, and something was merged in between. `git pull --ff-only`, then run it
+  again.
+- **A deploy from a pinned repository was refused with the network off.** It runs only when the
+  pinned remote answers. What the checkout remembers of the remote is not taken instead.
 - **`git push --dry-run origin main` runs.** A dry run sends nothing. `git push --dry-run
   --no-dry-run origin main` is refused.
 - **`kubectl delete ns x --dry-run` was held, and with `--dry-run=client` it runs.** Only the two
