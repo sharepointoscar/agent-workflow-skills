@@ -82,7 +82,8 @@ const isStep = (value) => value === null || (isRecord(value) && typeof value.tex
  * receipts and filed the same way, in lower case (`taskFolder()`).
  */
 export function statePath(home, repoName, taskKey) {
-  return join(taskFolder(home, 'state', repoName), `${fileSafe(taskKey)}.json`)
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'state', repoName, file), file)
 }
 
 /**

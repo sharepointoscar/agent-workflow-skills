@@ -79,7 +79,8 @@ const stable = (value) =>
  * (`taskFolder()`).
  */
 export function receiptPath(home, repoName, taskKey) {
-  return join(taskFolder(home, 'receipts', repoName), `${fileSafe(taskKey)}.json`)
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'receipts', repoName, file), file)
 }
 
 /** The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md`, or `null` when there is no such file. */

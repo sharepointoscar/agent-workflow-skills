@@ -274,8 +274,12 @@ never part of it and is never written anywhere. The owner and the name are filed
 since GitHub treats `Acme/Shop` and `acme/shop` as one repository: however a remote or a
 `HARNESS-TASK` line spells them, they are one task and one file. A folder made in mixed case before
 names were folded is still the repository's: it is read and added to, and nothing is filed beside
-it (`taskFolder()` in `plugins/harness/lib/receipt-place.mjs`). The state of a task is filed the
-same way. A repository with no remote has no host and no
+it (`taskFolder()` in `plugins/harness/lib/receipt-place.mjs`). On a disk that tells letter case
+apart, a mixed-case folder and a lower-case one can both be there: a task is then read from the
+folder that holds its file, so one filed before is still found, and a new task goes to the
+lower-case folder. Where both hold a file of the same task, the lower-case one is read and the
+other is left as it is: the two are not merged, and nothing says the second is there. The state of
+a task is filed the same way. A repository with no remote has no host and no
 owner and keeps one folder, named for the folder that holds its git directory, spelled as that
 folder is: `receipts/<repo>/<task>.json`.
 

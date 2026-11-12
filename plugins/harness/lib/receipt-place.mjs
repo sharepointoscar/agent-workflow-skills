@@ -5,30 +5,48 @@
  * `hooks/receipt.mjs`) and the state (`state.mjs`, `state-place.mjs`).
  */
 
-import { readdirSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { branchTip, repoContext, workTreeOf } from './git.mjs'
 import { foldersHolding, harnessHome } from './home.mjs'
 import { issueFromBranch, repoFolders, taskFor } from './task.mjs'
 
-/** The folder in `dir` called `folder`: that one when it is there, else one of the same name in other letter case, else `folder` itself. */
-function heldAs(dir, folder) {
-  let names
-  try {
-    names = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
-  } catch {
-    return folder
-  }
-  if (names.includes(folder)) return folder
+/** The disk as it is: the names of the folders in a folder, as they were made, and whether a path is a file. */
+const DISK = {
+  foldersIn(dir) {
+    try {
+      return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+    } catch {
+      return []
+    }
+  },
+  isFile(path) {
+    try {
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
+  },
+}
+
+/** The folders in `dir` called `folder` in any letter case, as `disk` spells them: the one spelled like `folder` first, then the others by name. */
+function spelledAs(dir, folder, disk) {
   const wanted = folder.toLowerCase()
-  return names.filter((name) => name.toLowerCase() === wanted).sort()[0] ?? folder
+  const names = disk.foldersIn(dir).filter((name) => name.toLowerCase() === wanted)
+  return [...names.filter((name) => name === folder), ...names.filter((name) => name !== folder).sort()]
+}
+
+/** Every folder there is that `folders` lead to from `dir` in any letter case, the one spelled like them first at each level. */
+function heldUnder(dir, folders, disk) {
+  if (!folders.length) return [dir]
+  return spelledAs(dir, folders[0], disk).flatMap((name) => heldUnder(join(dir, name), folders.slice(1), disk))
 }
 
 /**
  * The folder the files of a repository's tasks are kept in under
  * `<home>/<kind>/`, `kind` being `receipts` or `state`, given the
  * repository's name from `repoContext()` or as a `HARNESS-TASK` line spells
- * it.
+ * it. `file` is the name of the task's file, when one task is asked about.
  *
  * A repository with an owner is filed in lower case, host, owner and name:
  * GitHub treats `Acme/Shop` and `acme/shop` as one repository, so they are
@@ -36,18 +54,33 @@ function heldAs(dir, folder) {
  * repository with no remote is named for its folder on this machine, and
  * keeps that folder's spelling.
  *
- * No data is orphaned by that. A folder made in mixed case, before names
- * were folded, is still the repository's: at each level the folder of the
- * lower-case name is taken when it is there, else the one of the same name
- * in other letter case, and a new one is made in lower case only when there
- * is neither. The names are read from the disk, so this is the same on a
- * disk that tells letter case apart and on one that does not.
+ * A folder made in mixed case, before names were folded, is still the
+ * repository's. On a disk that tells letter case apart there can be more
+ * than one such folder, and a lower-case one beside them, so every folder
+ * the lower-case names lead to in any letter case is looked at, the
+ * lower-case spelling first:
+ *
+ * 1. The one that holds `file` is taken: a task filed before is found where
+ *    it is, whatever else has been made since. When more than one holds it,
+ *    the lower-case one is read, and the other is left as it is.
+ * 2. Else the first of them: a new task is added to the folder the
+ *    repository already has, and nothing is filed beside it.
+ * 3. With none, a new folder is made in lower case, under the folders that
+ *    are there in any letter case.
+ *
+ * The names are read from the disk as they were made, so this is the same
+ * on a disk that tells letter case apart and on one that does not. `disk`
+ * stands in for the disk in a test of the first kind run on the second.
  */
-export function taskFolder(home, kind, repoName) {
+export function taskFolder(home, kind, repoName, file = null, disk = DISK) {
   const name = String(repoName)
   const hasOwner = name.split('/').filter(Boolean).length > 1
   if (!hasOwner) return join(home, kind, ...repoFolders(name))
-  return repoFolders(name.toLowerCase()).reduce((dir, folder) => join(dir, heldAs(dir, folder)), join(home, kind))
+  const base = join(home, kind)
+  const folders = repoFolders(name.toLowerCase())
+  const held = heldUnder(base, folders, disk)
+  const holding = file === null ? undefined : held.find((dir) => disk.isFile(join(dir, file)))
+  return holding ?? held[0] ?? folders.reduce((dir, folder) => join(dir, spelledAs(dir, folder, disk)[0] ?? folder), base)
 }
 
 /** How many checkouts are looked at to find the repository a line names. */
