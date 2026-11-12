@@ -8,11 +8,14 @@
  *   ] } }
  *
  * `commands` are the production commands of that repository, written as in a
- * repository's own list (`production.mjs`). They count in every checkout
- * whose `origin` is the pinned remote, whatever that checkout's own file
- * says: its own list is the working copy's to edit and its default branch's
- * to land, and a list only the repository holds can be emptied there. The
- * repository's own list still counts, and adds to the pin's. A pin has to say
+ * repository's own list (`production.mjs`). They are production commands in
+ * every folder on the machine, in any checkout and outside all of them: a
+ * checkout's own list is the working copy's to edit and its default branch's
+ * to land, and which pin a checkout falls under is its `origin`'s to say, so
+ * a list that counted only in some checkouts could be copied out of. A
+ * command a pin lists runs only in a checkout of that pin's remote, where
+ * the pin is met, and where two pins list it, where either is. The
+ * repository's own list still counts, and adds to the pins'. A pin has to say
  * which commands it lists, even when that is none (`[]`): what is production
  * is not left to a default.
  *
