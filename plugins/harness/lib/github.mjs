@@ -50,20 +50,27 @@ export function useCaseOf(body) {
   return paragraph.length ? fit(paragraph.join(' ')) : null
 }
 
+/** How long `gh` is waited for when an issue's title is asked. */
+const ISSUE_TIMEOUT_MS = 10000
+
 /**
- * An issue's title and use case. Reads only. Returns
+ * An issue's title and use case asked of GitHub, read only: in the checkout
+ * `cwd`, where `gh` reads the host and the repository from the remotes, or by
+ * the repository's name `repo`, with `--repo`, for work named by a
+ * `HARNESS-TASK` line in no checkout of it. Returns
  * `{ title, useCase, error }`; when GitHub cannot be asked, `title` is `null`
  * and `error` says why in a few words.
+ *
+ * Whoever asks waits for the answer: an agent inside a tool call, a person
+ * at a command. So a `gh` that has not answered when the wait runs out is
+ * ended with SIGKILL, not asked to stop: the signal a wait sends by default,
+ * SIGTERM, can be ignored, and a `gh` that ignored it held the caller for as
+ * long as it ran. Nothing is lost by it: `gh issue view` only reads.
  */
-export function issueInfo(repoRoot, number) {
+export function askIssue(number, { cwd, repo } = {}) {
   let out
   try {
-    out = execFileSync('gh', ['issue', 'view', String(number), '--json', 'title,body'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 10000,
-    })
+    out = execFileSync('gh', ['issue', 'view', String(number), ...(repo ? ['--repo', repo] : []), '--json', 'title,body'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ISSUE_TIMEOUT_MS, killSignal: 'SIGKILL' })
   } catch (error) {
     return { title: null, useCase: null, error: error.code === 'ENOENT' ? 'the gh CLI is not installed' : 'gh could not read the issue' }
   }
@@ -73,6 +80,11 @@ export function issueInfo(repoRoot, number) {
   } catch {
     return { title: null, useCase: null, error: 'gh answered with something that is not JSON' }
   }
+}
+
+/** The title and use case of issue `number` of the repository checked out at `repoRoot`: `askIssue()` there. */
+export function issueInfo(repoRoot, number) {
+  return askIssue(number, { cwd: repoRoot })
 }
 
 /**

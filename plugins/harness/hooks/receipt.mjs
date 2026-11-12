@@ -29,19 +29,20 @@
  *
  * One task is one file. A line names an owner and a name, and the host is the
  * checkout's. Where an agent worked in no checkout and its line names no host,
- * the host is looked for (`withHost()`), and once the stop is filed, what the
+ * the host is looked for (`withHost()` in `lib/receipt-place.mjs`), and once the stop is filed, what the
  * same session left in another file of the same task is brought into line with
  * it (`settle()`).
  */
 
 import { existsSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { branchTip, repoContext, rollbackPoint, uncommittedCount, workTreeOf } from '../lib/git.mjs'
+import { repoContext, rollbackPoint, uncommittedCount, workTreeOf } from '../lib/git.mjs'
 import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
+import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
-import { NoTask, TASK_LINE_FORMS, issueFromBranch, parseTaskLine, taskFor } from '../lib/task.mjs'
+import { NoTask, TASK_LINE_FORMS, parseTaskLine, taskFor } from '../lib/task.mjs'
 import { listSubagents } from '../lib/transcript.mjs'
 
 let event = null
@@ -92,119 +93,43 @@ function contextOf(root) {
   return contexts.get(root)
 }
 
-/** How many checkouts are looked at to find the repository a line names. */
-const MAX_CHECKOUTS = 24
-
-/**
- * Where the work named by a `HARNESS-TASK` line is filed.
- *
- * The line names a repository, not a directory, so the checkout is looked for
- * among `dirs`, the directories the agent can be seen to have worked in, the
- * most telling first: the first one that is a checkout of the repository the
- * line names, in any letter case. Its branch and commit go on the receipt.
- * Among several, one whose branch names the line's issue, or is the line's
- * branch, is taken first.
- *
- * The host is the checkout's: a line names owner and name, and the remote of
- * the checkout says which host that is. A line that names a host itself is
- * matched only by a checkout on that host.
- *
- * When none is found the work is still filed, under the names as the line
- * spells them, and the receipt says no checkout was found. It is filed under
- * the host the line names; a line that names none leaves the host unknown
- * here, and `withHost()` looks for it. For a branch that is not checked out
- * anywhere the agent worked, the commit is the branch's.
- *
- * What is returned says it was `named` by a line: such work is filed whole,
- * in this one place.
- */
-function byLine(line, dirs) {
-  const roots = [...new Set(dirs.map(workTreeOf).filter(Boolean))].slice(0, MAX_CHECKOUTS)
-  const named = line.repo.toLowerCase()
-  const isNamed = (ctx) => ctx && (ctx.remote ?? ctx.name).toLowerCase() === named && (line.host === undefined || ctx.host === line.host)
-  const same = roots.map(contextOf).filter(isNamed)
-  const unfound = {
-    root: null,
-    name: line.host ? `${line.host}/${line.repo}` : line.repo,
-    host: line.host ?? null,
-    remote: line.repo.includes('/') ? line.repo : null,
-    branch: null,
-    head: null,
-  }
-  if (line.issue !== undefined) {
-    const ctx = same.find((c) => issueFromBranch(c.branch) === line.issue) ?? same[0] ?? unfound
-    return { ctx, task: { key: String(line.issue), issue: line.issue, feature: null, branch: ctx.branch }, named: true }
-  }
-  const task = taskFor({ branch: line.branch })
-  const ctx = same.find((c) => c.branch === line.branch) ?? (same[0] ? notCheckedOut(same[0], line.branch) : unfound)
-  return { ctx, task, named: true }
-}
-
-/** The repository of `ctx` seen as its branch `branch`, which is not the one checked out there. */
-function notCheckedOut(ctx, branch) {
-  return { ...ctx, branch, head: branchTip(ctx.root, branch), left: true }
-}
-
-/** Whether nothing told the host of the repository a line names: it names an owner and a name, no host, and no checkout was found. */
-const hostUnknown = (ctx) => ctx.root === null && ctx.host === null && ctx.remote !== null
-
-/** Whether two filings are for one task of one owner and name, whatever the host and the letter case. */
-const isSameTask = (a, b) => a.ctx.remote !== null && b.ctx.remote !== null && a.ctx.remote.toLowerCase() === b.ctx.remote.toLowerCase() && a.task.key === b.task.key
-
 /** The agents this hook run files by a `HARNESS-TASK` line: each is filed whole, in one place. */
 const filedByLine = new Set()
 
 /**
- * A filing whose host nothing told, filed under the host that can be found
- * for it. One task must not end up in two files, so the host is looked for:
- *
- * 1. Among `others`, what the other agents of the session are filed under in
- *    this hook run: the host they found for the same repository and task, by
- *    a checkout or by a line that names it, when they found one and the same.
- *    A session started elsewhere is then filed with the subagent it sent into
- *    a checkout.
- * 2. In the harness home: the one host folder that already holds that owner
- *    and name, when exactly one does. The receipt says that is why.
- *
- * With neither, or when the session's agents found more than one host, the
- * filing is returned as it is: none is guessed, the work is filed by owner and
- * name alone, and the summary says the host is not known.
- */
-function withHost(filing, others) {
-  if (!hostUnknown(filing.ctx)) return filing
-  const found = others.filter((other) => other.ctx.host !== null && isSameTask(other, filing))
-  const hosts = new Set(found.map((other) => other.ctx.host))
-  if (hosts.size > 1) return filing
-  if (hosts.size === 1) return { ...filing, ctx: (found.find((other) => other.ctx.root !== null && !other.ctx.left) ?? found[0]).ctx }
-
-  const held = foldersHolding(harnessHome(), 'receipts', filing.ctx.remote).filter((folder) => folder.host !== null)
-  if (held.length !== 1) return filing
-  return { ...filing, ctx: { ...filing.ctx, name: held[0].name, host: held[0].host, remote: held[0].remote, lookedUp: true } }
-}
-
-/**
  * The filings of a hook run as they are filed: each whose host nothing told
  * under the host found for it. The agents filed by a line are noted, for
- * `settle()`.
+ * `settle()`. Each entry says where its host came from, `host_from`:
+ * `harness_home` when nothing but the harness home told it, else `null`.
  */
 function hosted(filings) {
   for (const filing of filings) if (filing.named) filedByLine.add(runKey(filing.run))
-  return filings.map((filing) => withHost(filing, filings))
+  return filings.map((filing) => {
+    const under = withHost(filing, filings, 'receipts')
+    return { ...under, run: { ...under.run, host_from: under.ctx.lookedUp ? 'harness_home' : null } }
+  })
 }
 
 /**
  * Where a run is filed: a list of `{ ctx, task, run }`, one for each task it
- * worked on, empty when nothing names a task for it. `session` is what is
+ * worked on, empty when nothing names a task for it. Each run says how it
+ * came to be filed there, `filed_by`: `own_line`, `commits`, `session_line`
+ * or `directory`, the four ways above, and, for one filed by a line,
+ * `checkout`: `found` when a checkout of the repository the line names was
+ * among the directories the agent worked in, `not_found` when the work is
+ * only claimed by the line; `null` for the other two ways. `session` is what is
  * known of the session it belongs to: its directory `cwd`, that directory's
  * repository `ctx`, the task `line` of its first prompt, `startRoot`, the
  * work tree it started in, and `placeOf`, which gives the repository of a
  * directory.
  */
 function filingsOf(built, isMain, session) {
-  const whole = (filing) => (filing ? [{ ...filing, run: built.run }] : [])
+  // A line names a repository: whether a checkout of it was found for this agent says if its work there was seen or is only claimed.
+  const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how, checkout: filing.named ? (filing.ctx.root !== null ? 'found' : 'not_found') : null } })
+  const whole = (filing, how) => (filing ? [filedBy(how)({ ...filing, run: built.run })] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")
-  if (own) return whole(byLine(own, dirs))
+  if (own) return whole(byLine(own, dirs, { contextOf }), 'own_line')
 
   if (!isMain) {
     // No line of its own: the work tree its last commit landed in, when that
@@ -213,17 +138,17 @@ function filingsOf(built, isMain, session) {
     const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
     if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
       const ctx = contextOf(landed)
-      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) })
+      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) }, 'commits')
     }
 
     const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-    if (here && session.line) return whole(byLine(session.line, dirs))
+    if (here && session.line) return whole(byLine(session.line, dirs, { contextOf }), 'session_line')
   }
   const place = isMain ? session.ctx : session.placeOf(built.cwd)
   if (!place) return []
   // A subagent that ended outside any repository falls to the session's task, and is not in its work tree.
   const ranIn = isMain ? place.root : workTreeOf(built.cwd ?? session.cwd)
-  return byBranch(built, place, ranIn === session.startRoot ? session.startRoot : null)
+  return byBranch(built, place, ranIn === session.startRoot ? session.startRoot : null).map(filedBy('directory'))
 }
 
 /**

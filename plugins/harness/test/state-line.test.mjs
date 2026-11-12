@@ -62,8 +62,8 @@ test('on a detached HEAD, an agent whose first prompt starts with a HARNESS-TASK
   const paths = session(box, repo, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
   const asSession = { transcriptPath: paths.main, sessionId: SESSION }
 
-  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias', asSession).text, 'Decision recorded for issue #41 in github.com/acme/shop.')
-  assert.equal(recordState(box, repo, 'step', 'Renaming the command', asSession).text, 'Step set for issue #41 in github.com/acme/shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Keep the old name as an alias', asSession).text, 'Decision recorded for issue #41 · "[Task] Rename the receipt command" in github.com/acme/shop.')
+  assert.equal(recordState(box, repo, 'step', 'Renaming the command', asSession).text, 'Step set for issue #41 · "[Task] Rename the receipt command" in github.com/acme/shop.')
 
   assert.deepEqual(box.files(), ['state/github.com/acme/shop/41.json'], 'one record, filed where a checkout on the branch would file it')
   const stored = readState(box, 'github.com', 'acme', 'shop', '41.json')
@@ -92,8 +92,8 @@ test("on a detached HEAD, a subagent whose brief starts with a HARNESS-TASK line
   subagent(paths, repo, 'Read the README and say what it covers.', 'a0a0a0a0a0a0a0a0a')
   const as = (agentId) => ({ transcriptPath: paths.main, sessionId: SESSION, agentId, agentType: 'general-purpose' })
 
-  assert.equal(recordState(box, repo, 'decision', 'Round the total half up', as(SUBAGENT)).text, 'Decision recorded for issue #42 in github.com/acme/shop.')
-  assert.equal(recordState(box, repo, 'decision', 'The README covers the receipt', as('a0a0a0a0a0a0a0a0a')).text, 'Decision recorded for issue #41 in github.com/acme/shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Round the total half up', as(SUBAGENT)).text, 'Decision recorded for issue #42 (its title and use case are not known: gh could not read the issue when this record was started) in github.com/acme/shop.')
+  assert.equal(recordState(box, repo, 'decision', 'The README covers the receipt', as('a0a0a0a0a0a0a0a0a')).text, 'Decision recorded for issue #41 (its title and use case are not known: gh could not read the issue when this record was started) in github.com/acme/shop.')
 
   assert.deepEqual(box.files(), ['state/github.com/acme/shop/41.json', 'state/github.com/acme/shop/42.json'])
   assert.deepEqual(readState(box, 'github.com', 'acme', 'shop', '42.json').decisions.map((entry) => entry.text), ['Round the total half up'])
@@ -106,7 +106,7 @@ test('a HARNESS-TASK line names the task even on a branch named for another one,
   const repo = checkout(box, { branch: 'feat/41-rename-receipt', detach: false })
   const paths = session(box, repo, 'HARNESS-TASK acme/shop#43\nWork on the refund screen from this checkout.')
 
-  assert.equal(recordState(box, repo, 'step', 'Drafting the refund screen', { transcriptPath: paths.main, sessionId: SESSION }).text, 'Step set for issue #43 in github.com/acme/shop.')
+  assert.equal(recordState(box, repo, 'step', 'Drafting the refund screen', { transcriptPath: paths.main, sessionId: SESSION }).text, 'Step set for issue #43 (its title and use case are not known: gh could not read the issue when this record was started) in github.com/acme/shop.')
   assert.deepEqual(box.files(), ['state/github.com/acme/shop/43.json'])
   assert.equal(readState(box, 'github.com', 'acme', 'shop', '43.json').branch, 'feat/41-rename-receipt', 'the branch it was recorded from is kept as such')
   assert.match(startContext(box, repo, paths.main, 'resume'), /^Task: issue #43 /m)
@@ -160,7 +160,7 @@ test('an agent whose HARNESS-TASK line names a repository it has no checkout of 
   const paths = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
   const asSession = { transcriptPath: paths.main, sessionId: SESSION }
 
-  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', asSession).text, 'Decision recorded for issue #41 in github.com/acme/shop.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', asSession).text, 'Decision recorded for issue #41 · "[Task] Rename the receipt command" in github.com/acme/shop.')
   assert.deepEqual(box.files(), ['state/github.com/acme/shop/41.json', 'state/github.com/acme/shop/7.json'])
   assert.deepEqual(box.ghCalls().at(-1).args, ['issue', 'view', '41', '--repo', 'github.com/acme/shop', '--json', 'title,body'], 'the title is asked of the host it is filed under, by name, with no checkout to ask from')
   assert.equal(readState(box, 'github.com', 'acme', 'shop', '41.json').issue_info.title, '[Task] Rename the receipt command')
@@ -180,7 +180,7 @@ test('a line naming a repository that no host folder holds is filed under owner 
   const elsewhere = box.folder('elsewhere')
   const paths = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
 
-  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', { transcriptPath: paths.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in acme/shop.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Keep the old name as an alias', { transcriptPath: paths.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 (its title and use case are not known: the HARNESS-TASK line names no host and no checkout of the repository was found, so GitHub was not asked when this record was started) in acme/shop.')
   assert.deepEqual(box.files(), ['state/acme/shop/41.json'])
   assert.deepEqual(box.ghCalls(), [], 'gh would have asked github.com, which nothing named')
   const { issue_info: info } = readState(box, 'acme', 'shop', '41.json')
@@ -202,10 +202,10 @@ test('a line naming a repository that two host folders hold is filed under owner
   recordState(box, onIBM, 'step', 'Tidying on github.ibm.com')
 
   const bare = session(box, elsewhere, 'HARNESS-TASK acme/shop#41\nRename the receipt command.')
-  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded with no host named', { transcriptPath: bare.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in acme/shop.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded with no host named', { transcriptPath: bare.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 (its title and use case are not known: the HARNESS-TASK line names no host and no checkout of the repository was found, so GitHub was not asked when this record was started) in acme/shop.')
 
   const hosted = session(box, elsewhere, 'HARNESS-TASK github.ibm.com/acme/shop#41\nRename the receipt command.')
-  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded on the host the line names', { transcriptPath: hosted.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 in github.ibm.com/acme/shop.')
+  assert.equal(recordState(box, elsewhere, 'decision', 'Recorded on the host the line names', { transcriptPath: hosted.main, sessionId: SESSION }).text, 'Decision recorded for issue #41 · "[Task] Rename the receipt command" in github.ibm.com/acme/shop.')
   assert.deepEqual(box.ghCalls().at(-1).args, ['issue', 'view', '41', '--repo', 'github.ibm.com/acme/shop', '--json', 'title,body'])
 
   assert.deepEqual(box.files(), ['state/acme/shop/41.json', 'state/github.com/acme/shop/7.json', 'state/github.ibm.com/acme/shop/41.json', 'state/github.ibm.com/acme/shop/8.json'])

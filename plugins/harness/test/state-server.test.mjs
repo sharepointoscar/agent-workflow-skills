@@ -37,12 +37,12 @@ test('an agent records the step, a decision, a failure, an artifact and a pendin
   for (const tool of Object.values(tools)) assert.ok(tool.description.length > 40, `${tool.name} says what it is for`)
   assert.match(tools.record.description, /next session/, 'record says why to record: the next session inherits it')
 
-  assert.equal(recordState(box, repo, 'step', 'Waiting for the merge to be approved').text, 'Step set for issue #10 in shop.')
-  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Decision recorded for issue #10 in shop.')
-  assert.equal(recordState(box, repo, 'failure', 'The suite hung on the lock test').text, 'Failure recorded for issue #10 in shop.')
-  assert.equal(recordState(box, repo, 'artifact', 'plugins/harness/lib/state.mjs').text, 'Artifact recorded for issue #10 in shop.')
-  assert.equal(recordState(box, repo, 'approval', 'Merging the branch into main').text, 'Pending approval recorded for issue #10 in shop.')
-  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Already recorded for issue #10 in shop: nothing changed.')
+  assert.equal(recordState(box, repo, 'step', 'Waiting for the merge to be approved').text, 'Step set for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(recordState(box, repo, 'failure', 'The suite hung on the lock test').text, 'Failure recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(recordState(box, repo, 'artifact', 'plugins/harness/lib/state.mjs').text, 'Artifact recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(recordState(box, repo, 'approval', 'Merging the branch into main').text, 'Pending approval recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(recordState(box, repo, 'decision', 'Keep one state file per task').text, 'Already recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop: nothing changed.')
 
   const stored = readState(box, 'shop', '10')
   assert.equal(stored.current_step.text, 'Waiting for the merge to be approved')
@@ -53,7 +53,7 @@ test('an agent records the step, a decision, a failure, an artifact and a pendin
 
   const shown = callTool(box, repo, 'show')
   assert.equal(shown.isError, false)
-  assert.match(shown.text, /^State of #10\n/)
+  assert.match(shown.text, /^State of #10 \(its title and use case are not known: gh could not read the issue when this record was started\)\n\n/)
   assert.match(shown.text, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
   assert.match(shown.text, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
   // Ruling of 2026-11-11: the first record asked GitHub for the issue's title, once.
@@ -249,7 +249,7 @@ test('a call whose note was left for another tool, was used once already, or is 
   // A note is used once: the same id a second time is refused, on the same server.
   hookSaw('toolu_once', 'record')
   const [first, second] = results(call(2, { 'claudecode/toolUseId': 'toolu_once' }), call(3, { 'claudecode/toolUseId': 'toolu_once' }))
-  assert.equal(first.content[0].text, 'Decision recorded for issue #10 in shop.')
+  assert.equal(first.content[0].text, 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
   refused(second, 'the same note a second time')
 
   // An id shaped like a path does not reach outside the notes folder: the state file it points at is neither read as a note nor deleted.
@@ -379,15 +379,15 @@ test('an agent that names another task, branch or repository in an argument, or 
 
   // A text that opens with a HARNESS-TASK line is an entry of the agent's own task, on one line: only the first line of a prompt or brief names a task.
   const [inText] = callAll(box, shop, [['record', { kind: 'decision', text: 'HARNESS-TASK other#99\nMove this work to the other repository' }]])
-  assert.deepEqual(inText, { text: 'Decision recorded for issue #10 in shop.', isError: false })
+  assert.deepEqual(inText, { text: 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.', isError: false })
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['A decision of issue 10 in shop', 'HARNESS-TASK other#99 Move this work to the other repository'])
 
   // What the call says of itself is not read either, nor where the server runs: one server answers the session and its
   // subagents, so here it runs in the other repository, and the call carries that repository and task with it.
   const carried = { cwd: other, task: '99', repo: 'other', agent_id: 'a1b2c3d4e5f6a7b8c', 'harness/task': 'other#99' }
   const [fromShop, shown] = callAll(box, shop, [['record', { kind: 'step', text: 'Recorded by the agent the hook saw in shop' }], ['show', {}]], { serverCwd: other, meta: carried })
-  assert.deepEqual(fromShop, { text: 'Step set for issue #10 in shop.', isError: false })
-  assert.match(shown.text, /^State of #10\n/)
+  assert.deepEqual(fromShop, { text: 'Step set for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.', isError: false })
+  assert.match(shown.text, /^State of #10 \(its title and use case are not known: gh could not read the issue when this record was started\)\n\n/)
   assert.match(shown.text, /^- Current step: Recorded by the agent the hook saw in shop /m)
   assert.ok(!shown.text.includes('belongs to issue 99'), 'the agent is shown its own task, not the one of the directory the server runs in')
 
@@ -534,7 +534,7 @@ test('the server stays for as long as Claude Code holds its input open, ends by 
   assert.deepEqual(await within(server.ended, 'the server ended once its input was closed'), { code: 0, signal: null })
   assert.equal(server.seen.err, '', 'it wrote nothing to stderr')
   const byId = Object.fromEntries(server.answers().map((answer) => [answer.id, answer]))
-  assert.equal(byId[2].result.content[0].text, 'Decision recorded for issue #10 in shop.', 'the call it was in the middle of was carried out and answered')
+  assert.equal(byId[2].result.content[0].text, 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.', 'the call it was in the middle of was carried out and answered')
   assert.deepEqual(byId[9].result, {}, 'and the last line, which had no line break, was answered too')
   assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Recorded as the session ended'])
 

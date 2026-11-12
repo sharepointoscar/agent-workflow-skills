@@ -18,7 +18,8 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { cdTargets, gitCommands, workTreeOf } from './git.mjs'
 import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
-import { fileSafe, repoFolders } from './task.mjs'
+import { taskFolder } from './receipt-place.mjs'
+import { fileSafe } from './task.mjs'
 import { testRunner, unknownResultReason } from './test-commands.mjs'
 import { readTranscript } from './transcript.mjs'
 
@@ -33,6 +34,34 @@ const INTERRUPT_MARKER = '[Request interrupted by user'
 /** How a transcript records a person typing this plugin's receipt command. */
 const RECEIPT_COMMAND = /<command-name>\/harness:receipt<\/command-name>/
 
+/**
+ * How Claude Code marks a tool call that a rule refused before it ran, with
+ * no person asked: `toolDenialKind` is `permission-rule`. Seen live on Claude
+ * Code 2.1.311 in a headless session (2026-11-11) for a hook's `deny`
+ * (`permissionDecision.source` is `hook`) and for a deny rule of the
+ * permission settings (`source` is `config`). The result is written as an
+ * error, but the call did not run.
+ */
+const REFUSED_BY_A_RULE = 'permission-rule'
+
+/**
+ * What refuses a tool call without a person, among the refusals Claude Code
+ * writes like a person's (`toolDenialKind` is `user-rejected`): the
+ * permission settings (`config`, seen live on Claude Code 2.1.311 in a
+ * headless session, where a call that needs approval has nobody to ask).
+ * `permissionDecision` says who decided. Only a source seen in a real
+ * transcript is listed: a refusal marked like a person's with any other
+ * source is counted as a person's. How a gate set to `ask` is written when
+ * nobody is there to answer was not seen, so it is not guessed.
+ */
+const NOT_A_PERSON = ['config']
+
+/** Whether transcript line `entry` holds the result of a tool call that was refused, by a person or by a rule, and so did not run. */
+const wasRefused = (entry) => entry.toolDenialKind === 'user-rejected' || entry.toolDenialKind === REFUSED_BY_A_RULE || entry.toolUseResult === 'User rejected tool use'
+
+/** Whether the refusal on transcript line `entry` was made by a hook or by the settings, not by a person. */
+const refusedByNobody = (entry) => entry.toolDenialKind === REFUSED_BY_A_RULE || (entry.permissionDecision?.decision === 'reject' && NOT_A_PERSON.includes(entry.permissionDecision.source))
+
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const clip = (text, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text)
 const sortKeys = (object) => Object.fromEntries(Object.entries(object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
@@ -43,12 +72,15 @@ const stable = (value) =>
   JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? sortKeys(v) : v))
 
 /**
- * `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`, or
- * `receipts/<folder>/<task>.json` for a repository with no remote.
- * `repoName` is the repository's name from `repoContext()`.
+ * `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`, host, owner
+ * and name in lower case, or `receipts/<folder>/<task>.json` for a
+ * repository with no remote. `repoName` is the repository's name from
+ * `repoContext()`. A folder made in mixed case before is still the one
+ * (`taskFolder()`).
  */
 export function receiptPath(home, repoName, taskKey) {
-  return join(home, 'receipts', ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'receipts', repoName, file), file)
 }
 
 /** The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md`, or `null` when there is no such file. */
@@ -128,7 +160,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const calls = [] // every tool call, in order: { id, name, input, cwd, at, line }
   const seenCalls = new Set()
   const failed = new Map() // tool call id -> whether its result was an error
-  const refused = new Set() // tool call ids the person refused
+  const refused = new Set() // tool call ids that were refused, by a person, a hook or the settings, and so did not run
   const instructions = new Map()
   const prompts = new Map() // prompt id -> where its first line is
   const unnumberedPrompts = [] // where each prompt with no id is
@@ -187,10 +219,15 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       if (results.length) {
         if (looking) return
         for (const result of results) failed.set(result.tool_use_id, result.is_error === true)
-        if (entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use') {
+        if (wasRefused(entry)) {
+          // Refused, so it did not run, whoever refused it.
           for (const result of results) refused.add(result.tool_use_id)
-          rejectedAt.push(at)
-          open.push(at)
+          if (refusedByNobody(entry)) {
+            settle()
+          } else {
+            rejectedAt.push(at)
+            open.push(at)
+          }
         } else {
           settle()
         }
@@ -248,8 +285,8 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const shell = []
   const touched = []
   for (const call of calls) {
-    // A call the person refused did not run: its path is no sign of where the
-    // agent worked, and its command is neither a test run nor an attempt.
+    // A refused call did not run: its path is no sign of where the agent
+    // worked, and its command is neither a test run nor an attempt.
     if (refused.has(call.id)) continue
     for (const key of ['file_path', 'notebook_path', 'path']) if (typeof call.input[key] === 'string' && isAbsolute(call.input[key])) touched.push(call.input[key])
     if (!failed.has(call.id)) continue
@@ -513,6 +550,30 @@ const isRun = (run) =>
  */
 export function isReceipt(value) {
   return isRecord(value) && value.schema === SCHEMA && isRecord(value.counts) && isRecord(value.tools) && isRecord(value.rules) && Array.isArray(value.agents) && value.agents.every(isRun)
+}
+
+/** How an entry came to be filed in its receipt, `filed_by`, in the order shown, and the words for each. */
+const FILED_BY = { own_line: 'own HARNESS-TASK line', session_line: "session's HARNESS-TASK line", commits: 'commits', directory: 'directory' }
+
+/**
+ * One line that says how the agents of `receipt` came to be filed in it,
+ * for the receipt view: how many by their own `HARNESS-TASK` line, by their
+ * session's line, by where their commits landed and by the directory they
+ * worked in, and how many of them under a host that only the harness home
+ * told. Beside a line, how many of its agents had no checkout of the
+ * repository among the directories they worked in: their work there is
+ * claimed, not seen. An entry written before this was recorded is counted
+ * as not recorded. Counts and fixed words only, like the rest of the
+ * summary, of which it is the last line (`renderSummary()`).
+ */
+export function filedLine(receipt) {
+  const count = (pick) => receipt.agents.filter(pick).length
+  const claimed = (how) => count((agent) => agent.filed_by === how && agent.checkout === 'not_found')
+  const ways = Object.entries(FILED_BY).map(([how, words]) => [words, count((agent) => agent.filed_by === how), claimed(how)])
+  ways.push(['not recorded', count((agent) => !Object.hasOwn(FILED_BY, agent.filed_by ?? '')), 0])
+  const said = ways.filter(([, n]) => n > 0).map(([words, n, unseen]) => `${words} ×${n}${unseen ? ` (${unseen} claimed, no checkout seen)` : ''}`)
+  const lookedUp = count((agent) => agent.host_from === 'harness_home')
+  return `- Filed by: ${said.length ? said.join(', ') : 'no agent recorded'}${lookedUp ? `; host taken from the harness home ×${lookedUp}` : ''}`
 }
 
 /** What tells one agent's entry in a receipt from another's: its session and, for a subagent, its own id. */

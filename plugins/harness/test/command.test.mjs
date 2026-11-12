@@ -492,8 +492,9 @@ test('a person who asks for a task\'s receipt from its checkout is told where wo
   const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
   new Transcript({ sessionId: SESSION, cwd: shop, branch: 'feat/3-orchestrate' }).prompt('HARNESS-TASK Acme/Tools#7\nPlan the fix.').bash('echo planning', { result: 'planning' }).write(paths.main)
   ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: shop })))
-  assert.deepEqual(box.receiptFiles(), ['receipts/Acme/Tools/7.json'])
-  const filed = join(box.harnessHome, 'receipts', 'Acme', 'Tools', '7.json')
+  // Settled at the default, 2026-11-11: owner and name are filed in lower case, however the line spells them.
+  assert.deepEqual(box.receiptFiles(), ['receipts/acme/tools/7.json'])
+  const filed = join(box.harnessHome, 'receipts', 'acme', 'tools', '7.json')
   const before = readFileSync(filed, 'utf8')
 
   for (const args of [['7', '--offline'], ['--offline'], ['7', '--json'], ['7', '--post']]) {

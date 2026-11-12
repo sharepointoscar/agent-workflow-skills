@@ -347,7 +347,7 @@ test('the session is told the tools that add to the record, and what it records 
   const text = 'It\'s "$HOME" and `backticks` that must survive; $(touch RAN-ONE) > RAN-TWO #10'
   const recorded = record(box, repo, 'decision', text, installed)
 
-  assert.equal(recorded, 'Decision recorded for issue #10 in shop.')
+  assert.equal(recorded, 'Decision recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
   assert.ok(callTool(box, repo, 'show', {}, installed).text.includes(`1. ${text} (`), 'the show tool prints the record')
   assert.ok(contextOf(startSession(box, repo)).split('\n').includes(`1. ${text}`), 'and the next session is handed the decision as it was written')
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text or in the folder name was run')

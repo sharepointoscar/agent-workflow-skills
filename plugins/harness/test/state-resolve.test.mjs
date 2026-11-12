@@ -55,9 +55,9 @@ test('an agent marks a pending approval, a failure or a decision resolved with a
   recordState(box, repo, 'decision', 'Use one state file per task')
   recordState(box, repo, 'artifact', 'plugins/harness/lib/state.mjs')
 
-  assert.deepEqual(resolve(box, repo, { kind: 'approval', entry: 1, note: 'Bear approved the merge in chat' }), { text: 'Pending approval 1 resolved for issue #10 in shop.', isError: false, error: null })
-  assert.equal(resolve(box, repo, { kind: 'failure', entry: 1, note: 'Fixed by raising the lock timeout' }).text, 'Failure 1 resolved for issue #10 in shop.')
-  assert.equal(resolve(box, repo, { kind: 'decision', entry: 1, note: 'Replaced: one file per task and host' }).text, 'Decision 1 resolved for issue #10 in shop.')
+  assert.deepEqual(resolve(box, repo, { kind: 'approval', entry: 1, note: 'Bear approved the merge in chat' }), { text: 'Pending approval 1 resolved for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.', isError: false, error: null })
+  assert.equal(resolve(box, repo, { kind: 'failure', entry: 1, note: 'Fixed by raising the lock timeout' }).text, 'Failure 1 resolved for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
+  assert.equal(resolve(box, repo, { kind: 'decision', entry: 1, note: 'Replaced: one file per task and host' }).text, 'Decision 1 resolved for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
 
   const stored = readState(box, 'shop', '10')
   assert.equal(stored.pending_approvals.length, 1, 'the resolved entry stays in the record')
@@ -76,7 +76,7 @@ test('an agent marks a pending approval, a failure or a decision resolved with a
   const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
   const again = resolve(box, repo, { kind: 'approval', entry: 1, note: 'Approved twice' })
   assert.equal(again.isError, false)
-  assert.equal(again.text, `Pending approval 1 of issue #10 in shop was already resolved (${approval.resolved.resolved_at}): nothing changed.`)
+  assert.equal(again.text, `Pending approval 1 of issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop was already resolved (${approval.resolved.resolved_at}): nothing changed.`)
   assert.equal(readFileSync(stateFile(box, 'shop', '10'), 'utf8'), before, 'byte for byte')
 
   // A person and an agent both see it resolved, with the note.
@@ -88,7 +88,7 @@ test('an agent marks a pending approval, a failure or a decision resolved with a
   assert.match(shown, /^- Artifacts: 1\n/m)
 
   // Asked for again after it was resolved, an approval is a new wait.
-  assert.equal(recordState(box, repo, 'approval', 'Merging the branch into main').text, 'Pending approval recorded for issue #10 in shop.')
+  assert.equal(recordState(box, repo, 'approval', 'Merging the branch into main').text, 'Pending approval recorded for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.')
   assert.deepEqual(readState(box, 'shop', '10').pending_approvals.map((entry) => entry.resolved?.note ?? null), ['Bear approved the merge in chat', null])
 })
 
@@ -133,7 +133,7 @@ test('a resolve the tool cannot carry out is refused with what to send instead, 
 
   const none = resolve(box, repo, { kind: 'approval', entry: 1, note: 'Approved' })
   assert.equal(none.isError, true)
-  assert.equal(none.text, 'Issue #10 in shop has no pending approvals, so there is no pending approval 1. Nothing was resolved.')
+  assert.equal(none.text, 'Issue #10 (its title is not known: no state is recorded for it yet) in shop has no pending approvals, so there is no pending approval 1. Nothing was resolved.')
   assert.deepEqual(box.files().filter((file) => file.startsWith('state/')), [], 'no state file is started to resolve nothing')
 
   recordState(box, repo, 'approval', 'Merging the branch into main')
@@ -141,7 +141,7 @@ test('a resolve the tool cannot carry out is refused with what to send instead, 
   const before = readFileSync(stateFile(box, 'shop', '10'), 'utf8')
 
   const refusals = [
-    [{ kind: 'approval', entry: 3, note: 'Approved' }, 'Issue #10 in shop has 1 pending approval, so there is no pending approval 3. Nothing was resolved.'],
+    [{ kind: 'approval', entry: 3, note: 'Approved' }, 'Issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop has 1 pending approval, so there is no pending approval 3. Nothing was resolved.'],
     [{ kind: 'artifact', entry: 1, note: 'Done' }, '`kind` is one of approval, decision, failure, and "artifact" is none of them: only a pending approval, a decision or a failure is resolved. Nothing was resolved.'],
     [{ kind: 'step', entry: 1, note: 'Done' }, '`kind` is one of approval, decision, failure, and "step" is none of them: only a pending approval, a decision or a failure is resolved. Nothing was resolved.'],
     [{ entry: 1, note: 'Approved' }, 'The resolve tool needs `kind`: one of approval, decision, failure. Nothing was resolved.'],
