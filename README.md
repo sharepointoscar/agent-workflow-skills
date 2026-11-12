@@ -1100,6 +1100,25 @@ A genuine checkout gets the same refusal when the remote has moved on since its 
 it holds a commit that was never pushed. `git pull --ff-only` puts the first right. The second
 lands through a pull request.
 
+What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
+is read from the full name of the ref `HEAD` is on. A ref outside `refs/heads/` is not a
+branch, whatever it is called, so a checkout whose `HEAD` is on `refs/main` is refused as on no
+branch, and a tag called `main` takes no checkout off its branch. A checkout that holds
+replacements (`git replace`, refs under `refs/replace/`) is refused, because a replacement makes git
+read one commit in place of another under the first one's name:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; this checkout holds replacements (`refs/replace/`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote github.com/acme/shop holds says nothing of the files here. Take them out (`git replace -d`), then run the production command again)
+```
+
+And a production command, pinned or not, is refused in a folder where git answers for files kept
+somewhere else: a `.git` file that names another clone's git directory, with `core.worktree` set
+there, or `GIT_WORK_TREE` in the environment the hook is started with.
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; it would run in /Users/you/copy, and git answers there for the files in /Users/you/shop, which that folder is not in (a `core.worktree` setting, or `GIT_WORK_TREE`), so nothing git says there is about the files this command would use)
+```
+
 A pinned remote that gives no answer is a refusal too, never a reason to take the checkout's word
 for it: the network is off, the address no longer exists, this account may not read it, or it did
 not answer within the time one `git` call is given (`HARNESS_GIT_TIMEOUT_MS`, 5 seconds unless
@@ -1377,11 +1396,29 @@ What the gates do not see:
   push to without a review, such as a folder on this machine or a branch with no protection, holds
   whatever is pushed to it. Branch protection on the server, and a deploy pipeline that builds
   from the server's branch, are the controls that hold there.
+- **A file changed after the gate has looked.** The gate reads the checkout before the line runs,
+  and the line runs after. `echo … >> scripts/deploy.sh && ./scripts/deploy.sh prod`, typed in a
+  checkout that meets its pin, is judged on the files as they were and runs with the changed one.
+  A `git apply`, `git stash pop` or `git cherry-pick` earlier on the line is held for a person.
+  `git checkout <branch> -- <file>` is not, and neither is a write by any other program.
+- **What the checkout's own git is told not to look at.** Whether anything is uncommitted is asked
+  of the checkout's git, and the account sets what that git looks at. A changed file marked with
+  `git update-index --skip-worktree` or `--assume-unchanged` is not counted. Neither is a new
+  file named in `.git/info/exclude` or in the file `core.excludesFile` names: to git it is an
+  ignored file like any other.
+- **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
+  hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
+  `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
+  of git is answered by that program. With `NODE_OPTIONS=--require <a file>`, that file's code
+  runs inside the hook before any gate, and can end it with no gate asked, the root-owned file
+  included.
 - **A production command under another name, or on no pin's list.** A command a pin lists is
   production in every folder, so a copy that names another `origin` and empties its own list is
   refused. Not seen is the same deploy reached another way: a deploy script copied to another
   name, or to another path inside a checkout (there a program written with a `/` is the file at
-  that path from the checkout's root), and whatever a script goes on to run. And a command that
+  that path from the checkout's root), whatever a script goes on to run, and a production command
+  spelled with a pattern the shell fills in (`./scripts/deploy.s[h] prod`, and
+  `./scripts/deploy.sh pro?` beside a file called `prod`). And a command that
   only a repository's own list names is read from the checkout: a copy from which that list is
   gone, in its working copy and on the branch the copy calls its default, does not list it. What
   has to hold in every folder belongs in the pin.
