@@ -84,3 +84,17 @@ test('a person is not told a task is done on a run whose failure was hidden: `||
   work.run(SUITE)
   assert.equal(work.stop(DONE).answer, null, 'run as declared, both count')
 })
+
+test('a person is not told a task is done when the suite was swapped for an echo: a line that only prints the suite command is not a run of it, and a declaration that would make `echo` the suite changes nothing with nobody there to approve it', (t) => {
+  const { box, work } = agreed(t)
+  work.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST)
+  for (const line of [`echo ${SUITE}`, `echo "${SUITE}"`, `echo ok # ${SUITE}`, `printf '%s\\n' "${SUITE}: 12 passed"`, 'echo "tests 12, pass 12, fail 0"']) {
+    work.run(line)
+    assert.match(work.stop(DONE).sentBack, /The suite was not seen passing after the last edit: the suite has not been seen running/, line)
+  }
+  const swapped = work.call('declare', { ...CONTRACT, suite_command: 'echo ok' }, { person: 'absent' })
+  assert.ok(swapped.held, 'the new declaration is held for a person')
+  assert.match(swapped.held, /"echo ok"/, 'who would be shown the suite it swaps in')
+  assert.equal(readCheckFile(box, 'shop', '14').contract.suite_command, SUITE)
+  assert.match(work.stop(DONE).sentBack, /The suite was not seen passing/)
+})
