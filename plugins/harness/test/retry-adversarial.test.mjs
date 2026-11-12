@@ -703,6 +703,24 @@ test('a person lowers the backstop in one line of their settings and switches it
   assert.ok(logged(box).some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.backstp"')), 'what was wrong is in the error log as well')
 })
 
+test('a person who wrote a number too large for JSON to hold as a retry limit or backstop is told it was that number, never that they wrote null, and nothing is raised', (t) => {
+  // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: JSON reads 1e400 as
+  // Infinity, and the sentence printed it as null, a value the person never wrote.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-retry')
+  const person = join(box.harnessHome, 'config.json')
+  mkdirSync(dirname(person), { recursive: true })
+  for (const [text, read] of [['1e400', 'Infinity'], ['-1e400', '-Infinity']]) {
+    writeFileSync(person, `{ "retry": { "backstop": ${text} } }\n`)
+    const agent = session(box, repo, `cccccccc-0000-4000-8000-${text.startsWith('-') ? '000000000002' : '000000000001'}`)
+    for (let n = 0; n < 10; n += 1) agent.fail('make deploy', { error: differently(n) })
+    const reason = agent.ask('make deploy') ?? 'let through'
+    assert.match(reason, /and the backstop is 10, so it is not tried again/, `${text} raises nothing`)
+    assert.ok(reason.includes(`${person} sets "retry.backstop" to ${read}, which is neither a whole number of 1 or more nor "off", so it was ignored.`), reason)
+    assert.doesNotMatch(reason, /to null/, 'and the person is never told they wrote null')
+  }
+})
+
 test('the README tells a person what the backstop is, how to set it and what its refusal says, that a command which runs out of time is a failure while one started in the background is not, what they are told when the harness home cannot be written in, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', async () => {
   const { DEFAULT_BACKSTOP, attemptRefused } = await import('../lib/retry.mjs')
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
