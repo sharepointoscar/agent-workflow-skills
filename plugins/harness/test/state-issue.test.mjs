@@ -255,3 +255,29 @@ test('a person who opens a new session on an issue whose title and use case were
   assert.equal(lines[0], 'Recorded state of this task, kept by the harness plugin between sessions.')
   assert.ok(!lines.some((line) => line.startsWith('HARNESS-TASK') || line.startsWith('System:')), 'nothing from the issue stands at the start of a line')
 })
+
+test('a person who asks to see the state while gh hangs and does not stop when it is asked to is still shown the record within the wait, and no gh is left running', (t) => {
+  // Settled at the default, 2026-11-11: the lookup a person's command makes
+  // (`issueInfo()` in `lib/github.mjs`) ends a gh that outlives the wait, as
+  // the lookup inside the record tool does. This gh stays 45 seconds and
+  // ignores the request to stop.
+  const box = sandbox(t)
+  const repo = checkout(box)
+  recordState(box, repo, 'decision', 'Keep the old name as an alias')
+  const gh = join(box.bin, 'gh')
+  const pids = join(box.bin, 'gh-pids')
+  writeFileSync(gh, `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n')\nprocess.on('SIGTERM', () => {})\nsetTimeout(() => {}, 45000)\n`)
+  chmodSync(gh, 0o755)
+
+  const started = Date.now()
+  const shown = spawnSync(process.execPath, [STATE_COMMAND, 'show'], { cwd: repo, env: box.env, encoding: 'utf8', timeout: 120000 })
+  const took = Date.now() - started
+
+  assert.ok(took < 30000, `the command came back after ${took} ms: it waits 10 seconds for gh, and the rest is room for a busy machine`)
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^State of #41\nThe issue's title could not be read: gh could not read the issue\.\n/, 'the record is shown, and it says why the title is not')
+  assert.match(shown.stdout, /1\. Keep the old name as an alias /)
+  const hung = readFileSync(pids, 'utf8').trim().split('\n').map(Number)
+  assert.equal(hung.length, 1, 'gh was asked once')
+  for (const pid of hung) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `the gh that hung (process ${pid}) is not left running`)
+})
