@@ -18,9 +18,9 @@ import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PLUGIN_ROOT, RECEIPT_HOOK, sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { SESSION, ended, shortSession } from './helpers/sessions.mjs'
+import { callTool } from './helpers/state-server.mjs'
 
 const STORE = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'store.mjs')).href
-const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 
 /** Long enough for a writer that gives up, far too short for one that waits for ever. */
 const LIMIT_MS = 6000
@@ -145,13 +145,16 @@ test('an agent recording state for a task whose lock is blocked is told so in a 
     put(`${file}.lock`)
     if (what !== 'a link that points nowhere') age(`${file}.lock`)
 
-    const run = spawnSync(process.execPath, [STATE_COMMAND, 'decision', 'Recorded while the lock was blocked'], { cwd: repo, env: box.env, encoding: 'utf8', timeout: LIMIT_MS })
+    // Recorded through the tool, as an agent does: ruling 1 of 2026-11-11
+    // removed the command's recording subcommands.
+    const started = Date.now()
+    const run = callTool(box, repo, 'record', { kind: 'decision', text: 'Recorded while the lock was blocked' })
 
-    assert.equal(run.signal, null, `${what}: the command ended by itself within ${LIMIT_MS} ms`)
-    assert.equal(run.status, 1, what)
-    assert.match(run.stderr, /^Nothing was recorded for issue #10 in shop: /, what)
-    assert.match(run.stderr, /not a lock/, what)
-    assert.doesNotMatch(run.stderr, /\n\s+at /, `${what}: said in a sentence, not as a stack trace`)
+    assert.ok(Date.now() - started < LIMIT_MS, `${what}: the call ended by itself within ${LIMIT_MS} ms`)
+    assert.equal(run.isError, true, what)
+    assert.match(run.text, /^Nothing was recorded for issue #10 in shop: /, what)
+    assert.match(run.text, /not a lock/, what)
+    assert.doesNotMatch(run.text, /\n\s+at /, `${what}: said in a sentence, not as a stack trace`)
     assert.equal(existsSync(file), false, what)
   }
 })

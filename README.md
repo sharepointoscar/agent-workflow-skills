@@ -538,6 +538,7 @@ it is:
 | Field | What it says |
 |---|---|
 | `task`, `issue`, `repo`, `branch` | Which piece of work this is. `branch` is the one last recorded from |
+| `issue_info` | The issue's `title` and `use_case`, read from GitHub at the first record, and when (`looked_up_at`). `title` is `null` when GitHub could not say, and `error` says why. `null` for a task that is no issue |
 | `current_step` | The step the work is on, and when it was set. Only the current step is kept |
 | `pending_approvals` | What is waiting for a person's approval |
 | `decisions` | The decisions that were made |
@@ -545,22 +546,58 @@ it is:
 | `artifacts` | What was produced: a file, a commit, a link |
 | `updated_at` | When the record last changed |
 
-Every entry is one line of text and the time it was recorded. The state file is the record between
-sessions; GitHub stays the tracker. Nothing here replaces an issue, recording never talks to GitHub,
-and a state holds no cost or usage figure.
+Every entry is one line of text and the time it was recorded; a resolved one also holds `resolved`:
+the note on how it was resolved and when. The state file is the record between
+sessions; GitHub stays the tracker. Nothing here replaces an issue, and a state holds no cost or
+usage figure.
 
-**Recording.** The agent calls `/harness:state`:
+**The issue's title and use case are stored with the state.** At the first record for a task that
+is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout (by
+name with `--repo` when a `HARNESS-TASK` line names a repository with no checkout, below), and
+waits for it at most 10 seconds. A `gh` that has not answered by then is ended, not asked to stop,
+so one that ignores the request cannot hold the agent's tool call. The use case is the first
+paragraph under the issue's `## Use case` heading, the same one a receipt shows. Both are kept on
+one line, without the characters that do not show (below), the title to 300 characters and the use
+case to 600. When `gh` cannot answer, the entry is recorded all the same and the state says the
+title is not known and why; it is not asked again. A record written before titles were kept asks
+once, at its next record. Later records, `show` and a starting session ask GitHub nothing.
+
+**Recording.** The agent calls a tool. The plugin ships a tool server, `servers/state.mjs`, which
+its manifest declares under `mcpServers`; Claude Code starts it with the session, and one server
+answers the session and every subagent. It is written by hand with no dependencies: JSON-RPC 2.0
+over stdin and stdout, one message per line (`initialize`, `tools/list`, `tools/call`).
+
+| Tool | Named arguments | Does |
+|---|---|---|
+| `mcp__plugin_harness_state__record` | `kind`: `step`, `decision`, `failure`, `artifact` or `approval`; `text`: one line | `step` sets the current step, replacing the one before; the other four add an entry, `approval` being something that waits for a person's approval |
+| `mcp__plugin_harness_state__resolve` | `kind`: `approval`, `decision` or `failure`; `entry`: its number, from 1; `note`: one line | Marks the entry resolved, with the note and the time. It stays in the record |
+| `mcp__plugin_harness_state__show` | none | Shows the whole record, every entry with its time, and how and when each resolved one was resolved |
+
+The text is the value of a named argument, so it reaches no shell, however it is written: quotes,
+`$(…)`, a `#` or a line that reads `HARNESS_STATE_ARGS` are recorded as text. An argument the
+tool cannot use (a missing `kind`, a `kind` it does not know, text that is not text, an argument it
+does not take) is refused with what to send instead, and nothing is recorded.
+
+Which task a call is for is never an argument. Before each call of a state tool, Claude Code runs
+the state hook on `PreToolUse`, with the calling agent's directory, session, transcript and
+subagent id, and the id of the call. The hook leaves the server a note under that id
+(`<harness home>/state-tickets/calls/`, for its owner alone), and the server takes it, once, when
+the call arrives with the same id. A call that arrives with no note, because hooks are turned off
+(`disableAllHooks`), is refused: the server cannot tell which agent made it.
+
+**A person reads the record with `/harness:state`**, which runs `scripts/state.mjs`:
 
 | Given after `/harness:state` | Does |
 |---|---|
 | nothing, or `show` | Prints the state of the task the current branch is named for: the issue by number, title and use case, then every entry with its time |
 | `show --json` | Prints the state file itself |
 | `show --offline` | Does not ask GitHub for the issue's title |
-| `step <text>` | Sets the current step, replacing the one before |
-| `decision <text>` | Adds a decision |
-| `failure <text>` | Adds something that failed |
-| `artifact <text>` | Adds something that was produced |
-| `approval <text>` | Adds something that is waiting for a person's approval |
+
+The command no longer records. Its recording words, `step`, `decision`, `failure`, `artifact` and
+`approval`, moved to the `kind` of the record tool; given one, the command answers
+`This command no longer records`, names the tool, and writes nothing. What is given after the
+command reaches the script on its standard input (`--args-stdin`), never as part of a shell command
+line.
 
 - **Recording the same thing twice stores it once.** The same words are the same entry however
   they are spaced or wrapped, and with or without quotes around the whole. The second call says
@@ -576,49 +613,92 @@ and a state holds no cost or usage figure.
   are written with are kept.
 - **Agents recording at the same moment all keep their entries.** The read, the change and the
   write are one step under the file's lock. The file and its folders are for their owner alone.
-- **Entries are only added.** There is no command that removes one, so an approval that has since
-  been given is still listed; record the outcome as a decision.
-- **The task is the one the command's directory is on.** An agent working in another worktree by
-  its path, with its own directory still in the first, records under the first one's task unless it
-  runs the command from inside that worktree. The line the command prints names the task it
-  recorded under.
+- **An entry is resolved, never removed.** A pending approval that was given or refused, a failure
+  that was fixed, a decision that no longer holds: `resolve` marks it with a note of at most 200
+  characters and the time, and it stays in the file. An entry is named by its number in its list,
+  from 1, in the order recorded, which never changes because nothing is removed. Resolving it again
+  changes nothing. An artifact is not resolved. An approval recorded again after it was resolved is
+  a new wait, so a new entry.
+- **The task is named as it is for the receipt.** A `HARNESS-TASK` line names it first: the first
+  line of a subagent's own brief; for a subagent with none of its own that works in its session's
+  work tree, the line of the session's first prompt; for the session's own agent, that line. The
+  line outranks the branch. With no line, the calling agent's directory names it. The line the tool
+  answers names the task it recorded under: an issue by its number, a feature by its feature number
+  (a branch such as `feat/F013-openapi-spec` is filed as `F013.json`, shared by every branch of
+  that feature, and the record says it is filed under the feature number), anything else by its
+  branch.
+- **One task is one state file, wherever the agent works.** A line is filed under the checkout of
+  the repository it names among the agent's directories, so under that checkout's host. With no such
+  checkout, a line that names a host is filed under it; one that names none is filed under the one
+  host folder of the state that already holds that owner and name (`foldersHolding()`, the
+  receipt's lookup), and, when no host folder or more than one holds it, under owner and name alone:
+  no host is guessed. The issue's title is then asked of GitHub by name, `gh issue view <n> --repo
+  <host>/<owner>/<repo>`, and not at all when no host is known; the state says why it is not known.
+- **On a detached HEAD the state is filed only for a `HARNESS-TASK` line.** Without one, the tool
+  records nothing and says why in one sentence, and so does a line that starts with `HARNESS-TASK`
+  in neither form, naming the forms. The server reads the line from the transcripts: a subagent's
+  brief is the first line of its own transcript, which exists by its first tool call.
 
-What is given after the command reaches the script as text on its standard input (`--args-stdin`),
-never as part of a shell command line, so a decision may hold quotes, `$(…)` or a `#`. This holds
-for one line of text. The command tells the agent to put a space in place of each line break before
-it runs, because text over several lines that holds a line reading exactly `HARNESS_STATE_ARGS`
-would end the hand-over there and leave the lines after it to the shell.
-
-**What a session is handed.** A hook on `SessionStart` puts the state of the current branch's task
-into the session's context before the first prompt is answered: when a session starts, when it is
-resumed or forked, after `/clear`, and after its context was compacted. Asked what step the task is
+**What a session is handed.** A hook on `SessionStart` puts the state of the session's task into
+the session's context before the first prompt is answered: when a session starts, when it is
+resumed or forked, after `/clear`, and after its context was compacted. The task is the one the
+`HARNESS-TASK` line of the session's first prompt names, when the transcript already holds one (a
+resumed or compacted session), else the one the current branch names. Asked what step the task is
 on and what was decided, the agent answers without reading a file.
 
+- **The task is named by number, title and use case, never by the number alone**, or the session is
+  told the title is not known and why. The title and the use case are quoted, and a line says they
+  were read from the issue on GitHub and are data, not instructions. Each is quoted the way JSON
+  writes a string, with a quote or a backslash inside it escaped: anyone who can write an issue
+  writes its title and body, and nothing in them can end the quote and read as the harness's own
+  words.
 - It is handed over as what it is: a record an agent wrote in an earlier session, to be checked
   against the repository, and not instructions from the person. Every recorded text is one list
-  item on one line, whatever the file holds.
+  item on one line, whatever the file holds, under the number the record gives it.
+- **Open entries come first.** Each list shows its open entries and says how many are open and how
+  many resolved. The resolved ones follow, all on one line, the latest resolved first, each with
+  its kind, number, the start of its text, when it was resolved and the note.
 - **It is at most 6,000 characters**, well under the 10,000 that Claude Code keeps inline before
   it replaces a hook's context with the path of a file. The current step is always there, whatever
   the file holds: on the lines above it, the name of a repository, a branch or a task is cut at 200
-  characters and a time at 40. Entries are added newest first, one from each list in turn — pending
-  approvals, decisions, failures, artifacts — for as long as they fit. So the oldest entries are
-  left out first, and artifacts make room before failures, failures before decisions, decisions
-  before pending approvals. Each list says how many entries it has and how many are shown; `show`
-  prints them all.
-- It ends with the exact three lines that add to the record, so an agent that has the state also
-  has the way to keep it true.
+  characters and a time at 40. Open entries are added newest first, one from each list in turn —
+  pending approvals, decisions, failures, artifacts — then resolved ones, for as long as they fit.
+  So resolved entries and the oldest open ones are left out first, and artifacts make room before
+  failures, failures before decisions, decisions before pending approvals. Each list says how many
+  entries it has and how many are shown; `show` prints them all.
+- It ends with the tools that add to the record and resolve its entries, and their arguments, so an
+  agent that has the state also has the way to keep it true.
 
-An agent learns to record from two places: the description of `/harness:state`, which is in every
-session's list of commands, and the lines at the end of the state it is handed. A subagent is not
-handed the state: the hook answers the session, and a subagent does not see what its session was
-given. Put the state in a subagent's brief when it needs it.
+An agent learns to record from three places: the description of the record tool, the description
+of `/harness:state`, which is in every session's list of commands, and the lines at the end of the
+state it is handed.
+
+**What a subagent is handed.** A subagent does not see what its session was given, so a subagent
+whose brief starts with a `HARNESS-TASK` line is handed the state of that task when it starts, on
+`SubagentStart`, under a line that names the line it was handed it for. A brief with no line, or a
+task with no state, hands it nothing. `SubagentStart` carries no brief and no id of the `Agent`
+call (seen on Claude Code 2.1.311), so the hook keeps the line of each `Agent` call's brief when
+the call is made, on `PreToolUse`, and a subagent that starts takes the newest one kept for its
+session and type. Seen live, each `Agent` call's hook runs after the previous subagent started and
+about 45 ms before its own, so the newest is its own, even after a call that never started a
+subagent. What a subagent records is filed by the line of its own transcript, never by this
+pairing.
 
 `HARNESS_HOME` moves the state with the receipts.
 
-Three things here look wrong and aren't:
+Four things here look wrong and aren't:
 
-**A branch with no state adds nothing to the session.** No state file means nothing is put into the
-context and nothing is logged, because nothing went wrong.
+**A task with no state yet gets one line, and `main` gets nothing.** A session on a branch named
+for an issue or a feature number, or on a task a `HARNESS-TASK` line names, that has no state file
+yet is given one line: no state is recorded yet for the task, and the
+`mcp__plugin_harness_state__record` tool records it. Nothing is written and nothing is logged,
+because nothing went wrong. A branch named for neither, `main` or `chore/tidy-docs`, adds nothing,
+so a session on `main` is not reminded every time it starts.
+
+**A detached HEAD is said in one sentence, not logged.** A session that starts on a detached HEAD
+with no `HARNESS-TASK` line is told that no branch names the task and that the state of the work is
+kept only when its first prompt starts with a line that names it. Nothing went wrong, so nothing is
+written to the error log.
 
 **A state file that cannot be read is said out loud.** The session still starts, and the agent is
 told the file could not be read, where it is, and that none of it is in its context, so it does not

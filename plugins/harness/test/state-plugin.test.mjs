@@ -3,7 +3,8 @@
  *
  * The wiring of the state: that Claude Code is told to run the hook whenever a
  * session starts, that `/harness:state` runs the command that ships in the
- * plugin, and that the README says what a person and an agent need to know.
+ * plugin and shows the record, and that the README says what a person and an
+ * agent need to know.
  */
 
 import { test } from 'node:test'
@@ -12,6 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { TOOL_PREFIX, recordState } from './helpers/state-server.mjs'
 
 const readJson = (...parts) => JSON.parse(readFileSync(join(PLUGIN_ROOT, ...parts), 'utf8'))
 
@@ -45,7 +47,8 @@ function typeStateCommand(box, cwd, given) {
   return spawnSync('/bin/sh', ['-c', commandLine], { cwd, env: box.env, encoding: 'utf8' })
 }
 
-test('/harness:state runs the state command that ships in the plugin, and its description tells an agent when to call it', () => {
+test('/harness:state runs the state command that ships in the plugin, and its description tells an agent when to record and with which tool', () => {
+  // Ruling of 2026-11-11: an agent records through the tool server, and the command keeps show only.
   const state = readJson('.claude-plugin', 'plugin.json').commands?.state
   assert.ok(state, 'the manifest declares a `state` command, which Claude Code offers as /harness:state')
 
@@ -58,32 +61,40 @@ test('/harness:state runs the state command that ships in the plugin, and its de
   // The description is all an agent sees of the command before it calls it.
   for (const word of ['step', 'decision', 'failure', 'artifact', 'approval']) assert.match(state.description, new RegExp(`\\b${word}`), `the description names the ${word}`)
   assert.match(state.description, /next session/, 'and says why to record: the next session inherits it')
-  for (const word of ['show', 'step', 'decision', 'failure', 'artifact', 'approval']) assert.ok(state.argumentHint.includes(word), `the hint offers ${word}`)
+  assert.ok(state.description.includes(`${TOOL_PREFIX}record`), 'and names the tool an agent records with')
+  for (const word of ['show', '--json', '--offline']) assert.ok(state.argumentHint.includes(word), `the hint offers ${word}`)
+  for (const word of ['step', 'decision', 'failure', 'artifact', 'approval']) assert.ok(!state.argumentHint.includes(word), `and no longer offers ${word}, which the command does not record`)
 })
 
-test('what is given after /harness:state is recorded as written and never run by the shell', (t) => {
+test('what is given after /harness:state is never run by the shell, and a word that used to record is refused with the tool that records now', (t) => {
+  // Ruling of 2026-11-11: recording goes through the tool server; the command keeps show only.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
   box.fakeGh({ issue: null }) // the tests may not talk to GitHub
   const given = 'Use $(touch RAN-ONE) and `touch RAN-TWO`; touch RAN-THREE & it\'s "quoted" #10 > RAN-FOUR'
 
-  const recorded = typeStateCommand(box, repo, `decision ${given}`)
+  const refused = typeStateCommand(box, repo, `decision ${given}`)
 
-  assert.equal(recorded.status, 0, recorded.stderr)
-  assert.match(recorded.stdout, /^Decision recorded for issue #10 in shop\.\n$/)
-  const file = join(box.harnessHome, 'state', 'shop', '10.json')
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).decisions.map((entry) => entry.text), [given])
+  assert.equal(refused.status, 2)
+  assert.equal(refused.stdout, '')
+  assert.match(refused.stderr, /^This command no longer records: record the decision with the mcp__plugin_harness_state__record tool/)
+  assert.deepEqual(box.files(), [], 'nothing was recorded')
   assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'], 'nothing in the text was run')
 
+  recordState(box, repo, 'decision', given)
+  const file = join(box.harnessHome, 'state', 'shop', '10.json')
   const shown = typeStateCommand(box, repo, '')
   assert.equal(shown.status, 0, shown.stderr)
   assert.match(shown.stdout, /^State of #10\n/, 'with nothing given, the state is shown')
+  assert.ok(typeStateCommand(box, repo, 'show --offline').stdout.includes(`1. ${given} (`), 'and what was recorded is shown as written')
   assert.equal(typeStateCommand(box, repo, '--json').stdout, readFileSync(file, 'utf8'))
-  assert.equal(typeStateCommand(box, repo, 'step Reading the review').status, 0)
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).current_step.text, 'Reading the review')
+  assert.equal(typeStateCommand(box, repo, 'step Reading the review').status, 2)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).current_step, null, 'the step was not set through the command')
+  assert.deepEqual(readdirSync(repo).sort(), ['.git', 'note.txt'])
 })
 
 test('the README says where the state is kept, how an agent adds to it, and how much of it a session is handed', async () => {
+  // Ruling of 2026-11-11: recording moved to the tool server, so the README names its tools and says where the recording words went.
   const { CONTEXT_MAX, KINDS, STEP, TEXT_MAX } = await import('../lib/state.mjs')
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const start = readme.indexOf('\n## The harness plugin\n')
@@ -111,6 +122,10 @@ test('the README says where the state is kept, how an agent adds to it, and how 
     ...Object.values(KINDS).map((kind) => kind.list),
     'current_step',
     'updated_at',
+    `${TOOL_PREFIX}record`,
+    `${TOOL_PREFIX}show`,
+    'mcpServers',
+    'This command no longer records',
   ]) {
     assert.ok(section.includes(needle), `the section mentions ${needle}`)
   }
