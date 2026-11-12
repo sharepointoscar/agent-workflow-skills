@@ -10,8 +10,13 @@
  * another under `rules` in the harness settings:
  *
  *   { "rules": { "git-add-all": "warn" } }
+ *
+ * A softer mode is read only from the root-owned settings file
+ * (`lib/gates/root-settings.mjs`); every other settings file may only make a
+ * rule stricter.
  */
 
+import { softenedIn } from '../gates/root-settings.mjs'
 import { tildify } from '../home.mjs'
 
 export const RULES = {
@@ -47,29 +52,43 @@ export const STRICTNESS = { off: 0, warn: 1, block: 2 }
 
 const quoted = (names) => names.map((name) => `"${name}"`).join(', ')
 
+/** Each settings file a rule may be made stricter in after the root-owned file, as a softer mode there is named. */
+const TIGHTENS = {
+  person: { file: 'The person-wide settings file', only: 'the person-wide settings may' },
+  repo: { file: 'The repository settings file', only: 'a repository may' },
+}
+
 /**
- * The mode of every rule, from each settings file's own values, as
- * `readConfig` returns them in `own`: `{ person, repo }`. `files` names the
- * two files, for the sentences.
+ * The mode of every rule, from each settings file's own values: `root`, the
+ * root-owned file's settings when that file counts (`readRootFile()`), and
+ * `person` and `repo` as `readConfig` returns them in `own`. `files` names the
+ * three files, for the sentences: `files.root` is the root-owned file the hook
+ * reads, or `null` when it reads none.
  *
  * Returns `{ modes, problems }`. `modes` has every rule in the catalog. The
- * person's file sets a rule's mode, softer or stricter than its default. The
- * repository's file may only make a mode stricter: a softer one there is
- * ignored and named in `problems`, since that file is written by whoever
- * works in the repository, an agent included.
+ * root-owned file sets a rule's mode, softer or stricter than its default.
+ * The person-wide file and then the repository's may only make a mode
+ * stricter: an agent runs as the account that can write both. A softer mode
+ * in either is ignored and named in `problems`, with where a rule is softened.
  */
-export function ruleModes({ person = null, repo = null } = {}, files = {}) {
+export function ruleModes({ root = null, person = null, repo = null } = {}, files = {}) {
   const modes = Object.fromEntries(Object.keys(RULES).map((name) => [name, DEFAULT_MODE]))
   const problems = []
-  const fromPerson = readModes(person?.rules, modes, problems)
-  const fromRepo = readModes(repo?.rules, { ...modes }, problems)
-  for (const [rule, { mode, name }] of Object.entries(fromRepo)) {
-    if (STRICTNESS[mode] >= STRICTNESS[modes[rule]]) {
-      modes[rule] = mode
-      continue
+  const setIn = {}
+  for (const rule of Object.keys(readModes(root?.rules, modes, problems))) setIn[rule] = 'root'
+  const softenedOnlyIn = softenedIn(files.root ?? null, process.platform, 'rule')
+  for (const [which, settings] of [['person', person], ['repo', repo]]) {
+    const words = TIGHTENS[which]
+    for (const [rule, { mode, name }] of Object.entries(readModes(settings?.rules, { ...modes }, problems))) {
+      if (STRICTNESS[mode] >= STRICTNESS[modes[rule]]) {
+        modes[rule] = mode
+        setIn[rule] = which
+        continue
+      }
+      const by = setIn[rule] ? files[setIn[rule]] : null
+      const held = setIn[rule] ? `the mode ${by ? tildify(by) : 'the person-wide settings'} gives it` : 'its default'
+      problems.push(`${words.file} ${files[which] ? tildify(files[which]) : ''} sets the rule "${name}" to "${mode}", which is softer than "${modes[rule]}", ${held}, and ${words.only} only make a rule stricter, so it stays at "${modes[rule]}". ${softenedOnlyIn}`)
     }
-    const held = Object.hasOwn(fromPerson, rule) ? `the mode ${files.person ? tildify(files.person) : 'the person-wide settings'} gives it` : 'its default'
-    problems.push(`The repository settings file ${files.repo ? tildify(files.repo) : ''} sets the rule "${name}" to "${mode}", which is softer than "${modes[rule]}", ${held}, and a repository may only make a rule stricter, so it stays at "${modes[rule]}". Only the person-wide settings${files.person ? `, ${tildify(files.person)},` : ''} may soften a rule.`)
   }
   return { modes, problems }
 }

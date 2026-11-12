@@ -14,8 +14,13 @@
  * command that needs git to be judged is refused with that reason. If the
  * hook itself breaks, the command proceeds and the reason is one line in
  * `<harness home>/logs/errors.log`.
+ *
+ * A rule is softened or switched off only in the root-owned settings file,
+ * `ROOT_SETTINGS_FILE`: one fixed place, which no environment variable,
+ * argument or settings key moves.
  */
 
 import { rulesToolHook } from '../lib/rules/hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-rulesToolHook()
+rulesToolHook(ROOT_SETTINGS_FILE)

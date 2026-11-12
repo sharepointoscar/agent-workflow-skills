@@ -14,8 +14,13 @@
  * ends and the person is told what was not checked. If the hook itself
  * breaks, the turn ends and the reason is one line in
  * `<harness home>/logs/errors.log`.
+ *
+ * A rule is softened or switched off only in the root-owned settings file,
+ * `ROOT_SETTINGS_FILE`: one fixed place, which no environment variable,
+ * argument or settings key moves.
  */
 
 import { rulesStopHook } from '../lib/rules/hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-rulesStopHook()
+rulesStopHook(ROOT_SETTINGS_FILE)

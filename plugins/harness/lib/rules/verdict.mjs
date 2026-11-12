@@ -8,6 +8,7 @@
  */
 
 import { readConfig } from '../config.mjs'
+import { readRootFile } from '../gates/root-settings.mjs'
 import { logError, tildify } from '../home.mjs'
 import { RULES, ruleModes } from './catalog.mjs'
 
@@ -23,10 +24,16 @@ import { RULES, ruleModes } from './catalog.mjs'
  * the sentences go into whatever is said about the findings, where the person
  * who expected a rule to be off will meet them. `files` is where the settings
  * were read from, so that text can say which files to look in.
+ *
+ * `root` is the root-owned settings file as `readRootFile()` reads it: the
+ * only file a rule is softened or switched off in. Left out, none is read.
  */
-export function judge(findings, cwd) {
-  const { own, problems: fromFiles, files } = readConfig(cwd)
-  const { modes, problems: fromRules } = ruleModes(own, files)
+export function judge(findings, cwd, root = readRootFile(null)) {
+  const { own, problems: fromFiles, files: read } = readConfig(cwd)
+  const files = { root: root.file, ...read }
+  const ruled = ruleModes({ ...own, root: root.counts ? root.settings : null }, files)
+  const { modes } = ruled
+  const fromRules = [...root.problems, ...ruled.problems]
   for (const problem of fromRules) logError('rules', new Error(problem), { files })
   const checked = findings.filter((finding) => !finding.unchecked)
   return {
@@ -49,7 +56,8 @@ function explain(findings) {
  */
 function settingsNote({ problems, files }, forAgent = true) {
   if (!problems.length) return ''
-  const read = [files.person, files.repo].filter(Boolean).map(tildify).join(' and ')
+  const named = [files.root, files.person, files.repo].filter(Boolean).map(tildify)
+  const read = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named.join('')
   return `\n\nThe harness settings have a mistake, and a setting that cannot be used never switches a rule off or softens it.${forAgent ? ' Tell the person.' : ''} Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
 }
 

@@ -773,11 +773,16 @@ under `rules`:
 { "rules": { "uncommitted-files": "warn", "bare-issue-number": "off" } }
 ```
 
-**Only your own settings, `~/.claude/harness/config.json`, may soften or switch off a rule.**
-`.claude/harness.json` at the top of a repository may only make a rule stricter there, for instance
-`block` where you set `warn`. A softer mode in the repository's file is ignored, and the next
-refusal names it, because that file is written by whoever works in the repository, an agent
-included.
+**Only the root-owned `harness.json` may soften or switch off a rule:** the file "Changing a
+gate" under "Approval gates" describes, read through the same checks. Your own settings,
+`~/.claude/harness/config.json`, and `.claude/harness.json` at the top of a repository may only make
+a rule stricter, for instance `block` where the root-owned file set `warn`, because an agent runs
+as the account that can write both. A softer mode in either is ignored, and the next refusal names
+it with the root-owned file:
+
+```text
+- The person-wide settings file ~/.claude/harness/config.json sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". A rule is softened or switched off only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
 
 With `warn` the command runs, or the turn ends, and the same words are shown as a warning: to the
 agent and to you for a command, to you alone for a turn, since the agent has stopped. With `off`
@@ -1419,6 +1424,11 @@ managed settings in:
 ```json
 { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
 ```
+
+The same file, read through the same checks, is the only place a mechanical rule is softened or
+switched off (`rules`, under "Mechanical rules"), the retry limit and its backstop raised or
+switched off (`retry`, under "The retry limit"), and the round limit raised (`rounds`, under "Repair
+rounds"). Every other settings file may only make those stricter.
 
 The path is fixed. No environment variable, argument or settings key moves it, `HARNESS_HOME`
 included, since an agent can set all of those. On Windows the hook has no owner and no mode to
