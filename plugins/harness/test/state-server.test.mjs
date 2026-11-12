@@ -10,11 +10,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { INITIALIZE, INITIALIZED, TOOL_PREFIX, callTool, preToolUsePayload, recordState, runHook, serve } from './helpers/state-server.mjs'
+import { INITIALIZE, INITIALIZED, STATE_SERVER, TOOL_PREFIX, callTool, preToolUsePayload, recordState, runHook, serve } from './helpers/state-server.mjs'
 
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 const stateFile = (box, repo, task) => join(box.harnessHome, 'state', repo, `${task}.json`)
@@ -412,4 +412,80 @@ test('a call with arguments of the wrong type, with fields missing, or a megabyt
   }
 
   assert.deepEqual(box.files(), [], 'no state file, no error log, and no note left over')
+})
+
+test('the server stays for as long as Claude Code holds its input open, ends by itself when the input closes, even in the middle of a call and of a line, and leaves no process behind', async (t) => {
+  // Independent QA, 2026-11-11. The other tests hand the server its input and
+  // close it in one go. Here the server is held open, as Claude Code holds it
+  // for a whole session, and then its input is closed at the worst moment:
+  // while a call is waiting on a gh that hangs, with half a line still unsent.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  // A gh that notes its process id, does not stop when asked to, and stays for two minutes.
+  const ghPids = join(box.bin, 'gh-pids')
+  writeFileSync(join(box.bin, 'gh'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(ghPids)}, process.pid + '\\n')\nprocess.on('SIGTERM', () => {})\nsetTimeout(() => {}, 120000)\n`)
+  chmodSync(join(box.bin, 'gh'), 0o755)
+
+  const LIMIT_MS = 45000 // the lookup waits 10 seconds for gh; the rest is room for a busy machine
+  const within = (promise, what) => {
+    let timer
+    const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`${what} within ${LIMIT_MS} ms`)), LIMIT_MS)))
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+  }
+  const start = () => {
+    const child = spawn(process.execPath, [STATE_SERVER], { cwd: repo, env: box.env, stdio: ['pipe', 'pipe', 'pipe'] })
+    t.after(() => child.kill('SIGKILL')) // only a server that did not end by itself is still there to be killed
+    const seen = { out: '', err: '' }
+    child.stdout.on('data', (chunk) => (seen.out += chunk))
+    child.stderr.on('data', (chunk) => (seen.err += chunk))
+    const ended = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })))
+    const answers = () => seen.out.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    const answered = (id) =>
+      new Promise((resolve) => {
+        const look = () => (answers().some((answer) => answer.id === id) ? resolve() : setTimeout(look, 20))
+        look()
+      })
+    return { child, seen, ended, answers, answered }
+  }
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch (error) {
+      return error.code === 'ESRCH'
+    }
+  }
+
+  // It answers, and then it stays: nothing is left to answer, and its input is still open.
+  const server = start()
+  server.child.stdin.write(`${JSON.stringify(INITIALIZE)}\n${JSON.stringify(INITIALIZED)}\n`)
+  await within(server.answered(0), 'the server answered initialize')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(server.child.exitCode, null, 'the server is still there while its input is open')
+
+  // A call the hook saw, whose first record asks gh, which hangs; then a last line with no line break, and the input closes.
+  const toolUseId = `toolu_closing_${process.pid}`
+  const args = { kind: 'decision', text: 'Recorded as the session ended' }
+  assert.equal(runHook(box, preToolUsePayload({ cwd: repo, tool: `${TOOL_PREFIX}record`, args, toolUseId, transcriptPath: join(box.projects, 'project', 'session.jsonl') })).status, 0)
+  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'record', arguments: args, _meta: { 'claudecode/toolUseId': toolUseId } } }
+  server.child.stdin.end(`${JSON.stringify(call)}\n{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+
+  assert.deepEqual(await within(server.ended, 'the server ended once its input was closed'), { code: 0, signal: null })
+  assert.equal(server.seen.err, '', 'it wrote nothing to stderr')
+  const byId = Object.fromEntries(server.answers().map((answer) => [answer.id, answer]))
+  assert.equal(byId[2].result.content[0].text, 'Decision recorded for issue #10 in shop.', 'the call it was in the middle of was carried out and answered')
+  assert.deepEqual(byId[9].result, {}, 'and the last line, which had no line break, was answered too')
+  assert.deepEqual(texts(readState(box, 'shop', '10').decisions), ['Recorded as the session ended'])
+
+  assert.ok(gone(server.child.pid), 'the server is gone')
+  const asked = readFileSync(ghPids, 'utf8').trim().split('\n').map(Number)
+  assert.equal(asked.length, 1, 'gh was asked once')
+  assert.ok(gone(asked[0]), `and the gh it was waiting on (process ${asked[0]}) is not left running`)
+
+  // A server whose input closes before anything was said ends too, having said nothing.
+  const silent = start()
+  silent.child.stdin.end()
+  assert.deepEqual(await within(silent.ended, 'a server that was told nothing ended'), { code: 0, signal: null })
+  assert.equal(silent.seen.out + silent.seen.err, '')
+  assert.ok(gone(silent.child.pid))
 })
