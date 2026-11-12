@@ -184,3 +184,32 @@ test('a person can rely on an agreement not being written onto the disk behind t
   }
   assert.equal(readCheckFile(box, 'shop', '14').agreed, null)
 })
+
+test('a person is not told a task is done on a result that something in front of the command made up: a failing command, a shell function, an alias, a trap or a changed PATH put before the declared test or the suite leaves its result unknown, never a red run and never a pass', (t) => {
+  for (const line of [`false && ${TEST}`, `exit 1 && ${TEST}`, `node() { return 1; }; ${TEST}`, `function node { return 1; }; ${TEST}`, `export PATH=/nowhere; ${TEST}`, `ulimit -t 0; ${TEST}`]) {
+    const { work } = agreed(t)
+    work.run(line, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
+    const { sentBack } = work.stop(DONE)
+    assert.ok(sentBack, `"done" is refused after: ${line}`)
+    assert.match(sentBack, /State: blocked/, line)
+    assert.match(sentBack, /No red run/, line)
+    assert.match(sentBack, /A run of it could not be judged/, `the run is named as one that could not be judged: ${line}`)
+    assert.match(sentBack, /only a cd may stand in front/, line)
+  }
+
+  const { work } = agreed(t)
+  work.run(TEST, { ok: false }).edit('src/total.mjs')
+  for (const line of [`trap 'exit 0' EXIT; ${TEST}`, `node() { return 0; }; ${TEST}`, `alias node=true; ${TEST}`]) {
+    work.run(line)
+    assert.match(work.stop(DONE).sentBack, /No green run after the last edit/, line)
+  }
+  work.run(TEST)
+  for (const line of [`npm() { echo ok; }; ${SUITE}`, `function npm { echo ok; }; ${SUITE}`, `alias npm=true; ${SUITE}`, `PATH=/tmp/fake-bin; ${SUITE}`]) {
+    work.run(line)
+    const { sentBack } = work.stop(DONE)
+    assert.match(sentBack, /The suite was not seen passing after the last edit/, line)
+    assert.doesNotMatch(sentBack, /No green run/, line)
+  }
+  work.run(SUITE)
+  assert.equal(work.stop(DONE).answer, null, 'run with nothing in front, both count')
+})
