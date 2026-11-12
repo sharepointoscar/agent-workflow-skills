@@ -51,6 +51,6 @@ test('a session on a branch that names no task is told of a check only when ther
   const other = sandbox(t)
   const repo = other.repo('shop', 'feat/14-proof')
   assert.equal(callCheck(other, repo, 'declare', CONTRACT).isError, false)
-  writeFileSync(checkFile(other, 'shop', 'issue-14'), '{ not json')
+  writeFileSync(checkFile(other, 'shop', '14'), '{ not json')
   assert.match(startedIn(other, repo), /check file of this task could not be read/)
 })
