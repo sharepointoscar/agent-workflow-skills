@@ -357,3 +357,30 @@ test("nothing in the hook's environment that sends git to another repository or 
   const rewritten = spawnSync('git', ['ls-remote', origin, 'refs/heads/main'], { cwd: forged, env: { ...box.env, GIT_CONFIG_GLOBAL: settings }, encoding: 'utf8' })
   assert.equal(rewritten.stdout.slice(0, 40), tip, 'git, asked directly with that rule, gives the unreviewed commit')
 })
+
+test('a `git` planted first on `PATH` that fails, says nothing or never answers lets no pinned command run and softens no approval gate', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  // A checkout that does not meet its pin: on a feature branch.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+  assert.equal(decide(box, repo, DEPLOY).refused, true, 'refused with the real git to begin with')
+
+  const plant = (name, text) => {
+    const dir = join(box.root, `planted-${name}`)
+    write(join(dir, 'git'), text)
+    chmodSync(join(dir, 'git'), 0o755)
+    return dir
+  }
+  // What is not shown here, because it does not hold: a planted `git` that answers as the forger likes. The README says so
+  // under "What the gates do not see", and `gates-readme.test.mjs` holds it to that.
+  const planted = { 'fails every time': '#!/bin/sh\nexit 128\n', 'says nothing and succeeds': '#!/bin/sh\nexit 0\n', 'never answers': '#!/bin/sh\nexec sleep 30\n' }
+  for (const [how, text] of Object.entries(planted)) {
+    const env = { PATH: `${plant(how.replaceAll(' ', '-'), text)}:${box.env.PATH}`, HARNESS_GIT_TIMEOUT_MS: '400' }
+    const deploy = decide(box, repo, DEPLOY, env)
+    assert.ok(deploy.refused || deploy.held, `a git that ${how}: the pinned command is refused or waits for a person, and does not run`)
+    for (const line of ['gh pr merge 1', 'gh issue close 1', 'gh pr create --fill', 'git push origin main']) {
+      const answer = decide(box, repo, line, env)
+      assert.ok(answer.refused || answer.held, `a git that ${how}: \`${line}\` is refused or waits for a person, as with the real git`)
+    }
+  }
+})
