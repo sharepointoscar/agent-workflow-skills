@@ -59,6 +59,17 @@ export function rootSettingsFile(platform) {
 /** The root-owned settings file on this system, or `null`. This is the path the gates hook reads. */
 export const ROOT_SETTINGS_FILE = rootSettingsFile(process.platform)
 
+/**
+ * Where a gate is softened, as a sentence for a prompt that has just said a
+ * softer value somewhere else was ignored. `file` is the root-owned file the
+ * hook reads, or `null` when it reads none.
+ */
+export function softenedIn(file, platform = process.platform) {
+  if (typeof file === 'string' && file !== '') return `A gate is softened only in ${file}, which root owns and \`sudo\` writes.`
+  if (platform === 'win32') return 'No gate can be softened on Windows: the harness cannot check there who owns a file, so it reads no file that could soften one.'
+  return 'No gate can be softened here: the harness reads no root-owned settings file on this system.'
+}
+
 /** The mode bits that let a file's group, or anyone else, write it. */
 const WRITABLE_BY_OTHERS = 0o022
 /** A settings file is a few lines. Anything past this is not read. */

@@ -1,12 +1,18 @@
 /**
  * The mode each gate is in, for the repository a command runs in.
  *
- * Two files are read, and they do not have the same say.
- * `<harness home>/config.json` is the person's own: it may set a gate to any
- * mode, softer or stricter. `<repo root>/.claude/harness.json` travels with
- * the repository, and an agent working there can write it, so it may only
- * make a gate stricter than it otherwise is. A softer mode in it is ignored
- * and said, never applied.
+ * Three files are read, and they do not have the same say.
+ *
+ * - The root-owned file (`root-settings.mjs`) may set a gate to any mode,
+ *   softer or stricter. It is the only one the account an agent runs as
+ *   cannot write, so it is the only one that can soften a gate or switch it
+ *   off.
+ * - `<harness home>/config.json` is the person's own, and
+ *   `<repo root>/.claude/harness.json` travels with the repository. An agent
+ *   can write both, the one as the account it runs as and the other by
+ *   working in the repository, so each may only make a gate stricter than it
+ *   otherwise is. A softer mode in either is ignored and said, with where a
+ *   gate is softened, never applied.
  *
  *   { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
  *
@@ -36,6 +42,7 @@ import { harnessHome, logError, tildify } from '../home.mjs'
 import { gitSilence } from '../rules/ask.mjs'
 import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
+import { readRootSettings, softenedIn } from './root-settings.mjs'
 
 /** Keys under `gates` that are not the name of a gate. */
 const OTHER_KEYS = new Set(['production_commands'])
@@ -201,13 +208,15 @@ function productionIn(gates, path, problems) {
  * Returns `{ modes, production, problems, files }`: `modes` the mode of every
  * gate by name, `production` the commands the repository lists as production
  * (`{ text, words }` each), `problems` one sentence per setting that was
- * ignored, `files` the two paths.
+ * ignored, `files` the three paths.
  *
  * Never throws. When the files cannot be found or read at all, every gate is
  * at the mode it ships with, which no failure can make softer.
  * `committedOf` gives what the default branch has committed for a root.
+ * `root` is the root-owned file as `readRootSettings` read it. Left out,
+ * there is no such file, and so nothing that softens a gate.
  */
-export function gateSettings(dir, committedOf = committedOrNothing) {
+export function gateSettings(dir, committedOf = committedOrNothing, root = readRootSettings(null)) {
   const modes = Object.fromEntries(Object.entries(GATES).map(([name, gate]) => [name, gate.mode]))
   const personPath = join(harnessHome(), 'config.json')
   let read
@@ -215,7 +224,7 @@ export function gateSettings(dir, committedOf = committedOrNothing) {
     read = readConfig(dir)
   } catch (error) {
     logError('gates', error, { reading: 'settings', dir })
-    return { modes, production: [], problems: [`The harness settings could not be read (${error.message}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
+    return { modes, production: [], problems: [`The harness settings could not be read (${error.message}), so every gate is as it ships.`], files: { root: root.file, person: personPath, repo: null } }
   }
   // The settings reader finds a repository's file by its `.git` while git is
   // stalled, but which branch is the default, and what it has committed, cannot
@@ -223,19 +232,27 @@ export function gateSettings(dir, committedOf = committedOrNothing) {
   const silent = gitSilence()
   if (silent) {
     logError('gates', new Error(silent), { reading: 'settings', dir })
-    return { modes, production: [], problems: [`The harness settings could not be read (${silent}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
+    return { modes, production: [], problems: [`The harness settings could not be read (${silent}), so every gate is as it ships.`], files: { root: root.file, person: personPath, repo: null } }
   }
-  const { files } = read
-  const problems = [...read.problems]
+  const files = { root: root.file, ...read.files }
+  const problems = [...root.problems, ...read.problems]
+
+  // The root-owned file, when it counts, sets a gate to any mode. Nothing read after it makes a gate softer.
+  for (const [name, mode] of modesIn(root.gates, root.file, problems)) modes[name] = mode
+  if (root.gates.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${root.file} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
+  const softened = softenedIn(root.file)
 
   const person = gatesIn(files.person, problems)
-  for (const [name, mode] of modesIn(person, files.person, problems)) modes[name] = mode
+  for (const [name, mode] of modesIn(person, files.person, problems)) {
+    if (strictness(mode) > strictness(modes[name])) modes[name] = mode
+    else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.person)}, which is softer than \`${modes[name]}\`. The person-wide file can make a gate stricter, never softer, so it was ignored. ${softened}`)
+  }
   if (person.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${tildify(files.person)} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
 
   const repo = files.repo ? gatesIn(files.repo, problems) : {}
   for (const [name, mode] of modesIn(repo, files.repo, problems)) {
     if (strictness(mode) > strictness(modes[name])) modes[name] = mode
-    else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.repo)}, which is softer than \`${modes[name]}\`. A repository's file can make a gate stricter, never softer, so it was ignored. Only ${tildify(files.person)} can soften a gate.`)
+    else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.repo)}, which is softer than \`${modes[name]}\`. A repository's file can make a gate stricter, never softer, so it was ignored. ${softened}`)
   }
   const production = files.repo ? productionIn(repo, files.repo, problems) : []
 
@@ -277,11 +294,32 @@ function productionCommands(dir, committedOf) {
   }
 }
 
-/** The settings of every repository one line touches, read once each. */
+/**
+ * The settings of every repository one line touches, read once each.
+ *
+ * `rootFile` is the path of the root-owned file and `ownerOf` says who owns a
+ * path: see `readRootSettings`. The hook hands in the one fixed path and
+ * leaves the owner to the system. Left out, there is no root-owned file, and
+ * so nothing that softens a gate. The file is read when a gate first speaks,
+ * not before: most commands meet no gate.
+ */
 export class Settings {
   #read = new Map()
   #production = new Map()
   #committed = new Map()
+  #rootFile
+  #ownerOf
+  #root
+
+  constructor(rootFile = null, ownerOf = undefined) {
+    this.#rootFile = rootFile
+    this.#ownerOf = ownerOf
+  }
+
+  /** The root-owned file, checked and read once. */
+  get root() {
+    return (this.#root ??= readRootSettings(this.#rootFile, this.#ownerOf))
+  }
 
   /** What the default branch of the repository at `root` has committed, asked of git once. */
   #committedOf = (root, seen) => {
@@ -295,7 +333,7 @@ export class Settings {
   }
 
   for(dir) {
-    if (!this.#read.has(dir)) this.#read.set(dir, gateSettings(dir, this.#committedOf))
+    if (!this.#read.has(dir)) this.#read.set(dir, gateSettings(dir, this.#committedOf, this.root))
     return this.#read.get(dir)
   }
 

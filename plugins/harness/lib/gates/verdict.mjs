@@ -46,7 +46,8 @@ export function decide(findings, settings) {
  */
 function settingsNote({ problems, files }) {
   if (!problems.length) return ''
-  const read = [files?.person, files?.repo].filter(Boolean).map(tildify).join(' and ')
+  const paths = [files?.root, files?.person, files?.repo].filter(Boolean).map(tildify)
+  const read = paths.length > 2 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths.join(' and ')
   return `\n\nThe harness settings have a mistake, and a setting that cannot be used never switches a gate off or softens it. Tell the person. Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
 }
 

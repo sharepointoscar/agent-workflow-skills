@@ -13,11 +13,17 @@ import { ownSettingsWrite } from './own-settings.mjs'
 import { Settings } from './settings.mjs'
 import { COMMAND_NOT_RUN, FILE_NOT_WRITTEN, answerFor } from './verdict.mjs'
 
-/** Read one tool call from stdin, answer it, and exit 0. */
-export function gatesHook() {
+/**
+ * Read one tool call from stdin, answer it, and exit 0.
+ *
+ * `rootFile` is the root-owned settings file and `ownerOf` says who owns a
+ * path: see `root-settings.mjs`. Left out, no such file is read, and no gate
+ * can be softened.
+ */
+export function gatesHook(rootFile = null, ownerOf = undefined) {
   guard('gates', (input) => {
     const cwd = input.cwd ?? process.cwd()
-    const settings = new Settings()
+    const settings = new Settings(rootFile, ownerOf)
     const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
     const { decision, reason } =
       typeof line === 'string'

@@ -105,7 +105,7 @@ export const GATES = {
   },
   'harness-settings': {
     mode: 'block',
-    text: 'The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off.',
+    text: 'The person-wide harness settings are changed by the person, never by an agent: they are where a person makes a gate stricter, and an agent that rewrites them takes that back.',
     instead: 'tell the person which setting to change, and in which file. Reading the file is not refused.',
   },
 }
