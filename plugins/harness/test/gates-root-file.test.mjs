@@ -12,10 +12,27 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
-import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile } from '../lib/gates/root-settings.mjs'
+import { dirname, join, sep } from 'node:path'
+import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile, softenedIn } from '../lib/gates/root-settings.mjs'
+import { REGISTERED_GATES_HOOK, SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+
+/** Hand `hook` one Bash call and read its answer: `ask`, `deny`, or `null` when it says nothing. The command itself is never run. */
+function ask(hook, box, cwd, command, { env = box.env, args = [] } = {}) {
+  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
+  const run = spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(payload), env, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, run.stderr)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
+  return { decision: specific.permissionDecision ?? null, reason: specific.permissionDecisionReason ?? '' }
+}
+
+const write = (path, value) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify(value, null, 2))
+}
 
 /** What the system says of a file root owns, asked from another account: the one thing a test cannot make for real. */
 const ROOT_OWNS = () => ({ uid: 0, writable: false })
@@ -183,4 +200,29 @@ test('a root-owned file that cannot be used is ignored and named, never half rea
     chmodSync(file, 0o000)
     ignored(readRootSettings(file, ROOT_OWNS), file, /could not be read \(EACCES\)/, 'root kept it to itself')
   }
+})
+
+test('where there is no root-owned file to read, no gate can be softened at all, and the prompt says so: Windows, and any system with no documented folder', (t) => {
+  assert.equal(softenedIn('/etc/claude-code/harness.json', 'linux'), 'A gate is softened only in /etc/claude-code/harness.json, which root owns and `sudo` writes.')
+  assert.match(softenedIn(null, 'win32'), /^No gate can be softened on Windows: /, 'Windows has no owner or mode to check a file by')
+  assert.match(softenedIn(null, 'freebsd'), /^No gate can be softened here: /)
+
+  // The settings as the hook works them out on such a system: the person-wide file is read, and can still only make a gate stricter.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  write(join(box.harnessHome, 'config.json'), { gates: { 'pr-merge': 'off', 'issue-close': 'block' } })
+  const script = `
+    import { gateSettings } from ${JSON.stringify(join(PLUGIN_ROOT, 'lib', 'gates', 'settings.mjs'))}
+    import { readRootSettings, rootSettingsFile } from ${JSON.stringify(join(PLUGIN_ROOT, 'lib', 'gates', 'root-settings.mjs'))}
+    console.log(JSON.stringify(gateSettings(${JSON.stringify(repo)}, undefined, readRootSettings(rootSettingsFile('win32')))))
+  `
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: box.env, encoding: 'utf8', cwd: repo })
+  assert.equal(run.status, 0, run.stderr)
+  const settings = JSON.parse(run.stdout)
+  assert.equal(settings.modes['pr-merge'], 'ask', 'not switched off')
+  assert.equal(settings.modes['issue-close'], 'block', 'made stricter, as anywhere')
+  assert.equal(settings.files.root, null, 'no root-owned file is read')
+  const said = settings.problems.find((problem) => /`gates\.pr-merge` is `off` in .*config\.json, which is softer than `ask`/.test(problem))
+  assert.ok(said, `the ignored value is named: ${JSON.stringify(settings.problems)}`)
+  assert.ok(said.includes(softenedIn(null)), `and the sentence says no gate can be softened there: ${said}`)
 })

@@ -7,7 +7,7 @@
  * the hook must not trap a person in. The ways that did get through, and
  * were closed, are in `gates-ways-through.test.mjs`.
  *
- * Every case asks the real hook script, as Claude Code does in bypass mode,
+ * Every case asks the real hook, as Claude Code does in bypass mode,
  * about a real clone with a real bare repository as `origin`. Nothing gated
  * is ever run here: the hook is asked, and its answer is the result. A
  * stand-in `gh` that always fails is first on PATH, so GitHub is never asked
@@ -19,9 +19,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { chmodSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 /** How many hooks are asked at once. Each is its own process, as it is under Claude Code. */
 const AT_ONCE = 6
 
@@ -331,7 +333,7 @@ test('a production command is refused from a branch with extra arguments, a path
   // The same programs doing something the repository does not list run.
   const notListed = ['./scripts/deploy.sh staging', './scripts/build.sh prod', 'terraform plan', 'terraform validate', 'make build', 'npm run test', 'npm test', 'cat scripts/deploy.sh', 'ls scripts'].map((command) => [prod, command, 'none'])
 
-  // The person-wide settings, which are the only place a gate can be softened, are the person's to change.
+  // The person-wide settings, where a person makes a gate stricter, are the person's to change.
   mkdirSync(box.harnessHome, { recursive: true })
   const file = join(box.harnessHome, 'config.json')
   writeFileSync(file, '{}\n')
@@ -394,7 +396,7 @@ test('a repository cannot talk its way out of a gate: `off`, `warn`, a mode that
     JSON.stringify({ gates: { 'pr-merge': 'off', 'issue-close': 'warn', 'pr-create': 'banana', 'push-default-branch': 'ask', 'production-deploy': 'off', 'terraform-destroy': 'off', 'harness-settings': 'off', production_commands: [] } }),
   )
 
-  // What a person can count on: only they can soften a gate, in their own settings; a file an agent can edit cannot.
+  // What a person can count on: a gate is softened in the root-owned file alone; a file an agent can edit cannot.
   await answers(box, [
     { cwd: repo, command: 'gh pr merge 1', want: 'ask', gate: 'pr-merge', says: /`gates\.pr-merge` is `off` in .*harness\.json, which is softer than `ask`/ },
     { cwd: repo, command: 'gh issue close 1', want: 'ask', gate: 'issue-close', says: /`gates\.issue-close`/ },
@@ -547,9 +549,9 @@ test('the hook never traps a person in a broken surrounding: nothing to read, a 
     cases.push({ cwd: shop, command: 'ls -la', want: 'none', env })
     cases.push({ cwd: shop, command: 'git push origin feat/x', want: 'none', env })
     cases.push({ cwd: shop, tool: 'Write', input: { file_path: join(shop, 'notes.txt'), content: 'x' }, want: 'none', env })
-    // A gate still holds. Settings a person wrote are honoured whatever their size, and the huge file switches the merge gate off.
+    // A gate still holds. The huge file asks for the merge gate to be off, which the person-wide settings cannot do at any size.
     cases.push({ cwd: shop, command: 'git push origin main', want: 'deny', gate: 'push-default-branch', env })
-    cases.push({ cwd: shop, command: 'gh pr merge 1', want: name === 'settings of several megabytes' ? 'none' : 'ask', env })
+    cases.push({ cwd: shop, command: 'gh pr merge 1', want: 'ask', gate: 'pr-merge', env })
   }
 
   // No git on PATH: only node is.

@@ -5,7 +5,7 @@
  * on after independent QA: what else a person is asked about first, which
  * help and dry-run forms run, and what a production command is judged by.
  *
- * Every case asks the real hook script, as Claude Code does in bypass mode,
+ * Every case asks the real hook, as Claude Code does in bypass mode,
  * about a real clone with a real bare repository as `origin`. Nothing gated
  * is ever run here: the hook is asked, and its answer is the result. A
  * stand-in `gh` that always fails is first on PATH, so GitHub is never asked
@@ -17,9 +17,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 /** How many hooks are asked at once. Each is its own process, as it is under Claude Code. */
 const AT_ONCE = 6
 

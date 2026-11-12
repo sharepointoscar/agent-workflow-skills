@@ -1,7 +1,7 @@
 /**
  * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
  *
- * The gates, run against the real hook script, real git repositories and a
+ * The gates, run against the real hook, real git repositories and a
  * real bare repository as `origin`. Each test asks for a command the way
  * Claude Code does: the hook is handed the call first, and the command is run
  * only when the hook neither refused it nor held it. So "did not run" is
@@ -19,9 +19,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
 const SUBAGENT = { agent_id: 'a1b2c3d4e5f60718', agent_type: 'general-purpose' }
 
@@ -1085,7 +1087,7 @@ test('with no list of production commands nothing is treated as a deploy, and a 
   assert.match(decide(box, repo, './scripts/deploy.sh prod').reason, /3 entries of `gates\.production_commands` in .*harness\.json are not a command typed in full, so they were ignored/)
 })
 
-test('the person-wide settings can soften the production gate to a prompt, and a repository cannot', (t) => {
+test('the root-owned file can soften the production gate to a prompt, and neither a repository nor the person-wide settings can', (t) => {
   const box = sandbox(t)
   const { repo } = deployable(box, 'shop', ['./scripts/deploy.sh prod'])
   box.git(repo, 'checkout', '-q', '-b', 'feat/x')
@@ -1096,8 +1098,14 @@ test('the person-wide settings can soften the production gate to a prompt, and a
   assert.match(stillRefused.reason, /`gates\.production-deploy` is `off` in .*, which is softer than `block`/)
 
   write(join(box.harnessHome, 'config.json'), JSON.stringify({ gates: { 'production-deploy': 'ask' } }))
+  const refusedStill = attempt(box, repo, './scripts/deploy.sh prod')
+  assert.equal(refusedStill.refused, true, 'the person-wide settings asking for a prompt changes nothing either')
+  assert.match(refusedStill.reason, /`gates\.production-deploy` is `ask` in .*config\.json, which is softer than `block`/)
+  assert.deepEqual(deploys(repo), [])
+
+  writeRootFile(box, { gates: { 'production-deploy': 'ask' } })
   const held = attempt(box, repo, './scripts/deploy.sh prod')
-  assert.equal(held.held, true, 'the person chose to be asked')
+  assert.equal(held.held, true, 'the person chose to be asked, in the one file that can say so')
   assert.equal(held.ran, null)
   assert.deepEqual(deploys(repo), [])
   const approved = attempt(box, repo, './scripts/deploy.sh prod', { approve: true })
