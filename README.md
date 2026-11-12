@@ -853,8 +853,9 @@ which lets the action proceed and logs if the handler breaks, and the answers a 
 every hook shares: each command with its program, arguments, directory and the commands sure to have
 succeeded before it; pass `{ aliases: false }` to leave git aliases unread. `lib/config.mjs` has
 `readConfig(cwd)` and `loadConfig(cwd)`: the two settings files merged, with a top-level key for
-each concern, and in `own` what each file holds by itself, for a concern that lets a repository
-only tighten.
+each concern, and in `own` what each file holds by itself, for a concern that lets the person-wide
+file and a repository only tighten what the root-owned file (`lib/gates/root-settings.mjs`) or the
+default sets.
 
 ### The retry limit
 
