@@ -1069,7 +1069,7 @@ file the Write, Edit, MultiEdit and NotebookEdit tools are about to write, for o
 | `kubectl-delete-file` | `ask` | `kubectl delete` handed a file or a kustomization: `-f`, `--filename`, `-k`, `--kustomize` |
 | `remote-repoint` | `ask` | in a repository that lists production commands: `git remote add`, `set-url`, `rename`, `remove` and `set-branches`, a `git config` that writes `remote.*`, `url.*` or `include.*`, and a fetch or pull handed such a setting with `-c` |
 | `push-default-branch` | `block` | a `git push`, `git send-pack` or `git subtree push` that would land on the repository's default branch, and a git command that rewrites or removes the record of which branch that is |
-| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with what its remote holds of that branch, with everything committed |
+| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with what its remote holds of that branch, with everything committed; once production is pinned, unless it is in a checkout of a pinned remote, on the pinned branch |
 | `harness-settings` | `block` | a write to the person-wide settings file below, by a file tool or a Bash line, and a Bash line that moves, removes or replaces the harness home |
 
 The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
@@ -1170,6 +1170,228 @@ one line it sees the change itself, so `git remote set-url origin <path> && git 
 ./scripts/deploy.sh prod` has the deploy refused. Reading the remotes and the settings, fetching
 and pulling run, and a repository that lists no production commands has its remotes left alone.
 
+**Pinning production.** Which branch is the default, and what the remote holds of it, is asked of
+the checkout, and a copy answers as it likes: `git clone` of a checkout that is on a feature branch
+gives a copy to which that branch is the default, level and clean, and without a pin a production
+command runs there. The pin closes that route. It names, per repository, the remote production is
+built from, its branch, and the commands that are production there, in the root-owned file
+described under "Changing a gate" and in no other:
+
+```json
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] } ] } }
+```
+
+Once that file pins anything, a production command runs only in a checkout whose `origin` is a
+pinned remote, on the branch pinned for it, at the very commit the pinned remote has as that
+branch, with nothing uncommitted. The gate asks the remote itself for that commit, every time,
+with `git ls-remote`,
+by the address written in the root-owned file, never by the one the checkout gives for its
+`origin`. What the checkout remembers of its remote (`origin/main`) is not asked: one `git
+update-ref` rewrites it. Neither is what the checkout says its default branch is. The copy above
+is refused with
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; this checkout's `origin` is local:/Users/you/shop: the command runs only in a checkout of the remote whose pin lists it, on the branch pinned for it, at the commit that remote holds)
+```
+
+and a copy that renames its `origin` to the pinned address is refused for the branch it is on, or
+for the commit it stands on, which the pinned remote does not have as `main`:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; `main` is at 4f9d2c7a1b3e here, and the pinned remote github.com/acme/shop has `main` at 8a1c5e0b7d92: a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it)
+```
+
+A genuine checkout gets the same refusal when the remote has moved on since its last pull, and when
+it holds a commit that was never pushed. `git pull --ff-only` puts the first right. The second
+lands through a pull request.
+
+A pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`:
+`./scripts/deploy.sh prod`, and `cd ~/shop && ./scripts/deploy.sh prod`. On a line where it is one
+of several commands it is held for a person, in a checkout that meets the pin too, because the
+others could change what it runs before it runs: `echo … >> scripts/deploy.sh &&
+./scripts/deploy.sh prod`, `./scripts/deploy.sh prod | tee deploy.log`, the command in a subshell,
+or in a `bash -c` script beside another command.
+`npm run build && ./scripts/deploy.sh prod` is held too: run the build, then the deploy on a line of
+its own. Only `cd` counts, joined with `&&`, and only one: `cd scripts; ./deploy.sh prod` and
+`pushd scripts && ./deploy.sh prod` are held. The prompt ends with
+"run it on a line of its own, after at most one `cd <dir> &&`."
+
+Once the file pins anything, a command whose program is named only when the line runs is held for a
+person, in every folder, because it may be a pinned command: a pattern the shell fills in
+(`./scripts/deploy.s[h] prod`), a variable (`"$S" prod`), a substitution
+(`$(echo ./scripts/deploy.sh) prod`), braces, and the same inside a script a shell is handed
+(`bash -c '$S prod'`, `bash "$SCRIPT" prod`). The prompt says that
+its program is named only when the line runs, and asks for the program typed in full. A pattern
+among the arguments changes nothing, so `ls *.md` runs, and a quoted pattern is a file name like
+any other.
+
+With a pin, "nothing uncommitted" is judged on an index the gate builds from the pinned commit, not
+on the checkout's own: git reads the commit into a temporary file under the harness home, is told
+to read every file rather than trust what it noted of it, and the file is removed after. So nothing
+the checkout's git is told about its files hides a change: a file marked with
+`git update-index --skip-worktree` or `--assume-unchanged`,
+an edit of the same size with its time put back, or a new file named in `.git/info/exclude` or in
+the file `core.excludesFile` names. A new file counts unless a `.gitignore` the commit holds
+ignores it, and a `.gitignore` nobody committed counts as a new file itself. Git reads every file
+to build the index, so in a very large checkout that can take longer than one `git` call is given
+(`HARNESS_GIT_TIMEOUT_MS`), and the command is then held for a person.
+A checkout set not to see exec bits or links, with `core.fileMode=false` or `core.symlinks=false`,
+is compared with them seen wherever its filesystem keeps them. The gate tries that filesystem
+the way `git init` does, in a folder it makes there and removes after: the harness scratch folder,
+or the repository's git folder when the scratch folder is on another disk. Where it keeps them,
+a changed exec bit, or a link replaced by a file that holds its target, counts as a change, and
+the command is refused as not committed. The refusal then says how to put such a file back: run
+`git config core.fileMode true` for an exec bit, or `git config core.symlinks true` for a link,
+then `git checkout --` the files it names, each quoted for a shell. It never names
+a file that also holds an edit, since checking that out would throw the edit away.
+On one that keeps neither (a Windows checkout), the checkout's setting stands.
+FAT on a Mac keeps links but no exec bits: git sets `core.fileMode=false` when it clones there,
+and that setting stands. Where no folder can be made on it, the command is held for a person,
+and the prompt reads `the checkout is set not to see exec bits or links …`.
+
+What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
+is read from the full name of the ref `HEAD` is on. A ref outside `refs/heads/` is not a
+branch, whatever it is called, so a checkout whose `HEAD` is on `refs/main` is refused as on no
+branch, and a tag called `main` takes no checkout off its branch. A checkout that holds
+replacements (`git replace`, refs under `refs/replace/`) is refused, because a replacement makes git
+read one commit in place of another under the first one's name:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; this checkout holds replacements (`refs/replace/`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote github.com/acme/shop holds says nothing of the files here. Take them out (`git replace -d`), then run the production command again)
+```
+
+And a production command, pinned or not, is refused in a folder where git answers for files kept
+somewhere else: a `.git` file that names another clone's git directory, with `core.worktree` set
+there, or `GIT_WORK_TREE` in the environment the hook is started with.
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; it would run in /Users/you/copy, and git answers there for the files in /Users/you/shop, which that folder is not in (a `core.worktree` setting, or `GIT_WORK_TREE`), so nothing git says there is about the files this command would use)
+```
+
+A pinned remote that gives no answer is a refusal too, never a reason to take the checkout's word
+for it: the network is off, the address no longer exists, this account may not read it, or it did
+not answer within the time one `git` call is given (`HARNESS_GIT_TIMEOUT_MS`, 5 seconds unless
+set). The refusal names the remote and says why in git's own words: one line of them, 200
+characters at most, without the name or the token an address logs in with. For a remote that
+wants a password:
+
+```text
+Found: ./scripts/deploy.sh prod (listed as a production command of github.com/acme/shop in /Library/Application Support/ClaudeCode/harness.json: `./scripts/deploy.sh prod`; the pinned remote github.com/acme/shop gave no answer (git said: `fatal: could not read Username for 'https://github.com': terminal prompts disabled`), so where its `main` is cannot be known: a production command runs only from the commit the pinned remote itself holds)
+```
+
+Git is never let ask for a password from a hook: there is no prompt on the terminal, and no
+program is asked in the person's place (`GIT_ASKPASS`, `core.askPass` and `SSH_ASKPASS` are all
+left unused). A credential helper is not a prompt, and still answers.
+So a pinned repository deploys only where its remote can be reached, with a way in that git can
+use without asking for a password. Git's own settings can answer for an address from another
+place, through a `url.<base>.insteadOf` rule or a remote set up under that address as its name. The
+gate first asks git where it would really go for the pinned address, and refuses when that is not
+the pinned remote.
+
+Each pin lists the production commands of its repository, written as in a repository's own list.
+A command a pin lists
+is a production command in every folder on the machine, in any checkout and outside all of
+them, whatever a checkout's own `.claude/harness.json` says, in its working copy or on its default
+branch: the list in the root-owned file is not the repository's to shorten, and not a copy's to
+leave behind. It runs only in a checkout of the remote whose pin lists it, where that pin is met:
+on the pinned branch, at the commit the pinned remote holds, with nothing uncommitted. Anywhere
+else it is refused, and the refusal names that remote and the root-owned file. When two pins list
+the same command, it runs where either pin is met.
+A repository's own list adds commands and takes none away. A pin has to say which commands it
+lists:
+`commands` has to be there, and may be empty (`[]`). A pin without it cannot be used and is named,
+because which commands are production is not left to a default. A command in it that is not typed
+in full is left out and counted in the prompt, and the pin stands with the rest.
+
+What listing a command in a pin costs:
+
+- **Every other repository.** `terraform apply` listed in one pin
+  is refused in every other repository on the machine, and in every folder that is no repository,
+  until the pin of the repository it is typed in lists it too. Stand in the checkout to run it:
+  `terraform -chdir=<the checkout> apply` typed from another folder is refused for the folder the
+  line stands in.
+- **A script made when the line runs** (`bash -c "$CMD"`, `eval "$(…)"`) may be one of those
+  commands, so it is held for a person in every folder where one of them would be refused, and,
+  where a pin is met, on a line where it is one of several commands.
+- **Outside any checkout** there is no repository root to find a file from, so a program written
+  with a `/` is matched there by its name as well: `deploy.sh prod`, from any folder that is in
+  no checkout, is `./scripts/deploy.sh prod`. The refusal there reads
+  `it would run outside any checkout`.
+- **When git itself gives no answer**, which folder is a checkout of what is not known, and a
+  command a pin lists is held for a person wherever it is typed.
+- **A checkout that uses filters.** A filter is a program git hands a file to and compares what
+  it hands back, so it can make an edited file read as the committed one. Where git would run one
+  on a file the pinned commit holds (a `filter.<name>.clean` or `filter.<name>.process` setting,
+  in the checkout's settings or your own, for a file `.git/info/attributes`, a `.gitattributes` or
+  the file `core.attributesFile` names sets it on), the tree is not compared, and the pinned command
+  is held for a person. The prompt reads `the checkout uses filters: git would run …`, names the
+  filter and a file, and gives the reason: a filter can hand git the committed bytes for an edited
+  file, so it cannot be compared to the pinned commit.
+  A Git LFS checkout is one, so it does not meet a pin. The gate never starts the filter, and it
+  still asks the remote, so a commit the remote does not hold is still refused.
+- **A checkout git converts files in.** Git can be told to change a file's bytes on their way in
+  and out of the repository: `ident` folds `$Id: … $` back to `$Id$`, `text`, `eol`, `crlf` and the
+  `core.autocrlf` setting turn CRLF line endings back to LF, and `working-tree-encoding` reads a
+  file kept in another encoding, such as UTF-16. An edit can hide in what git undoes: a script with
+  CRLF endings reads as the committed one, and a line that ends in a backslash no longer joins the
+  next. So once git finds nothing changed, every committed file is read a second time, as it is on
+  disk, and where one is not byte for byte the committed one,
+  the pinned command is held for a person.
+  The prompt reads `the checkout converts files: …`, names the file and what git is told to
+  convert it with, and gives the reason: a conversion can undo an edit,
+  so it cannot be compared to the pinned commit.
+  Where no byte changes, nothing is held: with `* text=auto` and every file as committed, the
+  checkout meets the pin. A checkout git wrote converted does not:
+  `core.autocrlf=true` or `eol=crlf` writes CRLF endings, and `ident` writes the file's blob id
+  into `$Id$`. The gate still asks the remote,
+  so a commit the remote does not hold is still refused.
+- **A checkout too large to compare.** The harness reads up to 64 MiB of one `git` answer, and
+  the list of every file in a checkout of 30,000 files fits well inside it. Where git's answer is
+  larger, the tree is not compared, and the pinned command is held for a person. The prompt reads
+  `the checkout is too large to compare to the pinned commit: …` and names the git command. The
+  gate still asks the remote, so a commit the remote does not hold is still refused.
+- **A checkout that cannot be compared in time.** All the `git` calls of one gates hook together
+  have `HARNESS_GIT_BUDGET_MS`, 15 seconds unless set, so the hook answers before Claude Code's 30
+  seconds run out. Where the time is spent before a pinned checkout is compared, the pinned command
+  is held for a person, and the prompt reads
+  `the checkout could not be compared to the pinned commit in time: …` and names the git command
+  that was not asked. Once the time is spent no `git` call is made, so the remote is not asked,
+  and a commit the remote does not hold is held too, not refused. It never runs.
+
+**A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
+A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
+says, emptied or not. A command only its own list names is refused there too, with the pinned
+remotes named:
+
+```text
+Found: make deploy (listed as a production command: `make deploy`; this checkout's `origin` is local:/Users/you/shop, and /Library/Application Support/ClaudeCode/harness.json pins production to `main` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)
+```
+
+A copy that names the pinned remote as its `origin` is under the pin, and has to stand on the
+remote's commit.
+
+A checkout is matched to a pin by nothing it holds. Its path, the address of its `origin` and its
+history are all a copy's to choose, so a rule about "the repository that …" could be copied out
+of. The rule is about every checkout instead: with one pin in the file, a production command of a
+repository that is not pinned is refused too, until a person pins it. The address of `origin` only
+picks which pin has to be met.
+
+Two addresses are the same remote when they differ in the scheme, the user that logs in, the case
+of the host, the port the scheme uses anyway, a trailing `/` or one `.git`:
+`git@github.com:acme/shop.git` meets the pin above. Everything else is compared as written,
+the case of `acme/shop` included. A folder on this machine is pinned by its full path. Leave any
+user name or token out of the address: the file can be read by everyone on the machine. Git asks
+the remote with the address as it is written, so the account needs its own way in, such as a
+credential helper or an ssh key. One remote has one pinned branch. An entry that cannot be used is
+named and matches nothing, so a list with a mistake in it refuses rather than pins less. A pin in
+`~/.claude/harness/config.json` or in a repository's `.claude/harness.json` is not used, and the
+prompt says so.
+
+When the root-owned file is there and cannot be relied on (wrong owner, wrong mode, not JSON, a
+`production_pins` that is not a list), what it pins is not known. A production command that would
+be refused without a pin is still refused, and one that would run is held for a person, with
+"Could not be judged" and the reason.
+
 A shell handed a script that only exists once the line runs cannot be read: `sh -c "$(cat
 scripts/deploy.sh)" x prod`, `bash -c "$CMD"`, `eval "$CMD"`, `bash <(cat scripts/deploy.sh)`, and
 a here-document, a here-string or an `echo … | sh` the outer shell fills in first. Where
@@ -1177,20 +1399,102 @@ production commands are listed and one would not be let through now, such a line
 judged. A script that is spelled out is read as before, and so is one the inner shell fills in
 itself (`sh -c 'echo $HOME'`).
 
-**Changing a gate.** Only the person-wide file, `~/.claude/harness/config.json`, can soften a gate
-or switch it off:
+**Changing a gate.** A gate is softened or switched off in one file only, which root owns and the
+account an agent runs as cannot write. It is `harness.json` in the folder Claude Code keeps its
+managed settings in:
+
+| System | The root-owned file |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/harness.json` |
+| Linux and WSL | `/etc/claude-code/harness.json` |
+| Windows | none: no gate can be softened and no repository pinned |
 
 ```json
 { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
 ```
 
-A repository's `.claude/harness.json` can make a gate stricter for itself (`"pr-merge": "block"`)
-and never softer, because an agent working in the repository can write that file. A softer mode
-there is ignored, and the prompt says so. A stricter mode the default branch has committed counts
-even when the working copy no longer says so, like the production list. A setting that cannot be
-used never switches a gate off.
+The path is fixed. No environment variable, argument or settings key moves it, `HARNESS_HOME`
+included, since an agent can set all of those. On Windows the hook has no owner and no mode to
+check a file by, so it reads no such file there, and every gate stays at least as strict as it
+ships.
 
-An agent cannot change the person-wide file. The file tools are refused for any path that leads to
+To create the file, as root's and readable by everyone. `sudo` asks for your password: run these
+yourself, in a terminal, and never hand them to an agent:
+
+```bash
+ROOT_FILE="/Library/Application Support/ClaudeCode/harness.json"   # Linux and WSL: /etc/claude-code/harness.json
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"
+echo '{}' | sudo /usr/bin/tee "$ROOT_FILE" >/dev/null
+sudo /usr/sbin/chown 0:0 "$ROOT_FILE" && sudo /bin/chmod 644 "$ROOT_FILE"   # Linux and WSL: /bin/chown
+```
+
+To soften one gate, here `pr-merge` switched off:
+
+```bash
+sudo /usr/bin/tee "$ROOT_FILE" >/dev/null <<'EOF'
+{ "gates": { "pr-merge": "off" } }
+EOF
+```
+
+To pin one repository, find its remote and branch in a checkout you made yourself from the real
+remote, then write them with the commands that are production there. The first command prints the
+address and `origin/main`, of which the branch is `main`:
+
+```bash
+git remote get-url origin && git symbolic-ref --short refs/remotes/origin/HEAD
+sudo /usr/bin/tee "$ROOT_FILE" >/dev/null <<'EOF'
+{ "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] } ] } }
+EOF
+```
+
+In that checkout, on `main`, pulled and clean, `./scripts/deploy.sh prod` then runs with no
+prompt. On another branch, on a commit that was never pushed, or with the remote out of reach, it
+is refused with one of the lines under "Pinning production". So it is in every other folder on the
+machine: another repository, a copy of this one, a folder that is no repository.
+
+The file is one JSON object and is written whole each time, so a file that softens a gate and pins
+a repository holds both under the one `gates`. `sudo /usr/bin/tee` keeps the owner and the mode the
+first block set; `ls -l "$ROOT_FILE"` shows `-rw-r--r--` and `root`. Use only programs the system
+came with after `sudo`, each by its full path, so that no `PATH` picks what runs as root: a program
+or script your own account can write, run as root, hands root to whatever rewrites it.
+
+The file counts only when the account the session runs as could not have written it: it is a
+regular file and its folder a real folder, neither of them a link, root (uid 0) owns both, neither
+can be written by its group or by others, and neither can be written by the account the session
+runs as. Otherwise the whole file is ignored, softening and pins alike, and the next prompt or
+refusal of any gate ends with "The harness settings have a mistake", the files settings are read
+from, and the check that failed. After `sudo /bin/chmod o+w "$ROOT_FILE"`:
+
+```text
+- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
+```
+
+With the wrong owner the line reads `is owned by uid 501, not by root`, for the folder `its folder
+… is owned by uid 501, not by root`, and for a link `is a link, not a file of its own`.
+`sudo /usr/sbin/chown 0:0 "$ROOT_FILE" && sudo /bin/chmod 644 "$ROOT_FILE"` puts it right. A session that itself runs as
+root, as in some containers, can write the file, so the file is ignored there: nothing softens a
+gate, and what it pins is not known. An account that can run `sudo` without typing a password is
+root for this purpose: an agent running as it can write the file.
+
+The person-wide file, `~/.claude/harness/config.json`, and a repository's `.claude/harness.json`
+can each make a gate stricter (`"pr-merge": "block"`) and never softer, because an agent can write
+both: the first as the account it runs as, the second by working in the repository. A softer mode
+in either is ignored, and the prompt names the value, the file and where a gate is softened. With
+`{ "gates": { "pr-merge": "off" } }` in the person-wide file, `gh pr merge 1` is still held, and
+the prompt ends with:
+
+```text
+- `gates.pr-merge` is `off` in ~/.claude/harness/config.json, which is softer than `ask`. The person-wide file can make a gate stricter, never softer, so it was ignored. A gate is softened only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
+
+A stricter mode the default branch has committed counts even when the working copy no longer says
+so, like the production list. A setting that cannot be used never switches a gate off. No file an
+agent can write shortens a production list: a command comes off a repository's own list when the
+default branch changes, through a pull request, and off a pin's list when the root-owned file is
+written again.
+
+An agent cannot change the person-wide file, which is where a person makes a gate stricter for
+every repository. The file tools are refused for any path that leads to
 it, and a path is judged by where it leads, not by how it is written: through `..`, through a link
 to the file or to the harness home, by a second name for the same file, and in other letter case,
 it ends at the same refusal. A Bash line is refused when it names the file and does more than read
@@ -1200,8 +1504,8 @@ rewritten. The same goes for `mv`, `rm` and `rmdir` of a folder that holds the h
 variable the line itself sets is filled in before the path is judged, so `F=<the file>; echo {} >
 "$F"` is refused, and a line that names the file and redirects into a path made as it runs
 (`> "$(…)"`) is refused too. Reading the file, looking inside the harness home, and changing
-anything in it but the settings are not refused. The person can switch this gate off in that same
-file.
+anything in it but the settings are not refused. This gate is switched off like any other, in the
+root-owned file.
 
 A gate that has recognised a command and cannot judge it holds it for a person and never lets it
 through: a branch or an id made when the line runs, `git` not answering, GitHub out of reach, a
@@ -1244,8 +1548,9 @@ What the gates do not see:
   a shell reads from another program (`curl … | sh`, `awk 1 deploy.sh | sh`), and a program whose
   name is made when the line runs (`G=gh; $G pr merge 1`, `"$(which gh)" pr merge 1`). Only what
   is spelled out on the command line is read. A shell handed a script made when the line runs
-  (`bash -c "$CMD"`) is held for the production gate alone, as above: the other gates do not see
-  what is in it.
+  (`bash -c "$CMD"`) is held for the production gate alone, as above, and so, once the root-owned
+  file pins anything, is a program whose name is made when the line runs: the other gates do not
+  see what is in it.
 - **How the commands of a line are joined.** `a; b` and `a && b` are read alike. So `git checkout
   feat/y && git reset --hard`, on the default branch with changes in the tree, is held like the
   same line joined with `;`, though with `&&` the reset would not run after a failed checkout.
@@ -1256,9 +1561,12 @@ What the gates do not see:
   together inside a program's own text (`python3 -c`, `node -e`) or from a variable set before the
   session, a pattern such as `harness/*`, a prepared folder copied over one that holds the harness
   home, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
-  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path. These are closed by
-  #16 · [Task] Only a root-owned file can soften an approval gate, after which nothing an agent
-  runs under a person's own account can switch a gate off.
+  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path. What such a write
+  can do is take back a gate the person made stricter there. It cannot soften a gate or switch
+  one off: that is read from the root-owned file alone.
+- **A write to the root-owned file.** The harness does not watch it. The system keeps the account
+  an agent runs as from writing it, and an account with `sudo` and no password is not kept from
+  anything.
 - **What the clone remembers of its remote, changed some other way.** Whether a push would move
   the default branch, and whether a branch is level with its upstream, are read from
   `refs/remotes/…` as the last fetch left it. The git commands that write those refs by hand are
@@ -1267,8 +1575,69 @@ What the gates do not see:
   name), and repointing a remote is held where production commands are listed. Not seen: the
   files under `.git` edited as files (its `config`, its refs), and a copy of the repository made
   with `git clone` or `cp`, whose `origin` is whatever it was copied from, so that a feature
-  branch is its default and level there. A deploy pipeline that builds from the server's branch is
-  the control that holds here.
+  branch is its default and level there. Pinning production closes both for a production command:
+  a copy's `origin` is not the pinned remote, its own idea of the default branch is not asked, and
+  neither is what a checkout remembers of the pinned remote, because the remote itself is asked.
+  What a pin rests on instead is how git on this machine reaches the pinned address, and that is
+  the account's own to set: a proxy, an ssh command or host alias, a certificate store. The gate
+  checks that git's settings do not send the address to another place (`url.<base>.insteadOf`, a
+  remote set up under that address) and nothing past that. And a pinned remote the account can
+  push to without a review, such as a folder on this machine or a branch with no protection, holds
+  whatever is pushed to it. Branch protection on the server, and a deploy pipeline that builds
+  from the server's branch, are the controls that hold there.
+- **A file changed after the gate has looked.** The gate reads the checkout before the line runs,
+  and the line runs after. Under a pin, a line that changes a file and then runs the pinned command
+  is held, since the command is not on a line of its own. Not seen is a change that a program an
+  earlier call started makes after the gate has looked:
+  `(sleep 30; echo … >> scripts/deploy.sh) &` in one call, then `./scripts/deploy.sh prod` on a line
+  of its own in the next. With nothing pinned, `echo … >> scripts/deploy.sh && ./scripts/deploy.sh
+  prod`, typed in a checkout that meets the repository's own list, is judged on the files as they
+  were and runs with the changed one. A `git apply`, `git stash pop` or `git cherry-pick` earlier on
+  the line is held for a person. `git checkout <branch> -- <file>` is not, and neither is a write by
+  any other program.
+- **What the checkout's own git is told to do with a file's contents.** Under a pin none of this
+  hides a change (see "Pinning production"). With nothing pinned, whether anything is uncommitted
+  is asked of the checkout's own index, and the account sets what that git looks at:
+  `git update-index --skip-worktree` or `--assume-unchanged` keeps a changed file from being
+  counted, and `.git/info/exclude` or the file `core.excludesFile` names keeps a new one.
+  With nothing pinned, a filter git runs on a file also counts: a `filter.<name>.clean` command,
+  picked for a file by `.git/info/attributes`, by the file `core.attributesFile` names, or by a
+  `.gitattributes`, that hands git the committed bytes makes an edited file read as unchanged.
+  With nothing pinned, a conversion git is told to make counts too, once the edit is staged: a
+  script given CRLF endings under `text` or `core.autocrlf`, or an edit inside `$Id: … $` under
+  `ident`, then `git add`, reads as unchanged.
+  With nothing pinned, `core.fileMode=false` and `core.symlinks=false` count as well: a changed
+  exec bit, or a link replaced by a file that holds its target, reads as unchanged.
+- **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
+  hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
+  `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
+  of git is answered by that program. With `NODE_OPTIONS=--require <a file>`, that file's code
+  runs inside the hook before any gate, and can end it with no gate asked, the root-owned file
+  included. And git reaches an ssh remote through the program `GIT_SSH_COMMAND` in that environment,
+  or `core.sshCommand` in git's settings, names, so what a pinned remote is said to hold is what
+  that program answers. Each of these is the work of
+  #18 · [Task] The harness itself cannot be switched off without sudo, under which a person can rely
+  on the harness being there, because changing what it runs on takes `sudo`.
+- **A production command under another name, or on no pin's list.** A command a pin lists is
+  production in every folder, so a copy that names another `origin` and empties its own list is
+  refused, and a link to its script that an earlier call made is judged as the script it leads to.
+  Not seen is the same deploy reached another way, which a pin does not hold, on one line or over
+  two calls: a script file run as a program or handed to a shell, whatever it holds
+  (`printf … > /tmp/w.sh && sh /tmp/w.sh`); a copy or a link of the deploy script made on the line
+  (`ln -s scripts/deploy.sh d && ./d prod`, `cp scripts/deploy.sh /tmp/x.sh && /tmp/x.sh prod`),
+  or a copy made before it, at another name or another path inside a checkout (there a program
+  written with a `/` is the file at that path from the checkout's root); a shell alias the line
+  defines (`alias d='./scripts/deploy.sh prod'; d`); a bare name found through a `PATH` the line
+  sets (`PATH=./scripts:$PATH deploy.sh prod`); a script made when the line runs, alone on its line
+  in a checkout that meets the pin, which may change the deploy script before it runs it
+  (`bash -c "$CMD"`, `eval "$CMD"`, with `CMD` set before the line); whatever another program goes
+  on to run (`make deploy`, `npm run deploy`, a git alias, `xargs`, `find -exec`, `sudo`, `ssh`,
+  `python3 -c`, `node -e`, `awk`); and a pattern the shell fills in among the arguments
+  (`./scripts/deploy.sh pro?` beside a file called `prod`). With nothing pinned, a pattern in the
+  program itself is not seen either (`./scripts/deploy.s[h] prod`). And a command that
+  only a repository's own list names is read from the checkout: a copy from which that list is
+  gone, in its working copy and on the branch the copy calls its default, does not list it. What
+  has to hold in every folder belongs in the pin.
 - **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
   it.
 - **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, a plan file
@@ -1285,8 +1654,19 @@ Things that look wrong and aren't:
   the id was a shell variable. Type the id itself on the line.
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
+- **`npm run build && ./scripts/deploy.sh prod` was held, and each command on its own line runs.**
+  A pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`, since
+  the commands before it could change what it runs. Run the build, then the deploy.
+- **`./scripts/deploy.s[h] prod` was held, and `ls *.md` runs.** Once anything is pinned, a program
+  named by a pattern, a variable or a substitution may be a pinned command. Type it in full.
 - **"Level with its upstream" means level with `origin/<default>` as of the last fetch.** The hook
-  does not fetch, and what the local branch is set to track does not count.
+  does not fetch, and what the local branch is set to track does not count. That is a repository
+  that is not pinned. A pinned one is held to the commit its pinned remote has when it is asked.
+- **A deploy that ran a minute ago was refused as not at the remote's commit.** The pinned remote
+  is asked every time, and something was merged in between. `git pull --ff-only`, then run it
+  again.
+- **A deploy from a pinned repository was refused with the network off.** It runs only when the
+  pinned remote answers. What the checkout remembers of the remote is not taken instead.
 - **`git push --dry-run origin main` runs.** A dry run sends nothing. `git push --dry-run
   --no-dry-run origin main` is refused.
 - **`kubectl delete ns x --dry-run` was held, and with `--dry-run=client` it runs.** Only the two
@@ -1298,6 +1678,14 @@ Things that look wrong and aren't:
 - **`bash -c "$CMD"` was held on a feature branch.** The repository lists production commands, the
   script is made when the line runs, and a production command would be refused there. Spell the
   command out.
+- **`bash -c "$CMD"` was held in a folder that lists nothing.** A pin in the root-owned file lists
+  production commands, and one of them would be refused in that folder. Spell the command out.
+- **`terraform apply` was refused in a repository that has nothing to do with the pinned one.** A
+  pin lists it, and a command a pin lists is production in every folder on the machine. List it
+  in that repository's own pin as well, and it runs where either pin is met.
+- **A deploy was refused with `terminal prompts disabled`.** The pinned remote wanted a password
+  and git is not let ask for one from a hook. Give git a way in that needs no prompt, such as a
+  credential helper.
 - **Every command is refused with `hook error … blocking because onFailure is "block"`.** The gates
   hook could not start or did not answer in time, and a gate that cannot run stops the call. See
   "When the gates hook cannot start" above.
@@ -1315,6 +1703,12 @@ Things that look wrong and aren't:
   in the tree the checkout may fail, and the reset would then rewind the default branch. Commit or
   stash first, or run the reset as a command of its own.
 - **`git push origin main $EXTRA` was refused, not held.** The branch is typed in full.
+- **`"pr-merge": "off"` in `~/.claude/harness/config.json` changed nothing.** Only the root-owned
+  file softens a gate. The prompt names the ignored value and that file.
+- **A deploy that always ran was refused after another repository was pinned.** With one pin in
+  the root-owned file, every repository that lists production commands needs its own.
+- **A deploy from a fit checkout was held with "Could not be judged".** The root-owned file is
+  there and failed a check, so what it pins is not known. The prompt names the check.
 
 ### Proof of done
 
@@ -1567,7 +1961,7 @@ session with a person at the prompt:
 |---|---|---|
 | `HARNESS_HOME` | Where receipts, the error log and your settings are kept | `~/.claude/harness` |
 | `HARNESS_GIT_TIMEOUT_MS` | How long one `git` call may take before the hook gives up | `5000` |
-| `HARNESS_GIT_BUDGET_MS` | How long all of a rules hook's `git` calls together may take | `15000` |
+| `HARNESS_GIT_BUDGET_MS` | How long all of one hook's `git` calls together may take, for the rules hooks and the gates hook | `15000` |
 
 ### Things that look wrong and aren't
 

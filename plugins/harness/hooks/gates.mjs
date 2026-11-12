@@ -9,6 +9,11 @@
  * command does not run. A gate set to `block` refuses the command, and there
  * is nothing to approve. The gates and the modes they ship with are in
  * `lib/gates/catalog.mjs`; who may change a mode is in `lib/gates/settings.mjs`.
+ * A gate is softened from one file only, which root owns
+ * (`lib/gates/root-settings.mjs`). Its path is fixed for the system and is
+ * handed to the hook here, on the last line: no environment variable, no
+ * argument of this script and no key in a settings file is read for it,
+ * since an agent can set all three.
  * Of a Bash call it reads the command line and nothing else: see
  * `lib/gates/commands.mjs` for what it can and cannot see.
  *
@@ -36,21 +41,7 @@
  * plugin is repaired or disabled.
  */
 
-import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { findingsFor } from '../lib/gates/judge.mjs'
-import { ownSettingsWrite } from '../lib/gates/own-settings.mjs'
-import { Settings } from '../lib/gates/settings.mjs'
-import { COMMAND_NOT_RUN, FILE_NOT_WRITTEN, answerFor } from '../lib/gates/verdict.mjs'
+import { gatesHook } from '../lib/gates/hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-guard('gates', (input) => {
-  const cwd = input.cwd ?? process.cwd()
-  const settings = new Settings()
-  const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
-  const { decision, reason } =
-    typeof line === 'string'
-      ? answerFor(findingsFor(line, cwd, settings), settings, COMMAND_NOT_RUN)
-      : answerFor(ownSettingsWrite(input.tool_name, input.tool_input, cwd), settings, FILE_NOT_WRITTEN)
-  if (decision === 'deny') return denyToolCall(reason)
-  if (decision === 'ask') return askToolCall(reason)
-  return pass()
-})
+gatesHook(ROOT_SETTINGS_FILE)

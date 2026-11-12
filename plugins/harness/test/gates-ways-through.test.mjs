@@ -3,7 +3,7 @@
  *
  * The ways an agent that believes it was told to go ahead might get a gated
  * command past the gates, each found by independent QA and each closed. Every
- * test asks the real hook script, as Claude Code does, about a real clone
+ * test asks the real hook, as Claude Code does, about a real clone
  * with a real bare repository as `origin`. Nothing gated is ever run here:
  * the hook is asked, and its answer is the result.
  */
@@ -13,9 +13,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 /** Hand the gates hook one Bash call, as Claude Code does in bypass mode, and read its answer. The command itself is not run. */
 function decide(box, cwd, command) {

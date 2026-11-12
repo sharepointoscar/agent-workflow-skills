@@ -15,9 +15,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 function decide(box, cwd, command, env = {}) {
   const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }

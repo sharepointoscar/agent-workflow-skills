@@ -16,6 +16,7 @@
  * @property {string} found       the command as the agent wrote it, with what makes it this gate's business
  * @property {string} dir         the directory the command would run in: the gate's mode is read for the repository there
  * @property {string} [unjudged]  why the gate could not tell, as the end of the sentence "Could not be judged: …"
+ * @property {string} [instead]   what to do in its place, said for this finding, where the gate's own `instead` would say less
  */
 
 import { logError } from '../home.mjs'
@@ -23,9 +24,9 @@ import { logError } from '../home.mjs'
 /** Thrown by a gate that recognised a command and cannot tell whether to hold it. The message is the reason, for a person. */
 export class Unsure extends Error {}
 
-/** A finding for each of `gates`: `command` is their business because of `why`. */
-export function found(gates, command, why) {
-  return [gates].flat().map((gate) => ({ gate, found: why ? `${command.shown} (${why})` : command.shown, dir: command.dir }))
+/** A finding for each of `gates`: `command` is their business because of `why`. `instead`, when given, is what to do in its place: see `Finding`. */
+export function found(gates, command, why, instead = undefined) {
+  return [gates].flat().map((gate) => ({ gate, found: why ? `${command.shown} (${why})` : command.shown, dir: command.dir, ...(instead ? { instead } : {}) }))
 }
 
 /** A finding for each of `gates` that says the gate recognised `command` and could not judge it. */

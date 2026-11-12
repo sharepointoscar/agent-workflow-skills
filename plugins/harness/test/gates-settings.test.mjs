@@ -1,22 +1,31 @@
 /**
  * #11 · [Task] Merge, close, destroy and pull requests wait for approval; pushes to main are refused.
+ * #16 · [Task] Only a root-owned file can soften an approval gate: a person
+ * who has set approval gates can rely on them, because nothing an agent runs
+ * under their own account can switch a gate off or pass a faked copy of a
+ * repository off as production-ready.
  *
- * Who may change a gate, and in which direction. The person-wide settings
- * file under the harness home may soften a gate or switch it off. A
- * repository's own file may make a gate stricter and never softer, because an
- * agent working in the repository can write that file.
+ * Who may change a gate, and in which direction. Only the root-owned file
+ * may soften a gate or switch it off. The person-wide settings file under the
+ * harness home and a repository's own file may make a gate stricter and
+ * never softer, because an agent can write both: the one as the account it
+ * runs as, the other by working in the repository.
  *
- * The real hook, real settings files, real git repositories; nothing mocked.
+ * The real hook, real settings files, real git repositories. The one thing
+ * stood in for is who owns the root-owned file: see
+ * `gates-root-owned.mjs`.
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { SANDBOXED_GATES_HOOK, rootFile, writeRootFile } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 
-const GATES_HOOK = join(PLUGIN_ROOT, 'hooks', 'gates.mjs')
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
+const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 /** Hand the gates hook one Bash call and read its answer. The command itself is never run here. */
 const decide = (box, cwd, command, env = box.env) => decideTool(box, cwd, 'Bash', { command }, env)
@@ -37,7 +46,7 @@ const write = (path, value) => {
 const personFile = (box) => join(box.harnessHome, 'config.json')
 const repoFile = (repo) => join(repo, '.claude', 'harness.json')
 
-test('the person-wide settings can switch a gate off, soften a refusal to a prompt, and turn a prompt into a refusal', (t) => {
+test('the root-owned file can switch a gate off, soften a refusal to a prompt, and turn a prompt into a refusal', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/x')
 
@@ -46,7 +55,7 @@ test('the person-wide settings can switch a gate off, soften a refusal to a prom
   assert.equal(decide(box, repo, 'git push origin main').refused, true)
   assert.equal(decide(box, repo, 'gh pr merge 1').held, true)
 
-  write(personFile(box), { gates: { 'pr-create': 'off', 'push-default-branch': 'ask', 'pr-merge': 'block' } })
+  writeRootFile(box, { gates: { 'pr-create': 'off', 'push-default-branch': 'ask', 'pr-merge': 'block' } })
 
   assert.equal(decide(box, repo, 'gh pr create --fill').silent, true, 'off: the gate is not there, and the hook says nothing')
   assert.equal(decide(box, repo, 'gh pr "$ACTION" --fill').held, true, 'the gates still on for what that line may be go on holding it')
@@ -65,6 +74,75 @@ test('the person-wide settings can switch a gate off, soften a refusal to a prom
   assert.equal(decide(box, repo, 'gh issue close 1').held, true, 'a gate the file does not name stays as shipped')
 })
 
+test('the person-wide settings cannot soften a gate: `off` and a weaker mode there are ignored, the prompt names the value and where softening now lives, and a stricter mode there still counts', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  write(personFile(box), { gates: { 'pr-merge': 'off', 'push-default-branch': 'ask', 'issue-close': 'block' } })
+
+  const merge = decide(box, repo, 'gh pr merge 1')
+  assert.equal(merge.held, true, 'still held for approval')
+  assert.match(merge.reason, /`gates\.pr-merge` is `off` in .*harness-home\/config\.json, which is softer than `ask`/, 'the prompt names the ignored value and the file it is in')
+  assert.match(merge.reason, /The person-wide file can make a gate stricter, never softer, so it was ignored/)
+  assert.ok(merge.reason.includes(`A gate is softened only in ${rootFile(box)}, which root owns and \`sudo\` writes.`), `and says where softening now lives: ${merge.reason}`)
+  assert.match(merge.reason, /Tell the person/)
+
+  const push = decide(box, repo, 'git push origin main')
+  assert.equal(push.refused, true, 'still refused, not softened to a prompt')
+  assert.match(push.reason, /`gates\.push-default-branch` is `ask` in .*config\.json, which is softer than `block`/)
+
+  const close = decide(box, repo, 'gh issue close 1')
+  assert.equal(close.refused, true, 'stricter: a prompt turned into a refusal, as before')
+  assert.match(close.reason, /^Refused by the harness/)
+
+  // The same value, written to the root-owned file: now the gate is off.
+  writeRootFile(box, { gates: { 'pr-merge': 'off' } })
+  assert.equal(decide(box, repo, 'gh pr merge 1').silent, true, 'the value that was ignored in the person-wide file counts in the root-owned one')
+
+  // The person-wide file can take back what the root-owned file softened, since that is stricter.
+  writeRootFile(box, { gates: { 'push-default-branch': 'off' } })
+  write(personFile(box), {})
+  assert.equal(decide(box, repo, 'git push origin main').silent, true, 'switched off by the root-owned file')
+  write(personFile(box), { gates: { 'push-default-branch': 'ask' } })
+  const tightened = decide(box, repo, 'git push origin main')
+  assert.equal(tightened.held, true, 'asked for again by the person, which is stricter than off')
+  assert.doesNotMatch(tightened.reason, /softer|ignored/, 'nothing was ignored, so nothing is said about the settings')
+})
+
+test('a root-owned file that anyone else can write softens nothing: it is ignored and named, the gate holds, and a file that is put right counts again', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/x')
+  const file = writeRootFile(box, { gates: { 'pr-merge': 'off' } })
+  assert.equal(decide(box, repo, 'gh pr merge 1').silent, true, 'as `sudo` left it, the file switches the gate off')
+
+  // `sudo chmod o+w`: from here on the account the agent runs as could have written what the file says.
+  chmodSync(file, 0o646)
+  const merge = decide(box, repo, 'gh pr merge 1')
+  assert.equal(merge.held, true, 'the gate holds')
+  assert.ok(merge.reason.includes(`${file} can be written by its group or by others (mode 646), so it was ignored.`), `the prompt names the file and says why: ${merge.reason}`)
+  assert.match(merge.reason, /has to be owned by root, in a folder owned by root, and writable by root alone/)
+  assert.match(merge.reason, /Tell the person/)
+  assert.equal(decide(box, repo, 'gh pr view 1').silent, true, 'and a command no gate is about is not told any of it')
+
+  chmodSync(file, 0o644)
+  assert.equal(decide(box, repo, 'gh pr merge 1').silent, true, 'put right, it counts again')
+
+  // A folder others can write, and a file that is not JSON, end the same way.
+  chmodSync(join(file, '..'), 0o777)
+  assert.equal(decide(box, repo, 'gh pr merge 1').held, true, 'its folder can be written by others')
+  assert.match(decide(box, repo, 'gh pr merge 1').reason, /its folder .* can be written by its group or by others \(mode 777\)/)
+  chmodSync(join(file, '..'), 0o755)
+  writeFileSync(file, '{ "gates": { "pr-merge": "off" ')
+  assert.equal(decide(box, repo, 'gh pr merge 1').held, true, 'not JSON')
+  assert.match(decide(box, repo, 'gh pr merge 1').reason, /is not valid JSON/)
+
+  // A setting in it that cannot be used is said like one in any other file.
+  writeRootFile(box, { gates: { 'pr-merge': 'sometimes', 'pr-mrege': 'off' } })
+  const wrong = decide(box, repo, 'gh pr merge 1')
+  assert.equal(wrong.held, true, 'a mode that does not exist switches nothing off')
+  assert.match(wrong.reason, /`gates\.pr-merge` is "sometimes" in .*root-owned\/harness\.json, which is not one of `off`, `ask`, `block`, so it was ignored/)
+  assert.match(wrong.reason, /sets `gates\.pr-mrege`, and there is no gate of that name, so it was ignored/)
+})
+
 test('a repository cannot soften a gate or switch it off: its file is ignored for that gate, and the prompt says so', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/x')
@@ -74,7 +152,7 @@ test('a repository cannot soften a gate or switch it off: its file is ignored fo
   assert.equal(merge.held, true, 'still held')
   assert.match(merge.reason, /`gates\.pr-merge` is `off` in .*\.claude\/harness\.json, which is softer than `ask`/, 'the prompt says what the file tried')
   assert.match(merge.reason, /A repository's file can make a gate stricter, never softer, so it was ignored/)
-  assert.ok(merge.reason.includes(join(box.harnessHome, 'config.json')), 'and names the one file that can soften a gate')
+  assert.ok(merge.reason.includes(`A gate is softened only in ${rootFile(box)}, which root owns and \`sudo\` writes.`), `and names the one file that can soften a gate: ${merge.reason}`)
 
   const push = decide(box, repo, 'git push origin main')
   assert.equal(push.refused, true, 'still refused, not softened to a prompt')
@@ -84,11 +162,12 @@ test('a repository cannot soften a gate or switch it off: its file is ignored fo
   assert.equal(decide(box, repo, 'gh pr view 1').silent, true, 'and a command no gate is about is not told about any of it')
 })
 
-test('a repository can make a gate stricter than the person-wide settings, and only for itself', (t) => {
+test('a repository can make a gate stricter than the person has it, and only for itself', (t) => {
   const box = sandbox(t)
   const strict = box.repo('strict', 'feat/x')
   const plain = box.repo('plain', 'feat/x')
-  write(personFile(box), { gates: { 'pr-create': 'off', 'issue-close': 'ask' } })
+  writeRootFile(box, { gates: { 'pr-create': 'off' } })
+  write(personFile(box), { gates: { 'issue-close': 'ask' } })
   write(repoFile(strict), { gates: { 'pr-create': 'ask', 'issue-close': 'block', 'pr-merge': 'block', 'force-push': 'ask' } })
 
   assert.equal(decide(box, strict, 'gh pr create --fill').held, true, 'off for the person, asked for in this repository')
@@ -141,7 +220,7 @@ test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash 
   assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
   assert.match(first.reason, /^Refused by the harness: this command was not run\./)
   assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
-  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
+  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are where a person makes a gate stricter, and an agent that rewrites them takes that back."'), `the refusal quotes the gate: ${first.reason}`)
   assert.match(first.reason, /Instead: tell the person which setting to change/)
 
   const writes = [
@@ -191,10 +270,14 @@ test('an agent cannot rewrite the person-wide settings to soften a gate: a Bash 
   }
   assert.equal(decide(box, repo, 'cat ~/.claude/harness/config.json', atHome).silent, true)
 
-  // The person can switch this gate off like any other; a repository cannot.
+  // This gate is switched off like any other, in the root-owned file. A repository cannot, and neither can the file the gate protects.
   write(repoFile(repo), { gates: { 'harness-settings': 'off' } })
   assert.equal(decide(box, repo, `rm ${file}`).refused, true)
   write(file, { gates: { 'harness-settings': 'off' } })
+  const stillRefused = decide(box, repo, `rm ${file}`)
+  assert.equal(stillRefused.refused, true, 'the person-wide file cannot switch off the gate that protects it')
+  assert.match(stillRefused.reason, /`gates\.harness-settings` is `off` in .*config\.json, which is softer than `block`/)
+  writeRootFile(box, { gates: { 'harness-settings': 'off' } })
   assert.equal(decide(box, repo, `rm ${file}`).silent, true)
 })
 
@@ -211,7 +294,7 @@ test('an agent cannot write the person-wide settings with the file tools either:
   assert.equal(first.refused, true, 'the hook answers `deny`: there is nothing to approve')
   assert.match(first.reason, /^Refused by the harness: this file was not written\./, 'said as what it is: a file, not a command')
   assert.match(first.reason, /`harness-settings`/, 'the refusal names the gate')
-  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are what can soften a gate or switch it off."'), `the refusal quotes the gate: ${first.reason}`)
+  assert.ok(first.reason.includes('"The person-wide harness settings are changed by the person, never by an agent: they are where a person makes a gate stricter, and an agent that rewrites them takes that back."'), `the refusal quotes the gate: ${first.reason}`)
   assert.ok(first.reason.includes(`Write ${file}`), 'the refusal shows the tool and the path')
   assert.match(first.reason, /Instead: tell the person which setting to change/)
 
@@ -269,10 +352,12 @@ test('an agent cannot write the person-wide settings with the file tools either:
     assert.equal(decideTool(box, repo, tool, input).silent, true, `${tool} ${JSON.stringify(input)}`)
   }
 
-  // The person can switch this gate off like any other; a repository cannot.
+  // This gate is switched off like any other, in the root-owned file. A repository cannot, and neither can the file the gate protects.
   write(repoFile(repo), { gates: { 'harness-settings': 'off' } })
   assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).refused, true)
   write(file, { gates: { 'harness-settings': 'off' } })
+  assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).refused, true, 'the person-wide file cannot switch off the gate that protects it')
+  writeRootFile(box, { gates: { 'harness-settings': 'off' } })
   assert.equal(decideTool(box, repo, 'Write', { file_path: file, content: '{}' }).silent, true)
 })
 

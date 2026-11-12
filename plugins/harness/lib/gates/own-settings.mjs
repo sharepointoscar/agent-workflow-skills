@@ -1,8 +1,11 @@
 /**
  * The gate about the harness's own person-wide settings.
  *
- * `<harness home>/config.json` is the one place a gate can be softened or
- * switched off, so it is the person's to change. Two things are protected:
+ * `<harness home>/config.json` is where a person makes a gate stricter for
+ * every repository, and an agent that rewrites it takes that back, so it is
+ * the person's to change. It cannot soften a gate: only the root-owned file
+ * can (`root-settings.mjs`), and the account an agent runs as cannot write
+ * that one. Two things are protected:
  * the file, and the harness home as a directory entry, because whoever can
  * move that directory aside and put another in its place has rewritten the
  * file without ever naming it.

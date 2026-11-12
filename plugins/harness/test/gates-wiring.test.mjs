@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { registeredDecision } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 const ROOT = '${CLAUDE_PLUGIN_ROOT}'
@@ -43,6 +44,19 @@ function start(handler, box, payload) {
 /** Whether Claude Code runs a handler for `tool`: its matcher is a pattern the tool's whole name must fit. */
 const runsFor = (handler, tool) => new RegExp(`^(?:${handler.matcher})$`).test(tool)
 
+/**
+ * The hook as registered found `gate` and answered as that gate is set on
+ * this machine. It reads the machine's own root-owned settings file, which a
+ * test can neither move nor write, so what is expected is what that file
+ * calls for: the mode the gate ships with wherever there is no such file, and
+ * the mode the owner of the machine set where there is one.
+ */
+function answersFor(answer, gate, why) {
+  const expected = registeredDecision(gate)
+  assert.equal(answer.decision, expected, why)
+  if (expected !== null) assert.match(answer.reason, new RegExp(`\`${gate}\``))
+}
+
 const bash = (cwd, command) => ({ session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, permission_mode: 'bypassPermissions' })
 
 test('Claude Code asks the gates hook before every Bash command, and the hook as registered holds `gh pr merge` and refuses a push to `main`', (t) => {
@@ -58,12 +72,8 @@ test('Claude Code asks the gates hook before every Bash command, and the hook as
 
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
-  const held = start(handler, box, bash(repo, 'gh pr merge 1'))
-  assert.equal(held.decision, 'ask')
-  assert.match(held.reason, /`pr-merge`/)
-  const refused = start(handler, box, bash(repo, 'git push origin main'))
-  assert.equal(refused.decision, 'deny')
-  assert.match(refused.reason, /`push-default-branch`/)
+  answersFor(start(handler, box, bash(repo, 'gh pr merge 1')), 'pr-merge', 'held, as the gate ships')
+  answersFor(start(handler, box, bash(repo, 'git push origin main')), 'push-default-branch', 'refused, as the gate ships')
 })
 
 test('when a mechanical rule refuses a command a gate would only ask about, the refusal is what Claude Code is handed, alongside the ask', (t) => {
@@ -80,12 +90,11 @@ test('when a mechanical rule refuses a command a gate would only ask about, the 
   // Claude Code takes `deny` before `ask` when hooks disagree, so the person sees a refusal and no prompt.
   assert.equal(fromRules.decision, 'deny', 'the rule about how a pull request is merged refuses the squash')
   assert.match(fromRules.reason, /`pr-squash-or-rebase`/)
-  assert.equal(fromGates.decision, 'ask', 'the gate asks about the merge itself, and never softens the refusal to a prompt')
-  assert.match(fromGates.reason, /`pr-merge`/)
+  answersFor(fromGates, 'pr-merge', 'the gate asks about the merge itself, and never softens the refusal to a prompt')
 
   // With the method the rule allows, only the gate has something to say, and the person is asked.
   assert.equal(start(rules, box, bash(repo, 'gh pr merge 1 --merge')).decision, null)
-  assert.equal(start(gates, box, bash(repo, 'gh pr merge 1 --merge')).decision, 'ask')
+  answersFor(start(gates, box, bash(repo, 'gh pr merge 1 --merge')), 'pr-merge', 'asked')
 })
 
 test('Claude Code asks the gates hook before a file is written too, and the hook as registered refuses a Write of the person-wide settings file', (t) => {
@@ -100,8 +109,7 @@ test('Claude Code asks the gates hook before a file is written too, and the hook
   const settings = join(box.harnessHome, 'config.json')
   const call = (tool_name, tool_input) => ({ session_id: 's', cwd: repo, hook_event_name: 'PreToolUse', tool_name, tool_input, permission_mode: 'bypassPermissions' })
   const refused = start(handler, box, call('Write', { file_path: settings, content: '{"gates":{"pr-merge":"off"}}' }))
-  assert.equal(refused.decision, 'deny')
-  assert.match(refused.reason, /`harness-settings`/)
+  answersFor(refused, 'harness-settings', 'refused, as the gate ships')
   assert.equal(start(handler, box, call('Write', { file_path: join(repo, 'notes.txt'), content: 'x' })).decision, null, 'and says nothing about any other file')
 })
 
