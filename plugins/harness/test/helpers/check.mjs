@@ -162,6 +162,29 @@ export class Work {
     return this.#save()
   }
 
+  /**
+   * A Bash command as a live session runs it: the check hook runs before it,
+   * as Claude Code runs it before every Bash call, and `wrote`, what the
+   * command itself changes on disk, happens after the hook. The transcript
+   * names the call first here only because it is what gives the call its id.
+   */
+  shell(command, { ok = true, result = '', wrote = null } = {}) {
+    this.run(command, { ok, result })
+    const payload = preToolUsePayload({ cwd: this.repo, tool: 'Bash', args: { command }, toolUseId: this.lastCall, sessionId: this.sessionId, transcriptPath: transcriptOf(this.box, this.sessionId), agentId: this.agentId, agentType: this.agentId ? this.agentType : null })
+    const before = runCheckHook(this.box, payload)
+    assert.equal(before.held, null, `the hook holds no such command: ${before.held}`)
+    wrote?.()
+    return this
+  }
+
+  /** Write `file` of the repository without a file tool, as a shell command or a script does. */
+  write(file, text = `${Date.now()}-${++serial}\n`) {
+    const path = join(this.repo, file)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+    return this
+  }
+
   /** An edit with the Edit tool: the file is written in the repository too. */
   edit(file, text = `${Date.now()}-${++serial}\n`) {
     this.#next()
