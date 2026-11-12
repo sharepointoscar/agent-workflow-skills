@@ -6,6 +6,8 @@
  * assignment), no path outside the repository, no user name.
  */
 
+import { filedLine } from './receipt.mjs'
+
 const short = (sha) => (sha ? sha.slice(0, 7) : null)
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 const unique = (values) => [...new Set(values)]
@@ -100,6 +102,7 @@ export function renderSummary(receipt, issue = null) {
     `- User prompts: ${counts.user_prompts}, user corrections: ${counts.user_corrections}`,
     ...(counts.malformed_lines ? [`- Malformed transcript lines skipped: ${counts.malformed_lines}`] : []),
     `- Sessions: ${counts.sessions}, last updated ${receipt.updated_at}`,
+    filedLine(receipt),
   ]
   return `${lines.join('\n')}\n`
 }

@@ -114,15 +114,18 @@ function hosted(filings) {
  * Where a run is filed: a list of `{ ctx, task, run }`, one for each task it
  * worked on, empty when nothing names a task for it. Each run says how it
  * came to be filed there, `filed_by`: `own_line`, `commits`, `session_line`
- * or `directory`, the four ways above, so work an agent claims by a line can
- * be told from work seen in a checkout. `session` is what is
+ * or `directory`, the four ways above, and, for one filed by a line,
+ * `checkout`: `found` when a checkout of the repository the line names was
+ * among the directories the agent worked in, `not_found` when the work is
+ * only claimed by the line; `null` for the other two ways. `session` is what is
  * known of the session it belongs to: its directory `cwd`, that directory's
  * repository `ctx`, the task `line` of its first prompt, `startRoot`, the
  * work tree it started in, and `placeOf`, which gives the repository of a
  * directory.
  */
 function filingsOf(built, isMain, session) {
-  const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how } })
+  // A line names a repository: whether a checkout of it was found for this agent says if its work there was seen or is only claimed.
+  const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how, checkout: filing.named ? (filing.ctx.root !== null ? 'found' : 'not_found') : null } })
   const whole = (filing, how) => (filing ? [filedBy(how)({ ...filing, run: built.run })] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")

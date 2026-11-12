@@ -545,14 +545,18 @@ const FILED_BY = { own_line: 'own HARNESS-TASK line', session_line: "session's H
  * for the receipt view: how many by their own `HARNESS-TASK` line, by their
  * session's line, by where their commits landed and by the directory they
  * worked in, and how many of them under a host that only the harness home
- * told. An entry written before this was recorded is counted as not
- * recorded. Counts and fixed words only, like the rest of the summary.
+ * told. Beside a line, how many of its agents had no checkout of the
+ * repository among the directories they worked in: their work there is
+ * claimed, not seen. An entry written before this was recorded is counted
+ * as not recorded. Counts and fixed words only, like the rest of the
+ * summary, of which it is the last line (`renderSummary()`).
  */
 export function filedLine(receipt) {
   const count = (pick) => receipt.agents.filter(pick).length
-  const ways = Object.entries(FILED_BY).map(([how, words]) => [words, count((agent) => agent.filed_by === how)])
-  ways.push(['not recorded', count((agent) => !Object.hasOwn(FILED_BY, agent.filed_by ?? ''))])
-  const said = ways.filter(([, n]) => n > 0).map(([words, n]) => `${words} ×${n}`)
+  const claimed = (how) => count((agent) => agent.filed_by === how && agent.checkout === 'not_found')
+  const ways = Object.entries(FILED_BY).map(([how, words]) => [words, count((agent) => agent.filed_by === how), claimed(how)])
+  ways.push(['not recorded', count((agent) => !Object.hasOwn(FILED_BY, agent.filed_by ?? '')), 0])
+  const said = ways.filter(([, n]) => n > 0).map(([words, n, unseen]) => `${words} ×${n}${unseen ? ` (${unseen} claimed, no checkout seen)` : ''}`)
   const lookedUp = count((agent) => agent.host_from === 'harness_home')
   return `- Filed by: ${said.length ? said.join(', ') : 'no agent recorded'}${lookedUp ? `; host taken from the harness home ×${lookedUp}` : ''}`
 }

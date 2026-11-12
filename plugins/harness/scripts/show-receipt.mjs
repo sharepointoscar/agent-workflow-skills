@@ -33,7 +33,7 @@ import { basename, join, resolve } from 'node:path'
 import { repoContext } from '../lib/git.mjs'
 import { issueInfo, postIssueComment } from '../lib/github.mjs'
 import { foldersHolding, harnessHome } from '../lib/home.mjs'
-import { filedLine, isReceipt, receiptPath } from '../lib/receipt.mjs'
+import { isReceipt, receiptPath } from '../lib/receipt.mjs'
 import { readJson } from '../lib/store.mjs'
 import { renderComparison, renderSummary } from '../lib/summary.mjs'
 import { NoTask, isFeatureNumber, taskFor } from '../lib/task.mjs'
@@ -210,8 +210,7 @@ if (flags.has('--json')) {
 
 let summary
 try {
-  // The summary, then how each agent came to be filed in this receipt.
-  summary = `${renderSummary(receipt, issueOf(receipt))}${filedLine(receipt)}\n`
+  summary = renderSummary(receipt, issueOf(receipt))
 } catch (error) {
   // Damage the check above cannot see, deep inside the receipt.
   fail(`The receipt at ${file} is damaged and cannot be summarised (${error.message}). It is rebuilt the next time a session on that branch stops. --json prints it as it is.`)
