@@ -951,8 +951,8 @@ Claude Code runs the prompt hook for the report under the id of the prompt that 
 which is a person's. That prompt was written before anything in the run failed, so the report
 releases nothing, however many arrive.
 
-**The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
-`"off"`:
+**The limit is one line** of the harness settings, a whole number of 1 or more, or `"off"`. Which
+file may lower it and which may raise it is said below:
 
 ```json
 { "retry": { "limit": 3 } }
