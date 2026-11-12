@@ -341,3 +341,75 @@ test('an agent that names another task, branch or repository in an argument, or 
   assert.equal(readFileSync(files.other, 'utf8'), before.other, 'the other task was never written, byte for byte')
   assert.deepEqual(box.files(), ['state/other/99.json', 'state/shop/10.json'])
 })
+
+test('a call with arguments of the wrong type, with fields missing, or a megabyte long is answered with an error of a few lines, and nothing is written', (t) => {
+  // Independent QA, 2026-11-11. Every call here was seen by the hook, so each
+  // is refused for what it carries, not for want of a note.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/10-state-probe')
+  box.fakeGh({ issue: null })
+  const MEGABYTE = 'x'.repeat(1024 * 1024)
+  const calls = [
+    // Not named arguments at all.
+    ['record', []],
+    ['record', 'kind=decision text=fine'],
+    ['record', 7],
+    ['record', true],
+    // Fields missing.
+    ['record', {}],
+    ['record', { text: 'no kind' }],
+    ['record', { kind: 'decision' }],
+    ['resolve', { kind: 'approval' }],
+    ['resolve', { kind: 'approval', entry: 1 }],
+    // The wrong type.
+    ['record', { kind: 'decision', text: { text: 'nested' } }],
+    ['record', { kind: 'decision', text: ['a', 'list'] }],
+    ['record', { kind: 'decision', text: null }],
+    ['record', { kind: 'decision', text: false }],
+    ['record', { kind: ['decision'], text: 'fine' }],
+    ['record', { kind: 0, text: 'fine' }],
+    ['resolve', { kind: 'approval', entry: '1', note: 'fine' }],
+    ['resolve', { kind: 'approval', entry: null, note: 'fine' }],
+    ['resolve', { kind: 'approval', entry: [1], note: 'fine' }],
+    ['resolve', { kind: 'approval', entry: 1e308, note: 'fine' }],
+    ['resolve', { kind: 'approval', entry: 1, note: { note: 'nested' } }],
+    // A megabyte, as each thing a call can carry.
+    ['record', { kind: 'decision', text: MEGABYTE }],
+    ['record', { kind: MEGABYTE, text: 'fine' }],
+    ['record', { kind: 'decision', text: 'fine', [MEGABYTE]: 'an argument a megabyte long by name' }],
+    ['record', { kind: 'decision', text: 'fine', more: MEGABYTE }],
+    ['resolve', { kind: 'approval', entry: 1, note: MEGABYTE }],
+    ['show', { [MEGABYTE]: MEGABYTE }],
+    ['show', [MEGABYTE]],
+  ]
+
+  const answers = callAll(box, repo, calls)
+
+  calls.forEach(([tool, args], i) => {
+    const what = `${tool} ${JSON.stringify(args).slice(0, 60)}`
+    assert.equal(answers[i].isError, true, `${what} is refused`)
+    assert.ok(answers[i].text.length <= 300, `${what} is answered in a few lines, not ${answers[i].text.length} characters`)
+    assert.ok(!answers[i].text.includes('x'.repeat(100)), `${what}: what was given is not repeated back`)
+    assert.match(answers[i].text, /([Nn]othing was (recorded|resolved)|There is nothing to show)\.$/, `${what} says that nothing was done: ${answers[i].text}`)
+  })
+
+  // A request the server cannot read as a call of one of its tools is a protocol error, as short.
+  const unreadable = [
+    { jsonrpc: '2.0', id: 1, method: 'tools/call' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: ['record'] },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: MEGABYTE, arguments: {} } },
+    { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: ['record'], arguments: {} } },
+    { jsonrpc: '2.0', id: 5, method: MEGABYTE },
+  ]
+  const { run, answer } = serve(box, repo, [INITIALIZE, INITIALIZED, ...unreadable])
+  assert.equal(run.status, 0, 'the server is still there after all of them')
+  assert.equal(run.stderr, '')
+  for (const { id } of unreadable) {
+    const { error, result } = answer(id)
+    assert.equal(result, undefined, `request ${id} has no result`)
+    assert.ok([-32601, -32602].includes(error.code), `request ${id}: ${error.code}`)
+    assert.ok(error.message.length <= 200, `request ${id} is answered in ${error.message.length} characters`)
+  }
+
+  assert.deepEqual(box.files(), [], 'no state file, no error log, and no note left over')
+})
