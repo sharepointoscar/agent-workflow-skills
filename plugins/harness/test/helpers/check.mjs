@@ -106,7 +106,8 @@ export const readCheckFile = (box, repo, task) => JSON.parse(readFileSync(checkF
 
 /**
  * One agent's transcript, written as the agent works. Its clock starts now,
- * so what it does comes after a check that was declared before it was made.
+ * so what it does comes after a check that was declared before it was made,
+ * and never runs behind another agent's of the same sandbox.
  * The files it edits are really written, and `commit()` really commits them.
  */
 export class Work {
@@ -116,13 +117,20 @@ export class Work {
     this.path = agentId ? paths.subagent(agentId) : paths.main
     this.t = new Transcript({ sessionId, cwd: repo, branch, agentId, agentType: agentId ? agentType : null })
     this.t.clock = Date.now()
+    this.#next()
     this.t.prompt(prompt)
     this.#save()
+  }
+
+  /** The agents of one sandbox share a clock: what one does next comes after what any of them did before. */
+  #next() {
+    this.t.clock = Math.max(this.t.clock, this.box.clock ?? 0)
   }
 
   #save() {
     if (this.t.written === undefined) this.t.write(this.path)
     else this.t.flush(this.path)
+    this.box.clock = this.t.clock
     return this
   }
 
@@ -138,12 +146,14 @@ export class Work {
 
   /** A Bash command and whether it failed (exit code 1) or passed. */
   run(command, { ok = true, result = '' } = {}) {
+    this.#next()
     this.t.bash(command, { ok, result })
     return this.#save()
   }
 
   /** An edit with the Edit tool: the file is written in the repository too. */
   edit(file, text = `${Date.now()}-${++serial}\n`) {
+    this.#next()
     const path = join(this.repo, file)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, text)
@@ -159,6 +169,7 @@ export class Work {
   }
 
   say(text) {
+    this.#next()
     this.t.say(text)
     return this.#save()
   }

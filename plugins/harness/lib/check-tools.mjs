@@ -8,8 +8,13 @@
  * made up.
  */
 
-import { CHECKS_MAX, CHECK_TEXT_MAX, COMMAND_MAX, DECLARED_IS_DATA, FILES_MAX, RefusedContract, SHOW_TOOL, TOOL_PREFIX, UnreadableCheck, AGREE_TOOL, DECLARE_TOOL, agreeCheck, checkContract, contractDigest, checkPath, contractLines, declareCheck, readCheck } from './check.mjs'
+import { join } from 'node:path'
+import { AGREE_TOOL, CHECKS_MAX, CHECK_TEXT_MAX, COMMAND_MAX, DECLARE_TOOL, FILES_MAX, NOTE_MAX, RESULTS, RefusedContract, SHOW_TOOL, TOOL_PREFIX, UnreadableCheck, VERIFY_TOOL, addVerification, agreeCheck, checkContract, checkPath, contractDigest, declareCheck, quoted, readCheck } from './check.mjs'
+import { callsOf } from './check-evidence.mjs'
+import { checksSummary, evaluate, renderCheck, sameAgent } from './check-state.mjs'
 import { harnessHome } from './home.mjs'
+import { oneLine } from './state.mjs'
+import { subagentsDir } from './transcript.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { taskLabel } from './state.mjs'
 import { takeTicket } from './state-tickets.mjs'
@@ -52,6 +57,21 @@ export const CHECK_TOOLS = [
     name: 'agree',
     description: `Ask the person to agree to the check that was declared for this task. The call is held at their approval prompt with the check in front of them: only their approval there agrees to it, and with nobody there to answer it stays a proposal. It takes no arguments: who agreed is never something an agent says.`,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'verify',
+    description: `Record the result of one agreed acceptance check of this task, after running it: pass, fail or unverified, with the id of the tool call that showed it. Only an agent that built none of the work can verify: one whose transcript holds none of the edits. A check whose tool was unavailable, or whose app could not be started, is unverified, never pass. A pass or a fail is recorded against the current commit, so the tree must be clean. The task is verified when a different agent than the builder recorded a pass for every agreed check on the current commit.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        check: text('The id of the acceptance check, as the check declares it.'),
+        result: { type: 'string', enum: RESULTS, description: 'pass: you did the action and saw the required observation. fail: you did it and did not. unverified: you could not run it.' },
+        evidence: text('The id of the tool call in your own transcript that showed the result: the tool_use id of the command or tool use, such as toolu_…. Needed for pass and fail.'),
+        note: text(`What was seen, or why the check could not be run: one line of at most ${NOTE_MAX} characters.`),
+      },
+      required: ['check', 'result'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'show',
@@ -145,14 +165,71 @@ function agreeFor(caller) {
   return { text: `Check agreed for ${label} in ${ctx.name}, by a person at the approval prompt. An agent can no longer change it.`, isError: false }
 }
 
+/** What an agent id looks like: it is put into a path, so nothing else is. */
+const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/
+const EVIDENCE_SHOWN = 160
+
+/** The tool call `id` of the calling agent's own transcript, when it ran and came back; else `null`. */
+function ownCall(caller, id) {
+  if (typeof caller.transcript_path !== 'string' || !caller.transcript_path) return null
+  if (caller.agent_id && !AGENT_ID.test(caller.agent_id)) return null
+  const path = caller.agent_id ? join(subagentsDir(caller.transcript_path), `agent-${caller.agent_id}.jsonl`) : caller.transcript_path
+  return callsOf(path, { sessionId: caller.session_id, agentId: caller.agent_id ?? null }).find((call) => call.id === id && !call.name.startsWith(TOOL_PREFIX)) ?? null
+}
+
+/** Record what a verifying agent found for one acceptance check. */
+function verifyFor(caller, args) {
+  const where = whereFor(caller, 'verify')
+  const { ctx, label, file } = where
+  const nothing = 'Nothing was recorded.'
+  for (const name of ['check', 'result', 'evidence', 'note']) {
+    if (Object.hasOwn(args, name) && typeof args[name] !== 'string') throw new Refusal(`\`${name}\` is text. ${nothing}`)
+  }
+  if (!RESULTS.includes(args.result)) throw new Refusal(`\`result\` is pass, fail or unverified, and "${named(oneLine(args.result))}" is none of them. ${nothing}`)
+  const note = Object.hasOwn(args, 'note') ? oneLine(args.note) : null
+  if (note !== null && note.length > NOTE_MAX) throw new Refusal(`\`note\` is ${note.length} characters, and at most ${NOTE_MAX} are kept. ${nothing}`)
+
+  const record = readFor(where, 'verify')
+  if (!record) throw new Refusal(`No check is declared for ${label} in ${ctx.name}, so there is nothing to verify. ${nothing}`)
+  if (!record.agreed) throw new Refusal(`The check of ${label} in ${ctx.name} is not agreed: it is a proposal until a person agrees to it, and a proposal is not verified. ${nothing}`)
+  const check = record.contract.checks.find((each) => each.id === args.check)
+  if (!check) throw new Refusal(`The check of ${label} in ${ctx.name} has no acceptance check "${named(oneLine(args.check))}". Its checks are ${record.contract.checks.map((each) => quoted(each.id)).join(', ')}. ${nothing}`)
+  if (!ctx.root) throw new Refusal(`No checkout of ${ctx.name} was found where this agent works, so the commit a result belongs to is not known. ${nothing}`)
+
+  const before = evaluate(record, { root: ctx.root, transcriptPath: caller.transcript_path })
+  if (before.evidence.builders.some((builder) => sameAgent(builder, caller))) {
+    throw new Refusal(`This agent built the work of ${label} in ${ctx.name}: its own transcript holds edits to the repository, or the red run. A different agent must verify, one that made none of the edits. ${nothing} The task stays at ${before.state === 'verified' || before.state === 'failed' ? 'needs_review' : before.state}.`)
+  }
+
+  let evidence = null
+  if (Object.hasOwn(args, 'evidence')) {
+    const call = ownCall(caller, args.evidence)
+    if (!call) throw new Refusal(`"${named(oneLine(args.evidence))}" is not a tool call of this agent that ran and came back. \`evidence\` is the id of the command or tool use in your own transcript that showed the result. ${nothing}`)
+    if (before.evidence.last_edit && new Date(call.finished).toISOString() < before.evidence.last_edit.at) throw new Refusal(`The tool call ${call.id} ran before the last edit (${quoted(before.evidence.last_edit.file)}, ${before.evidence.last_edit.at}), so it shows nothing about the work as it is now. Run the check again and record that. ${nothing}`)
+    const shownAs = oneLine(typeof call.input.command === 'string' ? call.input.command : call.name)
+    evidence = { tool_use_id: call.id, tool: call.name, shown: shownAs.length > EVIDENCE_SHOWN ? `${shownAs.slice(0, EVIDENCE_SHOWN - 1)}…` : shownAs }
+  } else if (args.result !== 'unverified') {
+    throw new Refusal(`A ${args.result} needs \`evidence\`: the id of the tool call in your own transcript that showed it. A check that could not be run is recorded as unverified. ${nothing}`)
+  }
+  if (args.result !== 'unverified' && (!before.head || !before.clean)) {
+    throw new Refusal(`A result is recorded against a commit, and ${before.head ? 'the tree has uncommitted changes' : 'there is no commit yet'}. Have the work committed, run the check on that commit, and record it then. ${nothing}`)
+  }
+
+  const written = addVerification(file, record.digest, { check: check.id, result: args.result, evidence, note, commit: before.head, clean: before.clean }, caller)
+  if (!written) throw new Refusal(`The check of ${label} in ${ctx.name} changed while this result was being recorded. ${nothing} Read it again with the ${SHOW_TOOL} tool.`)
+  const after = evaluate(written, { root: ctx.root, transcriptPath: caller.transcript_path })
+  const on = before.head ? `, on commit ${before.head.slice(0, 7)}` : ''
+  return { text: `Check ${quoted(check.id)} recorded as ${args.result} for ${label} in ${ctx.name}${on}. State: ${after.state}: ${checksSummary(after.checks)}.`, isError: false }
+}
+
 function showFor(caller) {
   const where = whereFor(caller, 'show')
   const record = readFor(where, 'show')
   if (!record) return { text: `No check is declared for ${where.label} in ${where.ctx.name}. Declare it with the ${DECLARE_TOOL} tool before the work.`, isError: false }
-  return { text: [`Check of ${where.label} in ${where.ctx.name}, state: ${record.agreed ? 'ready' : 'proposed'}`, DECLARED_IS_DATA, '', ...contractLines(record.contract)].join('\n'), isError: false }
+  return { text: renderCheck({ label: where.label, repo: where.ctx.name }, record, evaluate(record, { root: where.ctx.root, transcriptPath: caller.transcript_path })), isError: false }
 }
 
-const CARRY_OUT = { declare: declareFor, agree: agreeFor, show: showFor }
+const CARRY_OUT = { declare: declareFor, agree: agreeFor, verify: verifyFor, show: showFor }
 
 /** Carry out one call of a check tool: `{ text, isError }`. */
 export function callCheckTool(tool, args, meta) {
@@ -166,5 +243,3 @@ export function callCheckTool(tool, args, meta) {
     throw error
   }
 }
-
-export { SHOW_TOOL }
