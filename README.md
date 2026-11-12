@@ -555,7 +555,9 @@ usage figure.
 is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout (by
 name with `--repo` when a `HARNESS-TASK` line names a repository with no checkout, below), and
 waits for it at most 10 seconds. A `gh` that has not answered by then is ended, not asked to stop,
-so one that ignores the request cannot hold the agent's tool call. The use case is the first
+so one that ignores the request cannot hold the agent's tool call. `/harness:state` and
+`/harness:receipt` ask for a title the same way (`askIssue()` in `plugins/harness/lib/github.mjs`),
+so neither holds a person longer than that wait. The use case is the first
 paragraph under the issue's `## Use case` heading, the same one a receipt shows. Both are kept on
 one line, without the characters that do not show (below), the title to 300 characters and the use
 case to 600. When `gh` cannot answer, the entry is recorded all the same and the state says the
