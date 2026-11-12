@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fileSafe } from '../lib/task.mjs'
@@ -303,7 +303,20 @@ test('text that is empty or longer than an entry may be is refused with the reas
 test('an agent that gives the command a word or an option it does not know is told so in a few lines, however long what it gave was', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
-  const typed = (input) => spawnSync(process.execPath, [STATE_COMMAND, '--args-stdin'], { cwd: repo, env: box.env, encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 })
+  // What is typed is handed over as a file on stdin, with a limit. Over the pipe spawnSync
+  // makes for `input`, megabytes were seen not to arrive whole on a busy machine (2 runs of
+  // 1,500 to the state hook, and more often to /bin/cat): the command then waits on its
+  // input for good, and the test with it. The command reads its stdin the same way whatever it is.
+  const typed = (input) => {
+    const file = join(box.root, 'typed.txt')
+    writeFileSync(file, input)
+    const stdin = openSync(file, 'r')
+    try {
+      return spawnSync(process.execPath, [STATE_COMMAND, '--args-stdin'], { cwd: repo, env: box.env, encoding: 'utf8', stdio: [stdin, 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 30000, killSignal: 'SIGKILL' })
+    } finally {
+      closeSync(stdin)
+    }
+  }
   const SHORT = 3000 // the usage is about 900 characters; a refusal is that and one line
 
   // A megabyte with no space in it: the whole of it is the first word.
