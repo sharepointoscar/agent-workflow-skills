@@ -20,9 +20,10 @@
  *                 on the current commit with a clean tree
  */
 
-import { AGREE_TOOL, DECLARED_IS_DATA, DECLARE_TOOL, VERIFY_TOOL, contractLines, inFiles, quoted } from './check.mjs'
+import { AGREE_TOOL, DECLARED_IS_DATA, DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, contractLines, inFiles, quoted, readCheck } from './check.mjs'
 import { evidenceOf } from './check-evidence.mjs'
 import { git } from './git.mjs'
+import { harnessHome } from './home.mjs'
 
 /** The tree git compares against when the work started from no commit at all. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -165,4 +166,50 @@ export function renderCheck({ label, repo }, record, evaluation) {
     ...(missing.length ? ['- Missing for "done":', ...missing.map((item) => `    - ${item.text}`)] : []),
   ]
   return lines.join('\n')
+}
+
+export const RESULT_SCHEMA = 'harness-check-result/1'
+
+/** A run as a receipt keeps it: no command line, which may hold a secret. */
+const keptRun = (run) => (run ? { exit: run.exit, tool_use_id: run.tool_use_id, session_id: run.session_id, agent_id: run.agent_id, at: run.at } : null)
+
+/**
+ * What the receipt of a task stores of its check, or `null` for a task with
+ * no check. `ctx` and `task` are the repository and the task as the receipt
+ * hook has them (`repoContext()`, `taskFor()` or a `HARNESS-TASK` line), and
+ * `transcriptPath` the transcript of the session that is stopping.
+ *
+ * It holds the state; the red run, the green run and the suite run, each
+ * with its exit code and the tool call that showed it, or `null`; one line
+ * per agreed check with its result (`pass`, `fail` or `unverified`), the
+ * tool call that showed it and the commit it was run on; and the codes of
+ * what is missing for "done". Like the rest of a receipt it holds no command
+ * line and no text an agent wrote.
+ */
+export function checkResult({ ctx, task, transcriptPath = null, home = harnessHome() }) {
+  let record
+  try {
+    record = readCheck(checkPath(home, ctx.name, task.key))
+  } catch (error) {
+    if (!(error instanceof UnreadableCheck)) throw error
+    return { schema: RESULT_SCHEMA, state: 'unreadable', error: error.message }
+  }
+  if (!record) return null
+  const { state, missing, evidence, scope, checks } = evaluate(record, { root: ctx.root, transcriptPath })
+  return {
+    schema: RESULT_SCHEMA,
+    state,
+    declared_at: record.declared.at,
+    agreed: record.agreed,
+    red_run: keptRun(evidence.red),
+    green_run: keptRun(evidence.green),
+    suite_run: keptRun(evidence.suite),
+    files_changed: scope.known ? scope.changed.length : null,
+    files_outside: scope.known ? scope.outside.length : null,
+    checks: checks.map((check) => {
+      const counts = check.result !== 'unverified'
+      return { id: check.id, result: check.result, evidence: counts ? (check.recorded.evidence?.tool_use_id ?? null) : null, tool: counts ? (check.recorded.evidence?.tool ?? null) : null, commit: counts ? check.recorded.commit : null, why: check.why }
+    }),
+    missing: missing.map((item) => item.code),
+  }
 }
