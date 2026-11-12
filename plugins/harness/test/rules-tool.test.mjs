@@ -976,6 +976,31 @@ test('a repository that names no default branch is held on the one it has: `mast
   assert.equal(decide(box, repo, 'git branch -M main').refused, false, 'renaming master is not landing work on a default branch called main')
 })
 
+test('a repository with no commits yet is held on the branch it starts on: on `master`, only the first commit of a line is its first commit', (t) => {
+  // Bear's ruling: a commit on the default branch runs only while the repository has no commits at all.
+  // A repository that starts on `master` has no `main` and no `master` branch until its first commit is made.
+  const box = sandbox(t)
+  const fresh = box.folder('fresh')
+  box.git(fresh, 'init', '-q', '-b', 'master')
+
+  assert.equal(decide(box, fresh, 'git commit --allow-empty -m one').refused, false, 'the first commit of the repository runs')
+  const twice = decide(box, fresh, 'git commit --allow-empty -m one && git commit --allow-empty -m two')
+  assert.equal(twice.refused, true, 'the second commit of the line lands on master once the repository has a commit')
+  assert.ok(twice.reason.includes('Found: git commit --allow-empty -m two'), twice.reason)
+  assert.ok(!twice.reason.includes('Found: git commit --allow-empty -m one'), `the first commit is not what is refused: ${twice.reason}`)
+  assert.match(twice.reason, /`master` is the default branch there: the repository has no commits yet, and `master` is the branch it starts on/, twice.reason)
+
+  // Starting the work on a branch of its own, and renaming the branch before the first commit, both run.
+  assert.equal(decide(box, fresh, 'git commit --allow-empty -m one && git switch -c feat/1-work && git commit --allow-empty -m two').refused, false)
+  assert.equal(decide(box, fresh, 'git branch -M main && git commit --allow-empty -m one').refused, false, 'the first steps GitHub gives a new repository')
+
+  // A branch with no commits in a repository that has commits is not where the repository starts.
+  const shop = box.repo('shop', 'main')
+  box.git(shop, 'branch', '-m', 'main', 'develop')
+  box.git(shop, 'checkout', '-q', '--orphan', 'pages')
+  assert.equal(decide(box, shop, 'git commit --allow-empty -m "docs: pages"').refused, false, 'an orphan branch beside a branch that has commits takes its first commit')
+})
+
 test('on the default branch every command that lands work on it is refused: merge, cherry-pick, revert, rebase, am, and a commit made with commit-tree and update-ref; pull still runs', (t) => {
   // Ruling 2: not only `git commit` lands work.
   const box = sandbox(t)
