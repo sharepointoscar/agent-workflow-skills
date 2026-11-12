@@ -18,14 +18,21 @@
  * checks are kept in (`lib/check-hold.mjs`): once a check is agreed, only a
  * person changes it.
  *
- * If the hook breaks, the call proceeds with no ticket and the server does
- * nothing for it; the reason is one line in `<harness home>/logs/errors.log`.
+ * When a turn ends (`Stop`, `SubagentStop`) it sends the agent back to work
+ * if the last message reports the task done and the record does not show it
+ * (`lib/check-stop.mjs`), once per turn: the stop after a send-back always
+ * ends.
+ *
+ * If the hook breaks, the turn ends, a call proceeds with no ticket and the
+ * server does nothing for it; the reason is one line in
+ * `<harness home>/logs/errors.log`.
  */
 
 import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, readCheck } from '../lib/check.mjs'
 import { checkFileCommand, checkFileWrite, heldAgree, heldReplace } from '../lib/check-hold.mjs'
+import { stopFinding } from '../lib/check-stop.mjs'
 import { harnessHome } from '../lib/home.mjs'
-import { askToolCall, guard, pass } from '../lib/hook.mjs'
+import { askToolCall, guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
 import { NoPlace, placeOf } from '../lib/state-place.mjs'
 import { taskLabel } from '../lib/state.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
@@ -99,10 +106,24 @@ function beforeWrite(input) {
   return held ? askToolCall(held) : pass()
 }
 
+/**
+ * When a turn ends: send it back when its last message reports the task done
+ * and the record does not show it. The stop that follows a send-back is let
+ * through whatever the record shows, and the person is told what is missing.
+ */
+function atStop(input) {
+  // Claude Code reports the stop of its own helper agents as a subagent's, with no agent type. They do no work for a person.
+  if (input.hook_event_name === 'SubagentStop' && !input.agent_type) return pass()
+  const found = stopFinding(input)
+  if (!found) return pass()
+  return input.stop_hook_active === true ? tellPerson(found.toldPerson) : sendBack(found.sentBack)
+}
+
 guard('check', (input) => {
   const event = input.hook_event_name
   const tool = typeof input.tool_name === 'string' ? input.tool_name : ''
   if (event === 'PreToolUse' && tool.startsWith(TOOL_PREFIX)) return beforeCheckTool(input)
   if (event === 'PreToolUse') return beforeWrite(input)
+  if (event === 'Stop' || event === 'SubagentStop') return atStop(input)
   return pass()
 })
