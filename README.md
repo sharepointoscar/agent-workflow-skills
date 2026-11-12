@@ -440,11 +440,11 @@ thing:
   no test run and no attempt. Claude Code 2.1.311 writes such a refusal in two ways, both seen in
   real transcripts of headless sessions. A hook's `deny`, such as this plugin's rules and gates
   give, and a deny rule of the settings are marked `toolDenialKind: "permission-rule"`, with
-  `permissionDecision.source` `hook` or `config`. A call that needs approval where nobody can be
-  asked is written like a person's refusal, naming who decided (`permissionDecision.source` is
-  `config`). Only what was seen is told apart: a refusal written like a person's with any other
-  source is still counted as a person's. How a gate set to `ask` is written when nobody is there to
-  answer was not seen, so it is not guessed.
+  `permissionDecision.source` `hook` or `config`. In a headless session nobody is asked: a call that
+  needs approval there is written like a person's refusal, naming who decided
+  (`permissionDecision.source` is `config`). Only what was seen is told apart: a refusal written
+  like a person's with any other source is still counted as a person's. How a gate set to `ask` is
+  written when nobody is there to answer was not seen, so it is not guessed.
 - **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
   the receipt is still written.
 
