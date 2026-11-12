@@ -1,9 +1,20 @@
 /**
  * The production pin: which remote, and which branch of it, production is
- * built from. It is read from the root-owned file and from no other, per
- * repository:
+ * built from, and which commands are production there. It is read from the
+ * root-owned file and from no other, per repository:
  *
- *   { "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main" } ] } }
+ *   { "gates": { "production_pins": [
+ *     { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] }
+ *   ] } }
+ *
+ * `commands` are the production commands of that repository, written as in a
+ * repository's own list (`production.mjs`). They count in every checkout
+ * whose `origin` is the pinned remote, whatever that checkout's own file
+ * says: its own list is the working copy's to edit and its default branch's
+ * to land, and a list only the repository holds can be emptied there. The
+ * repository's own list still counts, and adds to the pin's. A pin has to say
+ * which commands it lists, even when that is none (`[]`): what is production
+ * is not left to a default.
  *
  * Without a pin, the production gate asks the checkout itself which branch
  * is the default and what the remote holds of it, and a copy answers both as
@@ -31,6 +42,8 @@
  * written, and an address that cannot be read this way names nothing.
  */
 
+import { readLine } from '../rules/shell.mjs'
+
 /** No address of a remote is longer than this. */
 const ADDRESS_MAX = 2048
 const BRANCH_MAX = 255
@@ -50,6 +63,7 @@ const SCP_LIKE = /^(?:[^@/:\s]+@)?([^@/:\s]{2,}):(.+)$/
 const HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
 /** What an address may not hold: a space, a control character, a backslash, or a backtick that would end the quote it is shown in. */
 const NOT_IN_AN_ADDRESS = /[\s\u0000-\u001f\u007f\\`]/
+const PIN_KEYS = ['remote', 'branch', 'commands']
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /** The folders of a path, or `null` when one of them is empty, `.` or `..`: such a path can name the same place in more than one way. */
@@ -101,6 +115,25 @@ export function remoteKey(address) {
   return scp ? remote(hostKey(scp[1], null), scp[2]) : null
 }
 
+/**
+ * The entries of `list` that are one command typed in full: no variable and
+ * no chain, so that a command on a line can be held against it word for word.
+ * `{ entries, unusable }`: `entries` as `{ text, words }` each, `unusable` how
+ * many were left out.
+ */
+export function typedInFull(list) {
+  const entries = []
+  for (const text of list) {
+    const steps = typeof text === 'string' ? readLine(text).filter((step) => step.type === 'command') : []
+    const words = steps.length === 1 ? steps[0].words : []
+    if (words.length && words.every((word) => word.exact && word.text)) entries.push({ text: text.trim(), words: words.map((word) => word.text) })
+  }
+  return { entries, unusable: list.length - entries.length }
+}
+
+/** Whether two entries are the same command: the same words in the same order. */
+export const sameWords = (a, b) => a.words.length === b.words.length && a.words.every((word, i) => word === b.words[i])
+
 /** Whether `name` is the plain name of a branch, as `git branch` shows it: not a ref, not an option, not a range. */
 function isBranchName(name) {
   return name.length <= BRANCH_MAX && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(name) && !/\.\.|\/\/|\/\.|\.lock(?:\/|$)|[/.]$/.test(name) && !name.startsWith('refs/')
@@ -115,9 +148,12 @@ function isBranchName(name) {
  * - `state` `'none'`: no root-owned file, or one that pins nothing. The
  *   production gate judges a checkout as it does without pins.
  * - `state` `'pins'`: the file lists pins. `pins` are the ones that can be
- *   used, `{ key, branch }` each, `key` as `remoteKey` gives it. An entry that
- *   cannot be used is a sentence in `problems` and matches nothing, so a list
- *   with a mistake in it never becomes no list. Each pin also carries
+ *   used, `{ key, branch, commands }` each: `key` as `remoteKey` gives it,
+ *   `commands` the production commands the pin lists, `{ text, words }` each.
+ *   An entry that cannot be used is a sentence in `problems` and matches
+ *   nothing, so a list with a mistake in it never becomes no list. A command
+ *   in a pin that is not typed in full is left out and counted in `problems`,
+ *   and the pin stands with its other commands. Each pin also carries
  *   `address`, the remote as the file writes it, which is what git is handed
  *   to ask the remote. It may hold a password or a token, so it is kept out
  *   of everything that lists a pin's properties: it is not printed, not
@@ -141,18 +177,24 @@ export function pinsOf(root) {
   const pinnedBy = new Map()
   list.forEach((entry, i) => {
     const wrong = (what) => problems.push(`Entry ${i + 1} of \`gates.production_pins\` in ${root.file} ${what}, so it pins nothing.`)
-    if (!isPlainObject(entry)) return wrong('is not an object with `remote` and `branch`')
-    const extra = Object.keys(entry).find((key) => key !== 'remote' && key !== 'branch')
-    if (extra !== undefined) return wrong(`sets \`${extra.replace(NOT_IN_AN_ADDRESS, '?').slice(0, KEY_SHOWN_MAX)}\`, and a pin has \`remote\` and \`branch\` and nothing else`)
+    if (!isPlainObject(entry)) return wrong('is not an object with `remote`, `branch` and `commands`')
+    const extra = Object.keys(entry).find((key) => !PIN_KEYS.includes(key))
+    if (extra !== undefined) return wrong(`sets \`${extra.replace(NOT_IN_AN_ADDRESS, '?').slice(0, KEY_SHOWN_MAX)}\`, and a pin has \`remote\`, \`branch\` and \`commands\` and nothing else`)
     if (typeof entry.remote !== 'string' || !entry.remote.trim()) return wrong('has no `remote`')
     if (typeof entry.branch !== 'string' || !entry.branch) return wrong('has no `branch`')
     // The address is not repeated in the sentence: it may carry a password or a token.
     const key = remoteKey(entry.remote)
     if (key === null) return wrong('cannot be used: its `remote` is not a URL or an absolute path the harness can tell from another')
     if (!isBranchName(entry.branch)) return wrong('cannot be used: its `branch` is not the plain name of a branch')
+    // No list is not an empty list: a pin that left its commands out would leave them to the repository, which is what a pin is there to end.
+    if (entry.commands === undefined) return wrong('has no `commands`: the list of its production commands, which may be empty')
+    if (!Array.isArray(entry.commands)) return wrong('cannot be used: its `commands` is not a list of commands')
     if (pinnedBy.has(key)) return wrong(`names ${key}, which entry ${pinnedBy.get(key)} pins already`)
     pinnedBy.set(key, i + 1)
-    pins.push(Object.defineProperty({ key, branch: entry.branch }, 'address', { value: entry.remote.trim(), enumerable: false }))
+    const { entries, unusable } = typedInFull(entry.commands)
+    if (unusable) problems.push(`${unusable} ${unusable === 1 ? 'entry' : 'entries'} of \`commands\` in entry ${i + 1} of \`gates.production_pins\` in ${root.file} ${unusable === 1 ? 'is' : 'are'} not a command typed in full, so ${unusable === 1 ? 'it was' : 'they were'} ignored.`)
+    const commands = entries.filter((command, at) => entries.findIndex((other) => sameWords(other, command)) === at)
+    pins.push(Object.defineProperty({ key, branch: entry.branch, commands }, 'address', { value: entry.remote.trim(), enumerable: false }))
   })
   return { state: 'pins', pins, problems, why: null }
 }

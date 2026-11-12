@@ -10,7 +10,10 @@
  *
  * The list is read from the working copy and from the file as the default
  * branch has it committed, and an entry on either counts: see `settings.mjs`.
- * With no list, nothing is a deploy. An entry is a command as it is typed. A
+ * A repository that is pinned in the root-owned file has its production
+ * commands listed there too, in its pin, and those count in every checkout
+ * of the pinned remote whatever the repository's own file says: see
+ * `pins.mjs`. With no list, nothing is a deploy. An entry is a command as it is typed. A
  * command on a line is that entry when it runs the same program and carries
  * the entry's other words, in the entry's order, anywhere among its own: so
  * `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`.
@@ -397,8 +400,10 @@ function listedIn(folder, command, repos, settings) {
   }
   if (match === 'no') return []
 
-  // An entry the working copy no longer has is one the default branch still lists.
-  const listed = `listed as a production command${entry.on ? ` on \`${entry.on()}\`` : ''}${runsHere ? '' : ` of ${root ?? folder}`}: \`${entry.text}\``
+  // An entry of the repository's pin is named with the pinned remote and the file that pins it. An entry the working copy no
+  // longer has is one the default branch still lists.
+  const by = entry.pin ? ` of ${entry.pin} in ${settings.pins.file}` : entry.on ? ` on \`${entry.on()}\`` : ''
+  const listed = `listed as a production command${by}${runsHere ? '' : entry.pin ? `, which ${root ?? folder} is a checkout of` : ` of ${root ?? folder}`}: \`${entry.text}\``
   return judged(GATE, command, () => {
     if (stoodHere) throw new Unsure(`the directory it runs in, ${command.dir}, is not there yet, so the branch it would deploy from cannot be read: an earlier command on the line may make it, and if none does it runs in ${folder}. It is ${listed}.`)
     if (runsHere && !command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')

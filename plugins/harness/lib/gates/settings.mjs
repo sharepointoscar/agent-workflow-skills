@@ -18,7 +18,9 @@
  *
  * The root-owned file is also the only one that pins a repository's
  * production remote and branch (`pins.mjs`). A pin in either other file is
- * not used, and said.
+ * not used, and said. A pin lists the production commands of its repository
+ * as well, and those count in every checkout of the pinned remote, before
+ * and whatever the repository's own file lists.
  *
  * The same goes for taking something out of the repository's file: a gate it
  * made stricter, or a command on its production list. The working copy is
@@ -44,9 +46,8 @@ import { readConfig } from '../config.mjs'
 import { git } from '../git.mjs'
 import { harnessHome, logError, tildify } from '../home.mjs'
 import { gitSilence } from '../rules/ask.mjs'
-import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
-import { pinnedIn, pinsOf } from './pins.mjs'
+import { pinnedIn, pinsOf, remoteKey, sameWords, typedInFull } from './pins.mjs'
 import { readRootSettings, softenedIn } from './root-settings.mjs'
 
 /** Keys under `gates` that are not the name of a gate. */
@@ -171,8 +172,6 @@ function committedOrNothing(root, seen) {
   }
 }
 
-const sameWords = (a, b) => a.words.length === b.words.length && a.words.every((word, i) => word === b.words[i])
-
 /** The modes `file` sets, each checked: `[name, mode]` for those that can be used, a sentence in `problems` for the rest. */
 function modesIn(gates, path, problems) {
   const usable = []
@@ -196,13 +195,7 @@ function productionIn(gates, path, problems) {
     problems.push(`\`gates.production_commands\` in ${tildify(path)} is not a list of commands, so it was ignored.`)
     return []
   }
-  const entries = []
-  for (const text of list) {
-    const steps = typeof text === 'string' ? readLine(text).filter((step) => step.type === 'command') : []
-    const words = steps.length === 1 ? steps[0].words : []
-    if (words.length && words.every((word) => word.exact && word.text)) entries.push({ text: text.trim(), words: words.map((word) => word.text) })
-  }
-  const unusable = list.length - entries.length
+  const { entries, unusable } = typedInFull(list)
   if (unusable) problems.push(`${unusable} ${unusable === 1 ? 'entry' : 'entries'} of \`gates.production_commands\` in ${tildify(path)} ${unusable === 1 ? 'is' : 'are'} not a command typed in full, so ${unusable === 1 ? 'it was' : 'they were'} ignored.`)
   return entries
 }
@@ -211,8 +204,9 @@ function productionIn(gates, path, problems) {
  * The gate settings for the repository `dir` is in.
  *
  * Returns `{ modes, production, problems, files }`: `modes` the mode of every
- * gate by name, `production` the commands the repository lists as production
- * (`{ text, words }` each), `problems` one sentence per setting that was
+ * gate by name, `production` the commands the repository's own file lists as
+ * production (`{ text, words }` each; what a pin lists for it is added by
+ * `Settings.productionFor`), `problems` one sentence per setting that was
  * ignored, `files` the three paths.
  *
  * Never throws. When the files cannot be found or read at all, every gate is
@@ -244,7 +238,7 @@ export function gateSettings(dir, committedOf = committedOrNothing, root = readR
 
   // The root-owned file, when it counts, sets a gate to any mode. Nothing read after it makes a gate softer.
   for (const [name, mode] of modesIn(root.gates, root.file, problems)) modes[name] = mode
-  if (root.gates.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${root.file} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
+  if (root.gates.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${root.file} is not used: in that file a repository's production commands are listed in its pin, as \`commands\` of its entry in \`gates.production_pins\`.`)
   const softened = softenedIn(root.file)
   problems.push(...pinsOf(root).problems)
   const notAPin = (path) => `\`gates.production_pins\` in ${tildify(path)} is not used: ${pinnedIn(root.file)}.`
@@ -280,22 +274,43 @@ export function gateSettings(dir, committedOf = committedOrNothing, root = readR
 }
 
 /**
- * The production commands the repository `dir` is in lists, in its working
- * copy or on its default branch, and nothing else. An entry only the default
- * branch has carries `on`, the branch's name. This is read for every command
- * of every line, so it says nothing and logs nothing about a file it cannot
- * use: that is told by `gateSettings`, when a gate speaks. Never throws; when
- * git cannot say where the repository is, the fault is logged and the list is
- * empty.
+ * The production commands the pin of the repository at `root` lists: those
+ * of the pin whose remote the repository's `origin` names, each carrying
+ * `pin`, the pinned remote. None when no pin lists a command, which is every
+ * machine without pins, and git is then not asked. `pins` is what the
+ * root-owned file pins. Throws when git gives no answer.
  */
-function productionCommands(dir, committedOf) {
+function pinnedCommands(root, pins) {
+  if (pins.state !== 'pins' || !pins.pins.some((pin) => pin.commands.length)) return []
+  const key = remoteKey(git(root, 'remote', 'get-url', 'origin'))
+  const pin = key === null ? undefined : pins.pins.find((candidate) => candidate.key === key)
+  return pin ? pin.commands.map((entry) => ({ ...entry, pin: pin.key })) : []
+}
+
+/**
+ * The production commands of the repository `dir` is in: the ones its pin in
+ * the root-owned file lists, then the ones the repository lists itself, in
+ * its working copy or on its default branch. The repository's own list adds
+ * to the pin's and takes nothing from it: nothing here reads the repository
+ * before the pin, or instead of it. An entry of the pin carries `pin`, the
+ * pinned remote, and an entry only the default branch has carries `on`, the
+ * branch's name. This is read for every command of every line, so it says
+ * nothing and logs nothing about a file it cannot use: that is told by
+ * `gateSettings`, when a gate speaks. Never throws; when git cannot say where
+ * the repository is, the fault is logged and the list is empty.
+ */
+function productionCommands(dir, committedOf, pins) {
   try {
     const seen = looked(dir)
     if (!seen) return []
+    const production = pinnedCommands(seen.root, pins)
+    const add = (entry) => {
+      if (!production.some((listed) => sameWords(listed, entry))) production.push(entry)
+    }
     const repo = join(seen.root, REPO_FILE)
-    const production = productionIn(gatesIn(repo, []), repo, [])
+    for (const entry of productionIn(gatesIn(repo, []), repo, [])) add(entry)
     const committed = committedOf(seen.root, seen)
-    if (committed) for (const entry of productionIn(committed.gates, REPO_FILE, [])) if (!production.some((listed) => sameWords(listed, entry))) production.push({ ...entry, on: committed.on })
+    if (committed) for (const entry of productionIn(committed.gates, REPO_FILE, [])) add({ ...entry, on: committed.on })
     return production
   } catch (error) {
     logError('gates', error, { reading: 'production commands', dir })
@@ -309,8 +324,9 @@ function productionCommands(dir, committedOf) {
  * `rootFile` is the path of the root-owned file and `ownerOf` says who owns a
  * path: see `readRootSettings`. The hook hands in the one fixed path and
  * leaves the owner to the system. Left out, there is no root-owned file, and
- * so nothing that softens a gate. The file is read when a gate first speaks,
- * not before: most commands meet no gate.
+ * so nothing that softens a gate. The file is read once, for the first
+ * command of a line that runs in a repository: its pins say which commands
+ * are production there.
  */
 export class Settings {
   #read = new Map()
@@ -343,7 +359,7 @@ export class Settings {
   }
 
   productionFor(dir) {
-    if (!this.#production.has(dir)) this.#production.set(dir, productionCommands(dir, this.#committedOf))
+    if (!this.#production.has(dir)) this.#production.set(dir, productionCommands(dir, this.#committedOf, this.pins))
     return this.#production.get(dir)
   }
 
