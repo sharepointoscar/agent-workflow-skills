@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { CHECK_SERVER } from './helpers/check.mjs'
+import { GRAPH_SERVER } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 import { INITIALIZE, INITIALIZED, STATE_SERVER, serve } from './helpers/state-server.mjs'
 import { FAILURES, atTheLimit, beforeBash, beforeFileTool, built, edit, qaFails, readRounds, roundsErrors, roundsFile } from './helpers/rounds.mjs'
@@ -87,10 +88,10 @@ test('a person can lower the limit: a limit of 1 in the repository settings hold
 })
 
 // A guard more than a red-first test: no such tool exists before this task either, and this fails the day one is added.
-test('a person can rely on no agent setting the count or the limit through a tool: neither tool server of the plugin offers a tool or an argument for them', (t) => {
+test('a person can rely on no agent setting the count or the limit through a tool: no tool server of the plugin offers a tool or an argument for them', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/19-rounds')
-  for (const server of [STATE_SERVER, CHECK_SERVER]) {
+  for (const server of [STATE_SERVER, CHECK_SERVER, GRAPH_SERVER]) {
     const { answer } = serve(box, repo, [INITIALIZE, INITIALIZED, { jsonrpc: '2.0', id: 2, method: 'tools/list' }], { server })
     const tools = answer(2)?.result?.tools
     assert.ok(Array.isArray(tools) && tools.length, `the server lists its tools: ${server}`)
