@@ -68,7 +68,9 @@
  * build takes its files from the disk and not from the branch. An ignored
  * file does not count. Under a pin it is judged on an index the gate builds
  * from the pinned commit, not on the checkout's own, and only a `.gitignore`
- * that commit holds can make a file not count: see `uncommittedAsPinned`.
+ * that commit holds can make a file not count: see `uncommittedAsPinned`. A
+ * checkout where git would run a clean or process filter on a committed file
+ * cannot be compared to the pinned commit at all, and is held for a person.
  * What a script, a Makefile target or a CI job goes on to run is not seen;
  * list the command a person types.
  */
@@ -206,12 +208,58 @@ function statusFiles(listed) {
  */
 const READ_EVERY_FILE = ['core.fsmonitor=false', 'core.untrackedCache=false', 'core.ignoreStat=false', 'core.checkStat=default', 'core.trustctime=true', 'core.sparseCheckout=false', 'index.sparse=false'].flatMap((setting) => ['-c', setting])
 
+/** How many bytes of file names one `git check-attr` call is handed, well inside what a command line may hold. */
+const NAMES_A_CALL_MAX = 64 * 1024
+
+/**
+ * The first file the gate's index holds that git would run a clean or
+ * process filter on, as `{ name, file }`, or `null` when there is none.
+ * `ask` asks git on that index. A filter is a program the checkout's
+ * attributes (`.git/info/attributes`, a `.gitattributes`, the file
+ * `core.attributesFile` names) pick for a file and git's settings name
+ * (`filter.<name>.clean` or `filter.<name>.process`, in the checkout's
+ * settings or the person's own). Git hands it the file and compares what it
+ * hands back, so it can make an edited file read as the committed one. Only
+ * settings and attributes are read here: no filter is started.
+ */
+function filterOn(ask) {
+  // The last value set for a setting is the one git uses, and an empty one names no program.
+  const last = new Map()
+  for (const entry of ask('config', '-z', '--list').split('\0')) {
+    const cut = entry.indexOf('\n')
+    const key = cut === -1 ? entry : entry.slice(0, cut)
+    const driver = /^filter\.(.*)\.(?:clean|process)$/s.exec(key)
+    if (driver) last.set(key, { name: driver[1], runs: cut === -1 || entry.slice(cut + 1) !== '' })
+  }
+  const running = new Set([...last.values()].filter((driver) => driver.runs).map((driver) => driver.name))
+  if (running.size === 0) return null
+  const files = ask('ls-files', '-z').split('\0').filter(Boolean)
+  for (let start = 0; start < files.length; ) {
+    let end = start
+    for (let bytes = 0; end < files.length && (end === start || bytes + files[end].length < NAMES_A_CALL_MAX); end += 1) bytes += files[end].length + 1
+    const said = ask('check-attr', '-z', 'filter', '--', ...files.slice(start, end)).split('\0')
+    for (let i = 0; i + 2 < said.length; i += 3) if (running.has(said[i + 2])) return { name: said[i + 2], file: said[i] }
+    start = end
+  }
+  return null
+}
+
+/** Why a checkout where git would run a filter on a committed file cannot be judged (Bear's ruling, 2026-11-12). */
+const usesFilters = ({ name, file }) => `the checkout uses filters: git would run ${named(`filter.${name}`)} on ${named(file)}, a file the pinned commit holds, and a filter can hand git the committed bytes for a file that was edited, so it cannot be compared to the pinned commit. A checkout that uses filters (one with Git LFS does) does not meet a pin, and a person decides`
+
 /**
  * The files in the work tree at `root` that are not as the commit of
  * `branch` has them, judged on an index the gate builds from that commit
- * (Bear's ruling, 2026-11-11). `offRemote` then holds that commit to the one
- * the pinned remote has, so when a pinned command runs it is the pinned
- * commit. `null` when the branch holds no commit: `offRemote` says so.
+ * (Bear's ruling, 2026-11-11), as `{ files, filtered }`. `offRemote` then
+ * holds that commit to the one the pinned remote has, so when a pinned
+ * command runs it is the pinned commit. `null` when the branch holds no
+ * commit: `offRemote` says so.
+ *
+ * No filter takes part (Bear's ruling, 2026-11-12). When git would run a
+ * clean or process filter on a file the commit holds, the tree is not
+ * compared at all: `filtered` is that filter and file (see `filterOn`),
+ * `files` is empty, and no filter is started. `filtered` is `null`
+ * otherwise, and then git starts no filter on any file it compares.
  *
  * The checkout's own index is not asked. Git can be told there to skip a
  * file (`--skip-worktree`), to take it as unchanged (`--assume-unchanged`),
@@ -240,12 +288,14 @@ function uncommittedAsPinned(root, branch) {
       return said
     }
     ask('read-tree', commit)
+    const filtered = filterOn(ask)
+    if (filtered !== null) return { files: [], filtered }
     const files = statusFiles(ask('status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'))
     const entries = (listed) => listed.split('\0').filter(Boolean)
     files.push(...entries(ask('ls-files', '-z', '--others', '--directory', '--exclude-per-directory=.gitignore')))
     // A `.gitignore` nobody committed that hides what is beside it, or itself. One inside an ignored folder is folded into it.
     files.push(...entries(ask('ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-per-directory=.gitignore', '--', ':(glob)**/.gitignore')).filter((entry) => !entry.endsWith('/')))
-    return [...new Set(files)]
+    return { files: [...new Set(files)], filtered: null }
   } catch (error) {
     if (error instanceof Unsure) throw error
     throw new Unsure(`the gate could not build an index of its own from ${shown(commit)} to judge the tree on (${error.message}).`)
@@ -452,7 +502,13 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
   if (pins.state === 'pins') {
     // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
     const { pin, refusal } = pinOf(root, branch, pins)
-    return refusal ?? replaced(root, pin) ?? notCommitted(root, uncommittedAsPinned(root, branch)) ?? offRemote(root, branch, pin, pins.file)
+    const before = refusal ?? replaced(root, pin)
+    if (before) return before
+    const tree = uncommittedAsPinned(root, branch)
+    // A tree that cannot be compared is held, but only once the remote has been asked: a filter cannot soften a refusal into a hold.
+    const off = (tree?.filtered ? null : notCommitted(root, tree?.files ?? null)) ?? offRemote(root, branch, pin, pins.file)
+    if (off || !tree?.filtered) return off
+    throw new Unsure(usesFilters(tree.filtered))
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
   if (off) return off
