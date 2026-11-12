@@ -8,7 +8,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bareIssueNumbers } from '../lib/rules/issue-number.mjs'
+import { bareIssueNumbers, STATUS_WORDS } from '../lib/rules/issue-number.mjs'
 
 const bare = (message) => bareIssueNumbers(message).map((found) => found.number)
 
@@ -110,7 +110,7 @@ test('a title that starts with a number is a title, in a sentence and in the cel
   for (const [message, numbers] of stillBare) assert.deepEqual(bare(message), numbers, message)
 })
 
-test('code, a link address and a pull request are not an agent naming an issue, so they are not read', () => {
+test('code and a link address are not an agent naming an issue, so they are not read', () => {
   const notRead = [
     '```\ngit commit -m "fix #12"\n```',
     'Ran this:\n\n```sh\necho "#12"\n```\n\nand it passed.',
@@ -122,10 +122,9 @@ test('code, a link address and a pull request are not an agent naming an issue, 
     'See https://example.com/notes#12 for the notes.',
     'See <https://example.com/notes#12>.',
     '[the notes](https://example.com/notes#12)',
-    'merged PR #12',
-    'Merged pull request #12.',
-    'PRs #12, #13 and #14 are merged',
-    'pull requests #12 and #13',
+    'Ran `gh pr view #12` to read it.',
+    'The span `PR #12 Done` is code.',
+    '```\nCloses #12\n#13 Done\n```',
     'The entity &#12; is a form feed.',
     'issue 12 is fixed', // only the `#12` form is read
     '#0 and #007 are not issue numbers', // an issue number does not start with 0
@@ -138,8 +137,75 @@ test('code, a link address and a pull request are not an agent naming an issue, 
   for (const message of notRead) assert.deepEqual(bare(message), [], message)
 
   assert.deepEqual(bare('```\n#12\n```\nfixed #13'), ['#13'], 'what follows a closed block is read')
-  assert.deepEqual(bare('PR #12 closes #13'), ['#13'], 'an issue named beside a pull request is still read')
+  assert.deepEqual(bare('PR #12 closes #13'), ['#12', '#13'], 'a pull request is named by its number like an issue, and both need a title (ruling 8)')
   assert.deepEqual(bare('an odd ` backtick and then #12'), ['#12'], 'a backtick with no partner does not hide the rest of the message')
+})
+
+test('a pull request needs its title after its number like an issue does', () => {
+  // Ruling 8: `PR #12` and `pull request #12` were not read before; a person cannot tell what `PR #12` is either.
+  const cases = [
+    ['merged PR #12', ['#12']],
+    ['Merged pull request #12.', ['#12']],
+    ['PRs #12, #13 and #14 are merged', ['#12', '#13', '#14']],
+    ['pull requests #12 and #13', ['#12', '#13']],
+    ['opened pull-request #12', ['#12']],
+  ]
+  for (const [message, numbers] of cases) assert.deepEqual(bare(message), numbers, message)
+  for (const message of ['merged PR #12 · Upload endpoint', 'pull request #12: Upload endpoint', 'PR #12 — Upload endpoint, closing #8 · Rules at the tool call']) assert.deepEqual(bare(message), [], message)
+})
+
+test('a status after the number is not its title, so `#12 Done` is still a bare number', () => {
+  // Ruling 8: an agent reporting a board writes `#12 Done`, and the person still does not know what #12 is.
+  const cases = [
+    ['#12 Done', ['#12']],
+    ['#12 Open', ['#12']],
+    ['#12 In review', ['#12']],
+    ['#12 closed', ['#12']],
+    ['#12: done', ['#12']],
+    ['#6 In progress', ['#6']],
+    ['#12 · Done', ['#12']],
+    ['#12 — Merged.', ['#12']],
+    ['| #12 | Done |', ['#12']],
+    ['#12 (Done)', ['#12']],
+    ['**#12** Done', ['#12']],
+    ['#12 Done, #13 Open', ['#12', '#13']],
+    ['#12 Done and #13 In review', ['#12', '#13']],
+    ['#12 In progress; #13 Blocked', ['#12', '#13']],
+    ['PR #12 Merged', ['#12']],
+  ]
+  for (const [message, numbers] of cases) assert.deepEqual(bare(message), numbers, message)
+
+  // A title may start with a word that is also a status, and a status may follow a title.
+  const titled = [
+    '#12 Open source license page',
+    '#12 · Done screen shows the receipt',
+    '#12 Ready-to-ship checklist',
+    '#12 · Upload endpoint — Done',
+    '| #12 | Upload endpoint | a person uploads several files at once | Done |',
+  ]
+  for (const message of titled) assert.deepEqual(bare(message), [], message)
+
+  // The statuses are one list, kept in one place, and every one of them is read as a status.
+  assert.ok(Array.isArray(STATUS_WORDS) && STATUS_WORDS.length > 0)
+  for (const word of STATUS_WORDS) {
+    assert.deepEqual(bare(`#12 ${word}`), ['#12'], word)
+    assert.deepEqual(bare(`#12 · ${word[0].toUpperCase()}${word.slice(1)}.`), ['#12'], word)
+  }
+})
+
+test('a pull request may close an issue with `Closes #12` alone on its own line, as GitHub reads it', () => {
+  // Ruling 8: the closing lines a pull request body ends with name the number alone, and GitHub needs exactly that.
+  for (const message of ['Closes #12', 'Fixes #12', 'Resolves #12', 'closes #12', '  Closes #12  ', 'Closes acme/shop#12', '## Fixes\n- the upload\n\nCloses #12\nFixes #13']) assert.deepEqual(bare(message), [], message)
+  const cases = [
+    ['Closes #12 and #13', ['#12', '#13']], // not alone on its line
+    ['This closes #12', ['#12']],
+    ['Closes #12, Fixes #13', ['#12', '#13']],
+    ['Closed #12', ['#12']], // a status, not the closing keyword of a pull request
+    ['Fixed #12', ['#12']],
+    ['- Closes #12', ['#12']],
+    ['Closes #12 Done', ['#12']],
+  ]
+  for (const [message, numbers] of cases) assert.deepEqual(bare(message), numbers, message)
 })
 
 test('what the rule cannot tell from an issue it reads as one, and it does not check that a title is the real one', () => {

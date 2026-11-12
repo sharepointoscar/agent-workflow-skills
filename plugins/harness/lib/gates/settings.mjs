@@ -33,6 +33,7 @@ import { dirname, join } from 'node:path'
 import { readConfig } from '../config.mjs'
 import { git } from '../git.mjs'
 import { harnessHome, logError, tildify } from '../home.mjs'
+import { gitSilence } from '../rules/ask.mjs'
 import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
 
@@ -215,6 +216,14 @@ export function gateSettings(dir, committedOf = committedOrNothing) {
   } catch (error) {
     logError('gates', error, { reading: 'settings', dir })
     return { modes, production: [], problems: [`The harness settings could not be read (${error.message}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
+  }
+  // The settings reader finds a repository's file by its `.git` while git is
+  // stalled, but which branch is the default, and what it has committed, cannot
+  // be known then. No gate is softened on settings that could not be checked.
+  const silent = gitSilence()
+  if (silent) {
+    logError('gates', new Error(silent), { reading: 'settings', dir })
+    return { modes, production: [], problems: [`The harness settings could not be read (${silent}), so every gate is as it ships.`], files: { person: personPath, repo: null } }
   }
   const { files } = read
   const problems = [...read.problems]

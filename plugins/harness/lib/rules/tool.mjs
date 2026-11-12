@@ -12,8 +12,11 @@
  * @property {string} instead  what to do instead, as the end of the sentence "Instead: …"
  */
 
-import { existsSync } from 'node:fs'
-import { git } from '../git.mjs'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { aliasNotRead } from './command.mjs'
+import { landsOnDefaultBranch } from './default-branch.mjs'
+import { commitOptions, meansUpdate } from './git-options.mjs'
 
 /**
  * Whether git reads a long option of `git add` as `--all`. Git takes a long
@@ -26,137 +29,50 @@ function meansAll(option) {
   return option.startsWith('--') && ((name.length >= 1 && 'all'.startsWith(name)) || (name.length >= 'no-ignore-r'.length && 'no-ignore-removal'.startsWith(name)))
 }
 
-/** Whether the words after `git add` stage everything: a bare dot, `-A` or `--all` under any name git gives it. */
+/**
+ * A path that names every file below the directory it is given in: a dot (and
+ * the same place written `./` or `./.`), or a bare `*` or `**`, which the
+ * shell or git expands to everything there. Quoted or not, the files staged
+ * are the same. `*.md` and `src/*` name some files, and are not this.
+ */
+const NAMES_EVERYTHING = /^\.(?:\/\.?)*$|^(?:\.\/)*\*\*?$/
+
+/**
+ * Whether the words after `git add` stage files nobody named: a path that
+ * names everything, `-A` or `--all`, or `-u` or `--update` (every tracked
+ * change), under any name git gives them. `git add` has no short option that
+ * takes a value, so every letter of a cluster is an option of its own.
+ */
 function stagesEverything(args) {
   let onlyPaths = false // after `--` every word is a path, whatever it looks like
   for (const { text, exact } of args) {
-    if (!exact) continue // made at run time: not known to be a dot
+    if (!exact) continue // made at run time: not known to be any of these
     if (!onlyPaths && text === '--') onlyPaths = true
-    else if (!onlyPaths && (meansAll(text) || /^-[A-Za-z]*A[A-Za-z]*$/.test(text))) return true
-    else if (/^\.(?:\/\.?)*$/.test(text)) return true // `.`, and the same place written `./` or `./.`
+    else if (!onlyPaths && (meansAll(text) || meansUpdate(text) || /^-[A-Za-z]*[Au][A-Za-z]*$/.test(text))) return true
+    else if (NAMES_EVERYTHING.test(text)) return true
   }
   return false
 }
 
-/** `git add .`, `git add -A`, `git add --all`, and `git stage`, which is the same command. */
+/**
+ * `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *`, the
+ * same through `git stage`, which is the same command, and `git commit -a`,
+ * which stages every tracked change before it commits. A `git commit` that
+ * only shows what it would do (`--dry-run`, `-h`, `--help`) stages nothing.
+ */
 function addAll(calls) {
-  return calls
-    .filter((call) => call.program === 'git' && (call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1)))
-    .map((call) => ({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' }))
-}
-
-const PROTECTED_BRANCH = 'main'
-/** The options that make a branch and move to it, and those that do so even when it exists. */
-const MAKES_BRANCH = { checkout: ['-b', '--orphan'], switch: ['-c', '--create', '--orphan'] }
-const REMAKES_BRANCH = { checkout: ['-B'], switch: ['-C', '--force-create'] }
-/** What stands for "on no branch" where a branch name is expected. */
-const DETACHED = ''
-
-const isBranch = (root, name) => git(root, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`) !== null
-
-/**
- * Whether another work tree has the branch checked out. Git refuses to move a
- * second work tree onto it, so the move fails and the repository stays where
- * it is. A git too old to say where a branch is checked out answers nothing,
- * and the branch is taken to be free, as it was before this was asked.
- */
-function heldByAnotherWorkTree(root, name) {
-  const at = git(root, 'for-each-ref', '--format=%(worktreepath)', `refs/heads/${name}`)
-  return Boolean(at) && at !== root
-}
-
-/** The words that stand for "the branch this repository was on before": `git checkout -`, `git switch @{-1}`. */
-const BACK = new Set(['-', '@{-1}'])
-
-/**
- * The branch `-` goes back to in the work tree at `dir`. `moved` is the
- * branches earlier commands of the same line have left it on, in order: after
- * two moves it is the first of the two, after one it is where the work tree is
- * now, and with none it is the branch git remembers. `DETACHED` when that was
- * no branch, `null` when git remembers none. Git is asked only here, so a line
- * with no `-` costs nothing more.
- */
-function previousBranch(dir, moved) {
-  if (moved.length >= 2) return moved[moved.length - 2]
-  if (moved.length === 1) return git(dir, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED
-  const ref = git(dir, 'rev-parse', '--symbolic-full-name', '@{-1}')
-  if (ref === null) return null
-  return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : DETACHED
-}
-
-/**
- * The branch a `git checkout` or `git switch` leaves its repository on, when
- * the line says so plainly; `null` when the branch stays as it is or cannot be
- * known, in which case a later commit is judged by the branch the repository
- * is on now. `previous` answers what `-` means at this point of the line.
- */
-function branchAfter(call, root, previous) {
-  const args = call.args.slice(1)
-  const dashes = args.findIndex((arg) => arg.exact && arg.text === '--')
-  const before = dashes === -1 ? args : args.slice(0, dashes)
-  const pathsFollow = dashes !== -1 && args.length > dashes + 1 // `git checkout <tree> -- <paths>` restores files and moves nowhere
-
-  // A move git will refuse leaves the commit after it where it was. Git refuses to make a branch
-  // that exists, and to move onto one another work tree holds unless it is told to share it.
-  const held = (name) => !before.some((arg) => arg.text === '--ignore-other-worktrees') && heldByAnotherWorkTree(root, name)
-
-  for (const [i, { text }] of before.entries()) {
-    const name = before[i + 1]
-    if (MAKES_BRANCH[call.subcommand].includes(text)) return name?.exact && !isBranch(root, name.text) ? name.text : null
-    if (REMAKES_BRANCH[call.subcommand].includes(text)) return name?.exact && !held(name.text) ? name.text : null
-  }
-  if (before.some((arg) => arg.text === '--detach' || (call.subcommand === 'switch' && arg.text === '-d'))) return DETACHED
-
-  // Moving to a branch that exists: the line names one thing, and it is a branch
-  // or the way back to the one before. Anything else (a file to restore, a name
-  // made at run time) changes nothing that can be known.
-  const named = before.filter((arg) => BACK.has(arg.text) || !arg.text.startsWith('-'))
-  if (named.length !== 1 || !named[0].exact || pathsFollow) return null
-  if (BACK.has(named[0].text)) return previous()
-  return isBranch(root, named[0].text) && !held(named[0].text) ? named[0].text : null
-}
-
-/**
- * `git commit` that would land on `main`.
- *
- * The whole line is judged before any of it runs, so the branch is the one an
- * earlier `checkout` or `switch` on the same line leaves the repository on,
- * and otherwise the one it is on now. A directory that is not in a repository,
- * or does not exist yet, has no branch to be on.
- */
-function commitOnMain(calls) {
-  if (!calls.some((call) => call.program === 'git' && call.subcommand === 'commit')) return []
-
-  const roots = new Map()
-  const rootOf = (dir) => {
-    if (!roots.has(dir)) roots.set(dir, existsSync(dir) ? git(dir, 'rev-parse', '--show-toplevel') : null)
-    return roots.get(dir)
-  }
-  const leftOn = new Map() // work tree → the branch an earlier command of this line leaves it on
-  const moves = new Map() // work tree → every branch this line has left it on so far, in order, which is what `-` goes back through
   const findings = []
-
   for (const call of calls) {
-    const root = call.program === 'git' && call.subcommand ? rootOf(call.dir) : null
-    if (!root) continue
-    if (call.subcommand === 'checkout' || call.subcommand === 'switch') {
-      const moved = moves.get(root) ?? []
-      const branch = branchAfter(call, root, () => previousBranch(call.dir, moved))
-      if (branch !== null) {
-        moves.set(root, [...moved, branch])
-        leftOn.set(root, branch)
-      }
+    if (call.program !== 'git') continue
+    if (call.unresolved) {
+      findings.push(aliasNotRead(call, 'git-add-all'))
+    } else if ((call.subcommand === 'add' || call.subcommand === 'stage') && stagesEverything(call.args.slice(1))) {
+      findings.push({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, as in `git add path/to/file`.' })
     } else if (call.subcommand === 'commit') {
-      const branch = leftOn.get(root) ?? git(call.dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
-      if (branch !== PROTECTED_BRANCH) continue
-      // What is true of the repository: on `main` now, or moved there by this line while it is still on another branch.
-      const state = leftOn.has(root) ? `which an earlier command on this line moves to \`${PROTECTED_BRANCH}\`` : `which is on \`${PROTECTED_BRANCH}\``
-      const where = call.dirRead ? `in ${root}, ${state}` : `the line moves to a directory it does not spell out, so the branch was read in ${root}, ${state}`
-      findings.push({
-        rule: 'commit-on-main',
-        found: `${call.shown} (${where})`,
-        instead: 'move to the branch this work belongs on, then commit: `git switch <branch>`, or `git switch -c <new-branch>` to start one. Name the directory in the command if it was not read.',
-      })
+      const asked = commitOptions(call.args.slice(1))
+      if (asked.all && !asked.dryRun && !asked.help) {
+        findings.push({ rule: 'git-add-all', found: call.shown, instead: 'add each file by its path, then commit without `-a`: `git add path/to/file && git commit -m "…"`.' })
+      }
     }
   }
   return findings
@@ -197,12 +113,144 @@ function squashesOrRebases(args) {
   return named[0] === 'pr' && named[1] === 'merge' && ['--squash', '-s', '--rebase', '-r'].some((flag) => flags.has(flag))
 }
 
-/** `gh pr merge` with `--squash` or `--rebase`. A merge with `--merge`, or with no method named, is not this rule's business. */
+/** The flags of `gh api` that take a value (gh manual, `gh api`), long and as single letters. */
+const GH_API_VALUE_FLAGS = new Set(['--cache', '--field', '--header', '--hostname', '--input', '--jq', '--method', '--preview', '--raw-field', '--template'])
+const GH_API_VALUE_LETTERS = { F: '--field', H: '--header', X: '--method', f: '--raw-field', p: '--preview', q: '--jq', t: '--template' }
+/** The REST endpoint that merges a pull request (GitHub REST API, "Merge a pull request"), as `gh api` takes it. */
+const MERGE_ENDPOINT = /^\/?repos\/[^/]+\/[^/]+\/pulls\/([^/]+)\/merge\/?$/
+/** The GraphQL mutations that merge a pull request, now or once its checks pass, and the method each is given. */
+const MERGE_MUTATIONS = /\b(?:mergePullRequest|enablePullRequestAutoMerge)\b/
+const MERGE_METHOD_ARGUMENT = /\bmergeMethod\s*:\s*(\$?\w+)/g
+const SQUASH_OR_REBASE = /^(?:squash|rebase)$/i
+
+/**
+ * What a `gh api` call sends: the endpoint (null when it is made at run time),
+ * its fields as `{ key, value }` (`value` null when it is made at run time or
+ * cannot be read), and the body it reads with `--input`, parsed, or
+ * `{ unread: why }`.
+ */
+function apiRequest(call) {
+  const words = call.args.slice(1)
+  const request = { endpoint: undefined, fields: [], body: null }
+  const take = (flag, word) => {
+    if (!word) return
+    if (flag === '--field' || flag === '--raw-field') {
+      const at = word.text.indexOf('=')
+      if (at < 1) return
+      let value = word.exact ? word.text.slice(at + 1) : null
+      // `-F key=@file` sends what the file holds.
+      if (flag === '--field' && value?.startsWith('@')) value = readGiven(call, value.slice(1)) ?? null
+      request.fields.push({ key: word.text.slice(0, at), value })
+    } else if (flag === '--input') {
+      const text = word.exact ? readGiven(call, word.text) : undefined
+      if (text === undefined) request.body = { unread: `it reads the request from \`${word.raw}\`, which the harness cannot read` }
+      else {
+        try {
+          request.body = JSON.parse(text)
+        } catch {
+          request.body = { unread: `the request it reads from \`${word.raw}\` is not JSON the harness can read` }
+        }
+      }
+    }
+  }
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]
+    if (word.exact && word.text.startsWith('--')) {
+      const [flag, value] = word.text.split(/=(.*)/s, 2)
+      if (!GH_API_VALUE_FLAGS.has(flag)) continue
+      if (value !== undefined) take(flag, { ...word, text: value, raw: value })
+      else take(flag, words[(i += 1)])
+    } else if (word.exact && /^-[A-Za-z]/.test(word.text)) {
+      // Single letters may be run together; one that takes a value takes the rest of the word, or the next word.
+      for (let k = 1; k < word.text.length; k += 1) {
+        const flag = GH_API_VALUE_LETTERS[word.text[k]]
+        if (!flag) continue
+        const rest = word.text.slice(k + 1)
+        if (rest) take(flag, { ...word, text: rest, raw: rest })
+        else take(flag, words[(i += 1)])
+        break
+      }
+    } else if (request.endpoint === undefined) {
+      request.endpoint = word.exact ? word.text : null
+    }
+  }
+  return request
+}
+
+/** The text `--input` or `-F key=@…` names: the file, read where the command runs, or the line's own input for `-`. Undefined when it cannot be read. */
+function readGiven(call, path) {
+  if (path === '-') return call.input.length ? call.input.join('\n') : undefined
+  try {
+    return readFileSync(resolve(call.dir, path), 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether a `gh api` call asks GitHub to merge a pull request by squashing or
+ * rebasing. Returns `{ asks }` with the method, `{ unknown: why }` when it
+ * merges with a method that cannot be read, or null. Through REST it is the
+ * merge endpoint with `merge_method`; at an endpoint made at run time, only a
+ * merge takes a `merge_method`, so that field is enough. Through GraphQL it is
+ * a merging mutation with `mergeMethod`, given in the query or as a variable.
+ * A merge with no method named is a merge commit, and a query made at run
+ * time is not read.
+ */
+function apiMergeMethod(call) {
+  if (call.args[0]?.text !== 'api') return null
+  const { endpoint, fields, body } = apiRequest(call)
+  if (endpoint === 'graphql') {
+    const query = fields.find((field) => field.key === 'query')?.value ?? (typeof body?.query === 'string' ? body.query : null)
+    if (!query || !MERGE_MUTATIONS.test(query)) return null
+    for (const [, given] of query.matchAll(MERGE_METHOD_ARGUMENT)) {
+      if (!given.startsWith('$')) {
+        if (SQUASH_OR_REBASE.test(given)) return { asks: given, of: 'a pull request' }
+        continue
+      }
+      const name = given.slice(1)
+      const field = fields.find((each) => each.key === name)
+      const value = field ? field.value : body?.variables?.[name]
+      if (value === null || (field === undefined && value === undefined && body?.unread)) return { unknown: `the merge method \`${given}\` is made at run time`, of: 'a pull request' }
+      if (typeof value === 'string' && SQUASH_OR_REBASE.test(value)) return { asks: value, of: 'a pull request' }
+    }
+    return null
+  }
+  const merge = endpoint ? MERGE_ENDPOINT.exec(endpoint) : null
+  if (endpoint && !merge) return null
+  const of = merge ? `pull request ${merge[1]}` : 'a pull request'
+  const field = fields.find((each) => each.key === 'merge_method')
+  if (field) {
+    if (field.value === null) return { unknown: 'its `merge_method` is made at run time', of }
+    return SQUASH_OR_REBASE.test(field.value) ? { asks: field.value, of } : null
+  }
+  if (body?.unread) return merge ? { unknown: body.unread, of } : null
+  const method = body?.merge_method
+  return typeof method === 'string' && SQUASH_OR_REBASE.test(method) ? { asks: method, of } : null
+}
+
+/**
+ * `gh pr merge` with `--squash` or `--rebase`, and the same asked of GitHub
+ * through `gh api`. A merge with `--merge`, or with no method named, is not
+ * this rule's business. A git alias that could not be read may run gh, so it
+ * counts too.
+ */
 function squashOrRebase(calls) {
-  return calls
-    .filter((call) => call.program === 'gh' && squashesOrRebases(call.args))
-    .map((call) => ({ rule: 'pr-squash-or-rebase', found: call.shown, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `--merge`.' }))
+  const findings = []
+  for (const call of calls) {
+    if (call.program === 'git' && call.unresolved) {
+      findings.push(aliasNotRead(call, 'pr-squash-or-rebase'))
+    } else if (call.program === 'gh' && squashesOrRebases(call.args)) {
+      findings.push({ rule: 'pr-squash-or-rebase', found: call.shown, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `--merge`.' })
+    } else if (call.program === 'gh') {
+      const api = apiMergeMethod(call)
+      if (!api) continue
+      const what = api.asks ? `which asks GitHub to merge ${api.of} with \`${api.asks}\`` : `which asks GitHub to merge ${api.of}, and ${api.unknown}, so the harness cannot tell it is not a squash or a rebase`
+      findings.push({ rule: 'pr-squash-or-rebase', found: `${call.shown} (${what})`, instead: 'if this pull request is to be merged, the only method allowed is a merge commit: `gh pr merge <number> --merge`, or through the API `merge_method=merge` (REST) or `mergeMethod: MERGE` (GraphQL).' })
+    }
+  }
+  return findings
 }
 
 /** Every check made on a Bash command line, in the order their findings are reported. */
-export const TOOL_CHECKS = [addAll, commitOnMain, squashOrRebase]
+export const TOOL_CHECKS = [addAll, landsOnDefaultBranch, squashOrRebase]

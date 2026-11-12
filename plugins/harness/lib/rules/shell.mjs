@@ -16,9 +16,22 @@
 /**
  * @typedef {{ text: string, exact: boolean, raw: string }} Word
  *   `text` is the word with its quoting removed, `raw` the word as it was typed.
- * @typedef {{ type: 'command', words: Word[] } | { type: 'enter' } | { type: 'leave' }} Step
+ * @typedef {{ text: string, exact: boolean }} Input
+ *   Text the line itself hands a command on its standard input: the body of a
+ *   here-document, or the word after `<<<`. Not exact when the shell expands
+ *   something in it before the command reads it.
+ * @typedef {'&&' | '||' | '|' | ';' | '&' | null} Joined
+ *   What joins a command to the one before it in its list: `&&`, `||`, a pipe
+ *   (`|` or `|&`), `;` (also a new line), or `&` (the one before runs in the
+ *   background). `null` for the first command of a line or of a subshell.
+ * @typedef {{ type: 'command', words: Word[], input: Input[], joined: Joined, pipe?: true, fromPipe?: true } | { type: 'enter', joined: Joined, group?: true } | { type: 'leave' }} Step
  *   `enter` and `leave` bracket a subshell or a substitution: a `cd` between
- *   them does not move the commands after them.
+ *   them does not move the commands after them. An `enter` with `group` opens
+ *   a subshell, which is a step of its list like a command, and is `joined` to
+ *   the step before it; one without opens a substitution, which runs as part
+ *   of the command it is in, and carries that command's `joined`. `pipe` marks
+ *   a command whose output a `|` hands to the next one, and `fromPipe` the
+ *   command that reads it.
  */
 
 const BLANK = new Set([' ', '\t', '\r'])
@@ -40,6 +53,8 @@ class Reader {
     this.i = 0
     /** @type {Step[]} */
     this.steps = []
+    /** What joins the command being read to the one before it, for a substitution read inside it. */
+    this.joined = null
     /** Here-documents announced on the current line, whose bodies start after it. */
     this.heredocs = []
   }
@@ -48,10 +63,15 @@ class Reader {
   list(closing) {
     const { s } = this
     let words = []
+    let inputs = [] // what the command being read is handed on its input
     let word = null // the word being read, or null between words
     let start = 0
-    let target = false // the next word is where a redirection points, not an argument
+    let target = false // the next word is where a redirection points, not an argument; 'input' when it is a here-string
     let depth = 0 // subshells opened in this list and not yet closed
+    let fromPipe = false // the next command reads what a `|` hands it
+    let joiner = null // what joins the next step of this list to the one before it
+    let ended = false // a step of this list ended and no operator has come since, so a new line or `;` joins the next one
+    this.joined = joiner
 
     const begin = () => {
       if (!word) {
@@ -62,15 +82,32 @@ class Reader {
     }
     const endWord = () => {
       if (!word) return
+      if (target === 'input') inputs.push({ text: word.text, exact: word.exact })
       if (target) target = false
       else words.push({ ...word, raw: s.slice(start, this.i) })
       word = null
     }
+    /** End the command being read. Returns the step it became, or null when it had no words. */
     const endCommand = () => {
       endWord()
       target = false
-      if (words.length) this.steps.push({ type: 'command', words })
+      let step = null
+      if (words.length) {
+        step = { type: 'command', words, input: inputs, joined: joiner }
+        if (fromPipe) step.fromPipe = true
+        fromPipe = false
+        this.steps.push(step)
+        ended = true
+      }
       words = []
+      inputs = []
+      return step
+    }
+    /** An operator after a step: what it joins the next step with. A new line or `;` with no step before it joins nothing new. */
+    const join = (operator) => {
+      if (operator !== ';' || ended) joiner = operator
+      ended = false
+      this.joined = joiner
     }
 
     while (this.i < s.length) {
@@ -102,6 +139,8 @@ class Reader {
         this.i += 1
       } else if (c === '\n') {
         endCommand()
+        join(';')
+        fromPipe = false
         this.i += 1
         this.skipHeredocs()
       } else if (c === '#' && !word) {
@@ -109,14 +148,21 @@ class Reader {
         this.i = end === -1 ? s.length : end
       } else if (c === ';') {
         endCommand()
+        join(';')
+        fromPipe = false
         this.i += 1
       } else if (c === '&' && s[this.i + 1] === '>') {
         endWord()
         this.i += s[this.i + 2] === '>' ? 3 : 2
         target = true
       } else if (c === '&' || c === '|') {
-        endCommand()
-        this.i += s[this.i + 1] === c || (c === '|' && s[this.i + 1] === '&') ? 2 : 1
+        const pipe = c === '|' && s[this.i + 1] !== '|' // `|` and `|&`, not `||`
+        const sender = endCommand()
+        if (pipe && sender) sender.pipe = true
+        fromPipe = pipe
+        const doubled = s[this.i + 1] === c
+        join(pipe ? '|' : doubled ? `${c}${c}` : '&')
+        this.i += doubled || (c === '|' && s[this.i + 1] === '&') ? 2 : 1
       } else if (c === '(') {
         if (word?.exact && ARRAY_ASSIGNMENT.test(word.text)) {
           word.exact = false // name=(a b c): a list of values, not a subshell
@@ -125,8 +171,11 @@ class Reader {
           continue
         }
         endCommand()
-        this.steps.push({ type: 'enter' })
+        this.steps.push({ type: 'enter', joined: joiner, group: true })
         depth += 1
+        joiner = null // the first step of the subshell
+        ended = false
+        this.joined = joiner
         this.i += 1
       } else if (c === ')') {
         endCommand()
@@ -134,6 +183,7 @@ class Reader {
         if (depth > 0) {
           depth -= 1
           this.steps.push({ type: 'leave' })
+          ended = true // the subshell is a step of the list it is in
         } else if (closing) {
           return
         }
@@ -149,7 +199,12 @@ class Reader {
           this.i += 2
           const strip = s[this.i] === '-'
           if (strip) this.i += 1
-          this.heredocs.push({ delimiter: this.delimiter(), strip })
+          const body = { text: '', exact: true } // filled in when the line ends and the body is read
+          inputs.push(body)
+          this.heredocs.push({ ...this.delimiter(), strip, body })
+        } else if (c === '<' && s[this.i + 1] === '<' && s[this.i + 2] === '<') {
+          this.i += 3
+          target = 'input'
         } else {
           while ('<>&|'.includes(s[this.i] ?? ' ')) this.i += 1
           target = true
@@ -165,8 +220,10 @@ class Reader {
 
   /** A scope of its own that ends at its `)`: the commands inside a substitution. */
   scope() {
-    this.steps.push({ type: 'enter' })
+    const joined = this.joined
+    this.steps.push({ type: 'enter', joined })
     this.list(true)
+    this.joined = joined
     this.steps.push({ type: 'leave' })
   }
 
@@ -256,7 +313,7 @@ class Reader {
       }
     }
     this.i += 1
-    this.steps.push({ type: 'enter' }, ...readLine(inner), { type: 'leave' })
+    this.steps.push({ type: 'enter', joined: this.joined }, ...readLine(inner), { type: 'leave' })
   }
 
   /** Move past a bracketed stretch that holds no commands, `depth` brackets deep on entry. */
@@ -271,13 +328,18 @@ class Reader {
     }
   }
 
-  /** The word that ends a here-document, with its quoting removed. */
+  /**
+   * The word that ends a here-document, with its quoting removed, and whether
+   * any of it was quoted: then the body is handed on as it is written.
+   */
   delimiter() {
     const { s } = this
     while (BLANK.has(s[this.i])) this.i += 1
     let text = ''
+    let quoted = false
     while (this.i < s.length && !ENDS_A_DELIMITER.has(s[this.i])) {
       const c = s[this.i]
+      if (c === "'" || c === '"' || c === '\\') quoted = true
       if (c === "'" || c === '"') {
         const close = s.indexOf(c, this.i + 1)
         const end = close === -1 ? s.length : close
@@ -291,24 +353,31 @@ class Reader {
         this.i += 1
       }
     }
-    return text
+    return { delimiter: text, quoted }
   }
 
   /**
    * Move past the bodies of the here-documents announced on the line that just
-   * ended. A body is text handed to a program, never a command of this line,
-   * whatever the program is. One with no closing line takes the rest of the text.
+   * ended, keeping each as the input of the command that announced it. A body
+   * is text handed to a program, never a command of this line: whether it is
+   * read as a script is up to the program. One with no closing line takes the
+   * rest of the text.
    */
   skipHeredocs() {
     const { s } = this
-    for (const { delimiter, strip } of this.heredocs.splice(0)) {
+    for (const { delimiter, quoted, strip, body } of this.heredocs.splice(0)) {
+      const lines = []
       while (this.i < s.length) {
         const newline = s.indexOf('\n', this.i)
         const end = newline === -1 ? s.length : newline
-        const line = s.slice(this.i, end).replace(/\r$/, '')
+        const raw = s.slice(this.i, end).replace(/\r$/, '')
         this.i = Math.min(end + 1, s.length)
-        if ((strip ? line.replace(/^\t+/, '') : line) === delimiter) break
+        const line = strip ? raw.replace(/^\t+/, '') : raw
+        if (line === delimiter) break
+        lines.push(line)
       }
+      body.text = lines.join('\n')
+      body.exact = quoted || !/[$`\\]/.test(body.text) // an unquoted delimiter lets the shell expand the body
     }
   }
 }
