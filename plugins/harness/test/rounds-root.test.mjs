@@ -14,16 +14,32 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { chmodSync } from 'node:fs'
 import { join } from 'node:path'
-import { readRootFile, softenedIn } from '../lib/gates/root-settings.mjs'
-import { roundsLimit } from '../lib/rounds.mjs'
+import { pathToFileURL } from 'node:url'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
 import { FAILURES, atTheLimit, built, edit, qaFails, round, roundsErrors } from './helpers/rounds.mjs'
 import { codeOf, rootFile, writeRootFile } from './root-owned.mjs'
 
-const ROOT_OWNS = () => ({ uid: 0, writable: false })
 const RAISED = 'the total is shown twice'
+const inPlugin = (...parts) => JSON.stringify(pathToFileURL(join(PLUGIN_ROOT, ...parts)).href)
+
+/**
+ * What `roundsLimit()` gives for `repo` with the root-owned file at `file`
+ * (`null` for none) said to be root's, as the receipt asks for it: in a
+ * process of its own with the sandbox's environment, so the person-wide file
+ * it reads is the sandbox's.
+ */
+function limitIn(box, repo, file) {
+  const script = `import { readRootFile } from ${inPlugin('lib', 'gates', 'root-settings.mjs')}
+import { roundsLimit } from ${inPlugin('lib', 'rounds.mjs')}
+process.stdout.write(JSON.stringify(roundsLimit(${JSON.stringify(repo)}, readRootFile(${JSON.stringify(file)}, () => ({ uid: 0, writable: false })))))`
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: box.env, cwd: repo, encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  return JSON.parse(run.stdout)
+}
 
 test('a person who raised the round limit to 3 in the root-owned file gets the third repair without being asked, and the fourth is held for them', (t) => {
   const { box, builder, qa } = atTheLimit(t, { root: { rounds: { limit: 3 } } })
@@ -101,8 +117,8 @@ test('the receipt counts the rounds against the limit the rounds hook holds them
   const { box, repo, builder, qa } = built(t, { person: { rounds: { limit: 5 } } })
   round(box, builder, qa, FAILURES[0])
   const file = writeRootFile(box, { rounds: { limit: 3 } })
-  assert.equal(roundsLimit(repo, readRootFile(file, ROOT_OWNS)).limit, 3, 'raised from the root-owned file')
-  const raisedElsewhere = roundsLimit(repo, readRootFile(null))
+  assert.equal(limitIn(box, repo, file).limit, 3, 'raised from the root-owned file')
+  const raisedElsewhere = limitIn(box, repo, null)
   assert.equal(raisedElsewhere.limit, 2, 'and not from the person-wide one')
   assert.ok(raisedElsewhere.problems.some((problem) => problem.includes('sets "rounds.limit" to 5.') && problem.includes(softenedIn(null, process.platform, 'rounds'))), JSON.stringify(raisedElsewhere.problems))
 
