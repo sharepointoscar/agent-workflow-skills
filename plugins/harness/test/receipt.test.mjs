@@ -2041,7 +2041,7 @@ test('a test command a person refused to let run is no test run, and running it 
   assert.match(summary, /^- Tests: 1 run, 1 passed/m, summary)
 })
 
-test('a person comparing two runs counts only what a person corrected: a tool call refused by the settings or by a hook is not a user correction', (t) => {
+test('a person comparing two runs counts only what a person corrected: a tool call refused by the permission settings, with nobody asked, is not a user correction', (t) => {
   // Settled at the default, 2026-11-11. In a headless run nobody is asked, and
   // every call the settings refuse was counted as if a person had refused it,
   // so two runs of one task differed by how they were permitted, not by how
@@ -2051,13 +2051,17 @@ test('a person comparing two runs counts only what a person corrected: a tool ca
   const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
   // As Claude Code 2.1.311 writes a call that its settings refuse with nobody to ask (seen live, headless).
   const bySettings = { ok: false, result: '', toolUseResult: 'Error: This command requires approval', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'bashMiss:no-rule-match' } } }
-  // A call a hook refuses, written the same way with the hook as its source. Not seen live: the source is as the default names it.
-  const byHook = { ok: false, result: '', toolUseResult: 'Error: refused by a PreToolUse hook', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'hook' } } }
+  // Only what was seen in a real transcript is told apart. A refusal marked like a person's whose
+  // source is anything else is counted as a person's: how a hook's refusal is written was not seen.
+  const byAnother = { ok: false, result: '', toolUseResult: 'Error: refused', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'something-not-seen' } } }
   new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
     .prompt('tidy the notes')
     .bash('rm -rf notes', bySettings)
-    .bash('git push --force', byHook)
+    .bash('git push --force', bySettings)
     .read(join(repo, 'note.txt'))
+    .say('Done.')
+    .prompt('and the rest')
+    .bash('rm -rf rest', byAnother)
     .say('Done.')
     .write(paths.main)
 
@@ -2065,11 +2069,11 @@ test('a person comparing two runs counts only what a person corrected: a tool ca
 
   const receipt = box.readReceipt('receipts/shop/7.json')
   const main = receipt.agents.find((a) => a.role === 'main')
-  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 0, total: 0 }, 'no person interrupted or refused anything')
-  assert.equal(receipt.counts.user_corrections, 0)
-  assert.deepEqual(main.tools, { Bash: 2, Read: 1 }, 'the two refused calls are still calls the agent made')
+  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 1, total: 1 }, 'the two the settings refused are no corrections; the one whose source was never seen is still counted')
+  assert.equal(receipt.counts.user_corrections, 1)
+  assert.deepEqual(main.tools, { Bash: 3, Read: 1 }, 'the refused calls are still calls the agent made')
   assert.deepEqual(main.retries, [], 'and a refused call is no attempt')
-  assert.match(box.command(repo, ['--offline']).stdout, /^- User prompts: 1, user corrections: 0$/m)
+  assert.match(box.command(repo, ['--offline']).stdout, /^- User prompts: 2, user corrections: 1$/m)
 })
 
 test('a person reading a receipt can tell how each agent came to be filed in it: by its own HARNESS-TASK line, its commits, its session\'s line or its directory, and under a host taken from the harness home', (t) => {
