@@ -1466,7 +1466,7 @@ refusal of any gate ends with "The harness settings have a mistake", the files s
 from, and the check that failed. After `sudo /bin/chmod o+w "$ROOT_FILE"`:
 
 ```text
-- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
+- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or a rule, raises a limit, or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
 ```
 
 With the wrong owner the line reads `is owned by uid 501, not by root`, for the folder `its folder
