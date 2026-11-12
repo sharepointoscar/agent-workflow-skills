@@ -937,6 +937,45 @@ test('the branch work may not land on is the default branch the repository names
   assert.match(fallback.reason, /`main` is the default branch there: neither `origin\/HEAD` nor `init\.defaultBranch` names one/, fallback.reason)
 })
 
+test('a repository that names no default branch is held on the one it has: `master` where there is no `main`', (t) => {
+  // Bear's ruling: the protected branch is the repository's default branch, "main, master, or whatever origin names".
+  // A plain `git init` on git 2 starts a repository on `master`, with no origin and no init.defaultBranch.
+  const box = sandbox(t)
+  const repo = join(box.root, 'legacy')
+  mkdirSync(repo)
+  box.git(repo, 'init', '-q', '-b', 'master', '.')
+  write(join(repo, 'note.txt'))
+  box.git(repo, 'add', 'note.txt')
+
+  const first = attempt(box, repo, 'git commit -q -m "chore: first commit"')
+  assert.equal(first.refused, false, 'the first commit of the repository runs')
+  assert.equal(first.ran.status, 0, first.ran.stderr)
+  const master = box.git(repo, 'rev-parse', 'master')
+
+  const second = attempt(box, repo, 'git commit --allow-empty -m "feat: on master"')
+  assert.equal(second.refused, true, 'master is the branch the repository has, so it is its default branch and a commit on it is refused')
+  assert.match(second.reason, /`commit-on-default-branch`/)
+  assert.ok(second.reason.includes(`(in ${repo}, which is on \`master\`)`), second.reason)
+  assert.match(second.reason, /`master` is the default branch there: neither `origin\/HEAD` nor `init\.defaultBranch` names one/, 'the reason says where the default branch was read')
+  assert.equal(box.git(repo, 'rev-parse', 'master'), master, 'master has not moved')
+  assert.equal(decide(box, repo, 'git merge feat/1-work').refused, true, 'and so is every other command that lands work on it')
+
+  // A remote added by hand and pushed to names no default branch either: only a clone or a fetch writes origin/HEAD.
+  const upstream = join(box.root, 'upstream.git')
+  box.git(box.root, 'init', '-q', '--bare', upstream)
+  box.git(repo, 'remote', 'add', 'origin', upstream)
+  box.git(repo, 'push', '-q', '-u', 'origin', 'master')
+  assert.equal(decide(box, repo, 'git commit -m x').refused, true, 'with an origin that was only pushed to, master is still held')
+
+  // init.defaultBranch says how a new repository starts. Naming a branch this repository does not have, it does not free the one it has.
+  box.git(repo, 'config', '--global', 'init.defaultBranch', 'main')
+  assert.equal(decide(box, repo, 'git commit -m x').refused, true, 'a person-wide init.defaultBranch of main does not leave master open')
+
+  // Work still lands on a branch of its own, and master can be renamed main, as the first steps GitHub gives a new repository do.
+  assert.equal(decide(box, repo, 'git switch -c feat/1-work && git commit -m x').refused, false)
+  assert.equal(decide(box, repo, 'git branch -M main').refused, false, 'renaming master is not landing work on a default branch called main')
+})
+
 test('on the default branch every command that lands work on it is refused: merge, cherry-pick, revert, rebase, am, and a commit made with commit-tree and update-ref; pull still runs', (t) => {
   // Ruling 2: not only `git commit` lands work.
   const box = sandbox(t)
