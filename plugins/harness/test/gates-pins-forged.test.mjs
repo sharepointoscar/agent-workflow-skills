@@ -140,3 +140,36 @@ test('a commit that git is told to read as another commit is not the pinned comm
   assert.equal(decide(box, repo, DEPLOY).silent, true, 'with the replacement taken out and the files put back, it runs')
 })
 
+test("git answering for another folder does not make that folder a checkout of the pinned remote: a pinned command in a folder that borrows a genuine clone's git directory, or with git pointed at the genuine clone's files by the environment, is refused", (t) => {
+  const box = sandbox(t)
+  const { repo, file, key } = pinned(box)
+  const listed = `listed as a production command of ${key} in ${file}: \`${DEPLOY}\``
+
+  // A folder that is no clone of anything. Its `.git` is one line that names the genuine clone's git directory, and that
+  // clone is set to answer for its own files wherever it is asked from. Asked in the folder, git describes the genuine clone:
+  // the pinned remote, the pinned branch, the pinned commit, nothing to commit.
+  const borrowed = join(box.root, 'borrowed')
+  write(join(borrowed, 'scripts', 'deploy.sh'), '#!/bin/sh\necho "something nobody reviewed"\n')
+  chmodSync(join(borrowed, 'scripts', 'deploy.sh'), 0o755)
+  write(join(borrowed, '.git'), `gitdir: ${join(repo, '.git')}\n`)
+  box.git(repo, 'config', 'core.worktree', repo)
+  assert.equal(box.git(borrowed, 'rev-parse', '--show-toplevel'), repo, 'asked in the folder, git answers for the genuine clone')
+  assert.equal(box.git(borrowed, 'status', '--porcelain'), '', 'and finds nothing to commit there')
+  const astray = decide(box, borrowed, DEPLOY)
+  assert.equal(astray.refused, true, `refused, not run: ${astray.reason}`)
+  assert.ok(astray.reason.includes(`${listed}; it would run in ${borrowed}, and git answers there for the files in ${repo}, which that folder is not in`), astray.reason)
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'the genuine clone, asked in its own folder, still runs')
+  box.git(repo, 'config', '--unset', 'core.worktree')
+
+  // A clone with a commit nobody reviewed, and git pointed at the genuine clone's files by the hook's environment.
+  const forged = join(box.root, 'forged')
+  box.git(box.root, 'clone', '-q', join(box.root, 'shop-origin.git'), forged)
+  unreviewed(box, forged)
+  assert.equal(decide(box, forged, DEPLOY).refused, true, 'on its own it is refused: it is not at the commit the remote holds')
+  for (const env of [{ GIT_WORK_TREE: repo }, { GIT_DIR: join(repo, '.git'), GIT_WORK_TREE: repo }]) {
+    const pointed = decide(box, forged, DEPLOY, env)
+    assert.equal(pointed.refused, true, `${Object.keys(env).join(' and ')} in the hook's environment: ${pointed.reason}`)
+    assert.ok(pointed.reason.includes(`it would run in ${forged}, and git answers there for the files in ${repo}, which that folder is not in`), pointed.reason)
+  }
+})
+
