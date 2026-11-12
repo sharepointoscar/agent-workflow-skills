@@ -40,6 +40,7 @@ import { repoContext, rollbackPoint, uncommittedCount, workTreeOf } from '../lib
 import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
+import { checkResult } from '../lib/check-state.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
 import { NoTask, TASK_LINE_FORMS, parseTaskLine, taskFor } from '../lib/task.mjs'
@@ -233,7 +234,7 @@ function onStop(input) {
   for (const receipt of receipts.values()) {
     // A session that did nothing but print the receipt leaves it as it was.
     if (receipt.runs.length === 1 && receipt.runs[0].role === 'main' && !didWork(receipt.runs[0])) continue
-    saved.push({ ...receipt, file: save(receipt.ctx, receipt.task, receipt.runs) })
+    saved.push({ ...receipt, file: save(receipt.ctx, receipt.task, receipt.runs, input.transcript_path) })
   }
   settle(saved, input.session_id)
 }
@@ -263,7 +264,7 @@ function onSubagentStop(input) {
     startRoot: workTreeOf(first.cwd ?? input.cwd),
     placeOf: (cwd) => (cwd && cwd !== input.cwd ? repoContext(cwd) : null) ?? session.ctx,
   }
-  const saved = hosted(filingsOf(built, false, session)).map(({ ctx, task, run }) => ({ ctx, task, runs: [run], file: save(ctx, task, [run]) }))
+  const saved = hosted(filingsOf(built, false, session)).map(({ ctx, task, run }) => ({ ctx, task, runs: [run], file: save(ctx, task, [run], input.transcript_path) }))
   settle(saved, input.session_id)
 }
 
@@ -305,10 +306,28 @@ function gitFacts(ctx) {
   return { rollback: rollbackPoint(ctx.root, ctx.branch), uncommitted: uncommittedCount(ctx.root) }
 }
 
-/** Fold the runs into the task's receipt on disk, and say which file that is. */
-function save(ctx, task, runs) {
+/**
+ * What the check of the task shows now, for its receipt: the state, the red
+ * run, the green run, the suite run and a result per acceptance check
+ * (`checkResult()`), or `null` for a task with no check. `undefined` when it
+ * cannot be worked out here, and the receipt then keeps what it has: the
+ * branch is not checked out, so the tree is another task's, or reading it
+ * failed, which is logged and never costs the receipt.
+ */
+function checkOf(ctx, task, transcriptPath) {
+  if (ctx.left) return undefined
+  try {
+    return checkResult({ ctx, task, transcriptPath: typeof transcriptPath === 'string' && transcriptPath ? transcriptPath : null })
+  } catch (error) {
+    logError('receipt', error, { note: 'the check of the task could not be read, and the receipt keeps what it had of it' })
+    return undefined
+  }
+}
+
+/** Fold the runs into the task's receipt on disk, and say which file that is. `transcriptPath` is the session's transcript, read for the check. */
+function save(ctx, task, runs, transcriptPath = null) {
   const file = receiptPath(harnessHome(), ctx.name, task.key)
-  const facts = { rules: rulesVersion(), ...gitFacts(ctx), now: new Date().toISOString() }
+  const facts = { rules: rulesVersion(), ...gitFacts(ctx), check: checkOf(ctx, task, transcriptPath), now: new Date().toISOString() }
   for (const run of runs) localize(run, ctx.root)
 
   const fresh = () => mergeReceipt(null, { ctx, task, runs, ...facts })

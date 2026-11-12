@@ -36,6 +36,7 @@
  * context has been written out whole.
  */
 
+import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from '../lib/check.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { readHookInput } from '../lib/hook.mjs'
 import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
@@ -57,6 +58,12 @@ function stateContext(cwd, transcriptPath) {
     return error.reason === 'detached' ? DETACHED_AT_START : null
   }
   const { ctx, task, line } = place
+  // The state first, then one line on the check of the task when it has one.
+  return [recordedState(ctx, task, line), checkPointer(ctx, task)].filter(Boolean).join('\n\n') || null
+}
+
+/** What the session is handed of the state of the task: the record, a line naming the tool, or that the file could not be read. */
+function recordedState(ctx, task, line) {
   const file = statePath(harnessHome(), ctx.name, task.key)
   try {
     const state = readState(file)
@@ -67,6 +74,25 @@ function stateContext(cwd, transcriptPath) {
     if (!(error instanceof UnreadableState)) throw error
     logError('state', error, { event: 'SessionStart', file })
     return renderUnreadable({ ctx, task, file, reason: error.message })
+  }
+}
+
+/**
+ * One line for a task that has a check (`lib/check.mjs`): that it has one,
+ * whether a person agreed to it, and the tool that shows it. Nothing an agent
+ * declared is put into the context here: the tool shows it, quoted as data.
+ * `null` for a task with no check.
+ */
+function checkPointer(ctx, task) {
+  const file = checkPath(harnessHome(), ctx.name, task.key)
+  try {
+    const check = readCheck(file)
+    if (!check) return null
+    return `This task has a check, kept by the harness plugin: what "done" means for it, declared ${check.declared.at} and ${check.agreed ? 'recorded as agreed by a person' : 'not agreed yet'}. Read it with the \`${SHOW_TOOL}\` tool before you work: a turn that reports the task done is sent back until the record shows the proof.`
+  } catch (error) {
+    if (!(error instanceof UnreadableCheck)) throw error
+    logError('state', error, { event: 'SessionStart', file })
+    return `The check file of this task could not be read (${error.message}), so what "done" means for it is not known. Tell the person; the file is ${file}`
   }
 }
 

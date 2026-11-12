@@ -1,0 +1,164 @@
+/**
+ * What the check hook holds for a person, and the words they are shown.
+ *
+ * Agreement to a check has to come from a person, so the call that agrees is
+ * held at Claude Code's approval prompt, in any permission mode. In a run
+ * with nobody there to answer, Claude Code does not make the call, and the
+ * agent reads the same words in place of a result.
+ */
+
+import { homedir } from 'node:os'
+import { isAbsolute, sep } from 'node:path'
+import { DECLARED_IS_DATA, DECLARE_TOOL, checkDir, contractDigest, contractLines } from './check.mjs'
+import { commands } from './gates/commands.mjs'
+import { reach } from './gates/reach.mjs'
+import { harnessHome, tildify } from './home.mjs'
+
+const HELD = "Held by the harness for a person's approval."
+const TO_AN_AGENT = 'To an agent reading this in place of a result: the call was not made, and that is not a failure to work around. Only a person can do this. Do not reach the same result another way. Say that it is waiting for a person.'
+
+/** What a person reads at the prompt of a call that agrees to the check of `label` in `repo`. */
+export function heldAgree(record, label, repo) {
+  return [
+    HELD,
+    `An agent asks you to agree to the check of ${label} in ${repo}: what "done" will mean for this task. Once you agree, an agent cannot change it, and "done" is refused until the transcripts show it.`,
+    [DECLARED_IS_DATA, ...contractLines(record.contract)].join('\n'),
+    'Approve and the check is recorded as agreed by a person, with this session and the time. Decline, or leave it unanswered in a run with nobody there, and it stays a proposal.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/**
+ * What a person reads at the prompt of a call that agrees to a check an
+ * agent started over, or put in place of an agreed one, with a declaration
+ * no person approved: the server stored it, and no transcript shows a person
+ * approved it, so it counts as not agreed (`agreementOf()`). `previous` is
+ * the check it took the place of (`record.replaced.at(-1)`). Approving
+ * agrees to the check as it is now, so the person is told what that does:
+ * the proof starts over from the declaration, and what was done before it
+ * no longer counts.
+ */
+export function heldAgreeOver(record, previous, label, repo) {
+  const same = contractDigest(previous.contract) === record.digest
+  const fewer = previous.contract.checks.length > record.contract.checks.length ? ` It has fewer: the check agreed before has ${previous.contract.checks.length} acceptance checks, and this one has ${record.contract.checks.length}.` : ''
+  const what = same
+    ? `An agent asks you to agree to the check of ${label} in ${repo}, which was started over with no person approving it: the task was blocked, because the declared test was not seen failing before a declared file changed, or it passed before any change, and an agent declared the same check again (${record.declared.at}).`
+    : `An agent asks you to agree to the check of ${label} in ${repo} that an agent declared, which replaced the check that was agreed before, with no person approving it (${record.declared.at}).${fewer}`
+  return [
+    HELD,
+    `${what} Approving starts it over: the red run, the green run and the suite run are counted only from ${record.declared.at}, and what was done before then no longer counts.`,
+    [DECLARED_IS_DATA, same ? 'The check before it was started over:' : 'The check that was agreed before:', ...contractLines(previous.contract)].join('\n'),
+    [same ? 'The check now, which you are asked to agree to:' : 'The check that replaced it, which you are asked to agree to:', ...contractLines(record.contract)].join('\n'),
+    'Approve and the check as it is now is recorded as agreed by a person, with this session and the time, and its proof starts over. Decline, or leave it unanswered in a run with nobody there, and it stays a proposal.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/** What a person reads at the prompt of a declaration that would replace the check they agreed to. */
+export function heldReplace(record, contract, label, repo) {
+  const fewer = contract.checks.length < record.contract.checks.length ? ` It has fewer: the agreed check has ${record.contract.checks.length} acceptance checks, and this one has ${contract.checks.length}.` : ''
+  return [
+    HELD,
+    `An agent asks to replace the check of ${label} in ${repo}, which a person agreed to (${record.agreed.at}). Once a check is agreed, only a person can change it: an agent's declaration changes nothing without your approval here.${fewer}`,
+    [DECLARED_IS_DATA, 'The check that was agreed:', ...contractLines(record.contract)].join('\n'),
+    ['The check that would replace it:', ...contractLines(contract)].join('\n'),
+    'Approve and the new check replaces the agreed one, recorded as agreed by a person, with this session and the time; the old one is kept in the file. Decline, or leave it unanswered in a run with nobody there, and nothing changes.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/** What a person reads at the prompt of a declaration that would start a blocked check over: the same contract, agreed again from now. */
+export function heldRestart(record, label, repo) {
+  return [
+    HELD,
+    `An agent asks to start the check of ${label} in ${repo} over. A person agreed to it (${record.agreed.at}), and the task is blocked: the declared test was not seen failing before a declared file changed, or it passed before any change, and that cannot be made up afterwards. The check itself stays as it is.`,
+    [DECLARED_IS_DATA, ...contractLines(record.contract)].join('\n'),
+    'Approve and the same check is agreed again from now: the red run, the green run and the suite run must all be seen after this moment, and the declaration it restarts is kept in the file. The declared files should be back as they were before the change, or the test passes at once and the task is blocked again. Decline, or leave it unanswered in a run with nobody there, and nothing changes.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/** The tools that write a file, and where the input of each names it. */
+const WRITES = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' }
+/** Programs that cannot change a file or a folder they are given. Anything else that names one is taken to be able to. */
+const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'jq', 'grep', 'rg', 'wc', 'stat', 'ls', 'file', 'test', '[', 'echo', 'printf', 'diff', 'cmp', 'shasum', 'sha256sum', 'md5', 'md5sum', 'realpath', 'cd', 'pushd', 'popd', 'true'])
+const SHOWN_MAX = 300
+const PATH_MAX = 4096
+const shown = (text) => {
+  const line = String(text).replace(/\s+/g, ' ')
+  return line.length > SHOWN_MAX ? `${line.slice(0, SHOWN_MAX - 1)}…` : line
+}
+
+/** Whether the absolute `path` leads to the folder the checks are kept in, or into it, by any way the path may be read. */
+function leadsIn(path, base) {
+  if (path.length > PATH_MAX) return false
+  for (const name of reach(path).names) for (const dir of base.names) if (name === dir || name.startsWith(`${dir}/`)) return true
+  return false
+}
+
+/** What a person reads at the prompt of a call that would write where the checks are kept. */
+function heldWrite(what, dir) {
+  return [
+    HELD,
+    `${what} would write into ${tildify(dir)}, where the harness keeps the check of each task: what "done" means for it, and whether a person agreed. Only a person can change what is kept there. An agent changes a proposal with the ${DECLARE_TOOL} tool, and an agreed check not at all.`,
+    'Approve and it goes ahead as written. Decline, or leave it unanswered in a run with nobody there, and nothing is written.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/**
+ * The words a person is shown when a file tool is about to write into the
+ * folder of the checks, or `null` for any other path and any other tool.
+ * `cwd` is where a relative path starts.
+ */
+export function checkFileWrite(tool, input, cwd) {
+  const path = input?.[WRITES[tool]]
+  if (typeof path !== 'string' || path === '') return null
+  const dir = checkDir(harnessHome())
+  const base = reach(dir)
+  // `~` is the shell's to read, not a file tool's: both readings count.
+  const readings = path === '~' || path.startsWith('~/') ? [path, homedir() + path.slice(1)] : [path]
+  if (!readings.some((reading) => leadsIn(isAbsolute(reading) ? reading : `${cwd}/${reading}`, base))) return null
+  return heldWrite(`${tool} ${shown(path)}`, dir)
+}
+
+/**
+ * The words a person is shown when a Bash line may write into the folder of
+ * the checks, or `null`.
+ *
+ * A line is about the folder when it spells its path, when a word of one of
+ * its commands leads into it, or when a command runs inside it. Such a line
+ * is held unless every program on it only reads and nothing is redirected:
+ * which program writes where is not read off a line, so a line that names
+ * the folder and could write is taken to write there.
+ *
+ * What is read is the line and nothing behind it: not a script, not a path
+ * made only when the line runs, and not a link to the folder under another
+ * name than `check`.
+ */
+export function checkFileCommand(line, cwd) {
+  if (typeof line !== 'string' || !line.includes('check')) return null
+  const dir = checkDir(harnessHome())
+  const base = reach(dir)
+  const text = line.replace(/["']/g, '')
+  const user = homedir()
+  const spellings = [dir, '$HARNESS_HOME/check', '${HARNESS_HOME}/check']
+  if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
+
+  const run = commands(line, cwd)
+  const leads = (command, word) => {
+    let path = word.replace(/^[^=/~]*=/, '')
+    if (path === '~' || path.startsWith('~/')) path = user + path.slice(1)
+    if (!path || /[$`]/.test(path) || (!isAbsolute(path) && !command.dirRead)) return false
+    return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
+  }
+  const about =
+    spellings.some((spelling) => text.includes(spelling)) ||
+    run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
+  if (!about) return null
+
+  const redirected = />/.test(text.replace(/\d*>&\d+|&?\d*>>?\s*\/dev\/null/g, ''))
+  const writer = run.find((command) => !READERS.has(command.program))
+  if (!redirected && !writer && run.length) return null
+  return heldWrite(shown(line), dir)
+}
