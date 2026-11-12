@@ -12,8 +12,6 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
 import { CONTRACT, OTHER_SESSION, Work, agreedCheck, callCheck, readCheckFile } from './helpers/check.mjs'
 
@@ -142,19 +140,23 @@ test('a person can rely on a result being backed by something that ran: a made-u
 })
 
 test('a person can rely on verified being about the commit they are handed: a result is refused on a tree with uncommitted changes, and once the work moves to a new commit what was verified before no longer counts', (t) => {
-  const { box, repo } = built(t)
+  // The builder's work is not committed yet: the tree holds its edit.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  agreedCheck(box, repo)
+  const builder = new Work(box, repo)
+  builder.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
   const other = verifier(box, repo)
 
-  writeFileSync(join(repo, 'src', 'left-over.mjs'), 'export {}\n')
   const dirty = other.call('verify', { check: 'total-shown', result: 'pass', evidence: other.lastCall })
   assert.equal(dirty.isError, true)
   assert.match(dirty.text, /uncommitted/)
-  box.git(repo, 'add', 'src/left-over.mjs')
-  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: left over')
+  builder.commit()
 
   for (const check of CONTRACT.checks) assert.equal(other.call('verify', { check: check.id, result: 'pass', evidence: other.lastCall }).isError, false)
   assert.equal(stateOf(box, repo), 'verified')
-  box.commit(repo, 'src/later.mjs')
+  // The work moves to a new commit that changes no file: a file changed with no edit seen would make the green run stale as well.
+  box.git(repo, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'chore: a later commit')
   assert.equal(stateOf(box, repo), 'needs_review')
   assert.match(callCheck(box, repo, 'show').text, /"total-shown".*unverified.*recorded on commit/)
 })
