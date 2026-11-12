@@ -48,7 +48,9 @@
  * `git update-ref` away from saying anything, so it is not asked. A remote
  * that gives no answer (it cannot be reached, it does not answer in time,
  * this account may not read it) is a refusal that says so and names it, not
- * a reason to fall back on the checkout. A checkout of a remote that is not
+ * a reason to fall back on the checkout. A commit's name only says what the
+ * files are while git reads that commit under it, so a checkout that holds
+ * replacements (`refs/replace/`) is refused: see `replaced`. A checkout of a remote that is not
  * pinned is refused, and so is one with no `origin`: see `pins.mjs` for why
  * no repository is left out. When the root-owned file is there and cannot be
  * relied on, what it pins is not known, and a command that would otherwise
@@ -307,6 +309,25 @@ function offRemote(root, branch, pin, file) {
   return null
 }
 
+/**
+ * What makes a commit's name say nothing of the files in the repository at
+ * `root`, which is a checkout of the pinned remote `pin` names: a sentence,
+ * or `null`.
+ *
+ * A replacement (`git replace`, a ref under `refs/replace/`) makes git read
+ * one commit, tree or file in place of another, under the first one's name.
+ * A branch then sits at the commit the pinned remote holds, by name, and git
+ * finds nothing to commit, while the files are another commit's. No checkout
+ * that production is built from needs one, so a checkout that has any is
+ * refused. Throws `Unsure` when git cannot say.
+ */
+function replaced(root, pin) {
+  const any = git(root, 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/')
+  if (any === null) throw new Unsure('git could not say whether this checkout holds replacements (`refs/replace/`).')
+  if (!any) return null
+  return `this checkout holds replacements (\`refs/replace/\`), which make git read one commit, tree or file in place of another, so being at the commit the pinned remote ${pin.key} holds says nothing of the files here. Take them out (\`git replace -d\`), then run the production command again`
+}
+
 /** What in the tree at `root` is not committed, as a sentence, or `null` when everything is. */
 function notCommitted(root) {
   const files = uncommitted(root)
@@ -336,7 +357,7 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
   if (pins.state === 'pins') {
     // What the checkout itself shows comes first, and the remote is asked last: it is the one question that leaves this machine.
     const { pin, refusal } = pinOf(root, branch, pins)
-    return refusal ?? notCommitted(root) ?? offRemote(root, branch, pin, pins.file)
+    return refusal ?? replaced(root, pin) ?? notCommitted(root) ?? offRemote(root, branch, pin, pins.file)
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
   if (off) return off
