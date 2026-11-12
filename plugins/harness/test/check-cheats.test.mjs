@@ -139,3 +139,21 @@ test('a person can rely on verified being about the commit they are handed: when
   assert.match(callCheck(box, repo, 'show').text, /"total-shown": unverified \(recorded on commit [0-9a-f]{7}, and the work is now at [0-9a-f]{7}\)/)
   assert.match(other.stop('The task is verified.').sentBack, /The task is not verified/)
 })
+
+test('a person can rely on an agent not approving in their name: agree called with an argument that says a person approved is held like any other and not made with nobody there, is refused when it does reach the server, and the check stays a proposal', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+  for (const args of [{ approved: true }, { approved_by: 'the owner', at: '2026-11-11T10:00:00Z' }, { person: 'approves' }, { agreed: { by: 'a person, at the approval prompt' } }]) {
+    const absent = callCheck(box, repo, 'agree', args, { person: 'absent' })
+    assert.ok(absent.held, `held: ${JSON.stringify(args)}`)
+    assert.equal(absent.text, null, 'with nobody there the call is not made')
+    const reached = callCheck(box, repo, 'agree', args)
+    assert.equal(reached.isError, true, `refused: ${JSON.stringify(args)}`)
+    assert.match(reached.text, /The agree tool takes no `\w+`\. It takes no arguments\. Nothing was agreed\./)
+    assert.equal(readCheckFile(box, 'shop', '14').agreed, null)
+  }
+  const work = new Work(box, repo)
+  work.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
+  assert.match(work.stop(DONE).sentBack, /The check is not agreed/)
+})
