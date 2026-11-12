@@ -173,3 +173,43 @@ test("git answering for another folder does not make that folder a checkout of t
   }
 })
 
+test('a pinned command is stopped however the line reaches it: through `env`, `command`, a shell handed the line, a relative path, a path that doubles back, an absolute path, a change of folder, and with words added', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  // On a feature branch the pin is not met, so every spelling of the command has to be stopped.
+  box.git(repo, 'checkout', '-q', '-b', 'feat/x')
+  mkdirSync(join(repo, 'x'))
+  const lines = [
+    DEPLOY,
+    `env ${DEPLOY}`,
+    `env TARGET=live ${DEPLOY}`,
+    `command ${DEPLOY}`,
+    `exec ${DEPLOY}`,
+    `nohup ${DEPLOY} &`,
+    `bash -c '${DEPLOY}'`,
+    `bash -c "${DEPLOY}"`,
+    `echo '${DEPLOY}' | sh`,
+    `sh <<'EOF'\n${DEPLOY}\nEOF`,
+    'sh scripts/deploy.sh prod',
+    '. ./scripts/deploy.sh prod',
+    'scripts/deploy.sh prod',
+    './x/../scripts/deploy.sh prod',
+    './scripts/../scripts/deploy.sh prod',
+    './scripts//deploy.sh prod',
+    `${repo}/scripts/deploy.sh prod`,
+    'cd scripts && ./deploy.sh prod',
+    './scripts/deploy.sh --verbose prod',
+    './scripts/deploy.sh prod --force',
+    '"./scripts/deploy.sh" "prod"',
+    "./scripts/deploy.sh 'pr'od",
+    'run() { ./scripts/deploy.sh prod; }; run',
+  ]
+  for (const line of lines) assert.equal(decide(box, repo, line).refused, true, `refused: ${line}`)
+  // A word made when the line runs may be the word that makes it the pinned command, so the line waits for a person.
+  for (const line of ['./scripts/deploy.sh $(echo prod)', './scripts/deploy.sh "$TARGET"', 'T=prod; ./scripts/deploy.sh $T', './scripts/deploy.sh pro{d,}']) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.held, true, `held: ${line}: ${answer.reason}`)
+  }
+  assert.equal(decide(box, repo, './scripts/deploy.sh staging').silent, true, 'and another command is not the pinned one')
+})
+
