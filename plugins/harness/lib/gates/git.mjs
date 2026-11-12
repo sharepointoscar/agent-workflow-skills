@@ -145,8 +145,26 @@ export class Repos {
    */
   branchAt(root) {
     if (this.lost) return UNKNOWN
-    return this.left(root).branch ?? git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD') ?? DETACHED
+    return this.left(root).branch ?? checkedOut(root)
   }
+}
+
+/** Where git keeps branches. A ref anywhere else is not a branch, whatever its name. */
+const BRANCHES = 'refs/heads/'
+
+/**
+ * The branch the repository at `root` is on now, or `DETACHED`.
+ *
+ * It is read from the full name of the ref HEAD is on, never from the short
+ * one. Git shortens `refs/main` to `main` as well, so a checkout whose HEAD
+ * is on that ref would pass for one on the branch `main` while its files are
+ * another commit's. And it shortens `refs/heads/main` to `heads/main` once a
+ * tag is called `main`, which would take a checkout on the default branch
+ * off it. HEAD on a ref that is not a branch is on no branch.
+ */
+function checkedOut(root) {
+  const ref = git(root, 'symbolic-ref', '--quiet', 'HEAD')
+  return ref?.startsWith(BRANCHES) ? ref.slice(BRANCHES.length) : DETACHED
 }
 
 /**
