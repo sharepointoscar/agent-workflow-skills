@@ -276,3 +276,52 @@ test('the pinned commit is the pinned commit in a shallow clone too, a checkout 
   assert.ok(detached.reason.includes(`the repository is on no branch, not on \`main\`, the branch ${file} pins for ${key}`), detached.reason)
 })
 
+test("everything committed means every file as the pinned commit has it: a new file, a changed file, a staged file and a change inside a submodule each stop a pinned command, whatever the checkout's own git settings say to leave out", (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const dirty = (what) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.refused, true, `${what}: ${answer.reason}`)
+    assert.match(answer.reason, /the tree holds work that is not committed/, what)
+  }
+  const clean = (what) => assert.equal(decide(box, repo, DEPLOY).silent, true, what)
+
+  // A new file, then the same with the checkout told not to show new files.
+  write(join(repo, 'new.txt'), 'new\n')
+  dirty('a new file')
+  box.git(repo, 'config', 'status.showUntrackedFiles', 'no')
+  dirty('a new file, with status.showUntrackedFiles=no in the checkout')
+  box.git(repo, 'add', 'new.txt')
+  dirty('the same file staged')
+  box.git(repo, 'reset', '-q', '--hard')
+  box.git(repo, 'clean', '-q', '-f')
+  clean('put back, it runs')
+
+  // A changed file that git tracks.
+  appendFileSync(join(repo, 'scripts', 'deploy.sh'), 'echo changed\n')
+  dirty('a changed tracked file')
+  box.git(repo, 'checkout', '-q', '--', '.')
+
+  // A submodule, committed and pushed, and then changed inside: a changed file, a new file, another commit.
+  const lib = join(box.root, 'lib-origin.git')
+  box.git(box.root, 'clone', '-q', '--bare', join(box.root, 'shop-origin.git'), lib)
+  box.git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/lib')
+  box.git(repo, ...COMMIT, '-am', 'feat: vendor the library')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  clean('with the submodule committed and pushed, it runs')
+  const inside = join(repo, 'vendor', 'lib')
+  // The checkout's own settings say to leave submodules out of what counts as changed.
+  box.git(repo, 'config', 'submodule.vendor/lib.ignore', 'all')
+  box.git(repo, 'config', 'diff.ignoreSubmodules', 'all')
+  appendFileSync(join(inside, 'scripts', 'deploy.sh'), 'echo changed\n')
+  dirty('a changed file inside the submodule')
+  box.git(inside, 'checkout', '-q', '--', '.')
+  write(join(inside, 'new.txt'), 'new\n')
+  dirty('a new file inside the submodule')
+  box.git(inside, 'clean', '-q', '-f')
+  write(join(inside, 'moved.txt'), 'moved\n')
+  box.git(inside, 'add', 'moved.txt')
+  box.git(inside, ...COMMIT, '-m', 'feat: move the library on')
+  dirty('the submodule at another commit than the one recorded')
+})
+
