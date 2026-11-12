@@ -151,7 +151,8 @@ function recordFor(caller, { kind, text }) {
     done = record(file, { ctx, task, issueInfo }, { kind, text })
   } catch (error) {
     if (error instanceof RefusedInput) throw new Refusal(error.message)
-    throw error
+    // A write that could not be made, such as a blocked lock, is said in a sentence that names the task.
+    throw new Refusal(`Nothing was recorded for ${label} in ${ctx.name}: ${error.message}`)
   }
   const lines = []
   if (done.setAside) {
