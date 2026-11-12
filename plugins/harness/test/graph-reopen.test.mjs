@@ -11,10 +11,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { leaveTicket } from '../lib/state-tickets.mjs'
 import { DECIDED } from './helpers/check.mjs'
-import { BUILDER, callGraph, canStart, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { BUILDER, GRAPH_PREFIX, GRAPH_SERVER, callGraph, canStart, graphFile, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
+import { INITIALIZE, INITIALIZED, serve } from './helpers/state-server.mjs'
 
 const SHAPE = [node(13, 'total'), node(14, 'basket'), node(15, 'checkout', { depends_on: [13, 14] })]
 const REASON = 'The total must round to whole cents'
@@ -90,6 +93,38 @@ test('a person can trust that no agent reopens a passed task on its own: a reope
   const blank = callGraph(box, repo, 'reopen', { node: 13, reason: '  ' })
   assert.equal(blank.isError, true, blank.text)
   assert.match(blank.text, /`reason` is what the task is to do differently when it runs again/)
+})
+
+test('a person can trust that approving the reopen of one task reopens that task alone: the approved call put under another task, through a forged ticket and the graph server run by hand or copied into the graph file by a script, leaves that task passed and frozen', (t) => {
+  const { box, repo, w13 } = passed(t)
+  const w14 = worktree(box, repo, 14)
+  assert.equal(callGraph(box, repo, 'start', { node: 14 }).isError, false)
+  verified(box, w14, 'basket')
+  assert.equal(callGraph(box, repo, 'pass', { node: 14 }).isError, false)
+  const approved = callGraph(box, repo, 'reopen', { node: 13, reason: REASON })
+  assert.equal(approved.isError, false, approved.text)
+  assert.equal(editTotal(box, w13).stdout, '', 'the task the person reopened is open')
+  const editBasket = () => tryEdit(box, { sessionId: BUILDER, cwd: w14, tool: 'Edit', path: join(w14, 'src/basket/index.mjs') })
+  const file = graphFile(box, 'shop', '6')
+  const graph = readGraphFile(box, 'shop', '6')
+  const stamp = graph.nodes[0].runs[0].reopens[0]
+  const commit = graph.nodes[1].runs[0].passes[0].commit
+
+  // By hand: a ticket under the id of the call the person approved, and the graph server run with it.
+  leaveTicket(box.harnessHome, approved.toolUseId, { tool: `${GRAPH_PREFIX}reopen`, session_id: stamp.session_id, agent_id: null, agent_type: null, transcript_path: stamp.transcript_path, cwd: repo, held: 'reopen', node: 14, reason: REASON, commit })
+  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'reopen', arguments: { node: 14, reason: REASON }, _meta: { 'claudecode/toolUseId': approved.toolUseId, progressToken: 2 } } }
+  serve(box, repo, [INITIALIZE, INITIALIZED, call], { server: GRAPH_SERVER, env: { HARNESS_GIT_TIMEOUT_MS: '60000' } })
+  const shown = callGraph(box, repo, 'show', {}).text
+  assert.match(shown, /#14 · "The basket is shown": passed/, shown)
+  assert.match(shown, new RegExp(`a reopen was recorded at .+, and it does not count: the tool call ${approved.toolUseId} a person approved reopened #13, not #14`))
+  assert.ok(editBasket().denied, 'the task no person reopened stays frozen')
+
+  // By a script: the stamp of the approved reopen copied onto the other task in the graph file.
+  const copied = readGraphFile(box, 'shop', '6')
+  copied.nodes[1].runs[0].reopens = [{ ...stamp, commit }]
+  writeFileSync(file, JSON.stringify(copied, null, 2))
+  assert.ok(editBasket().denied, 'a copied stamp does not reopen it either')
+  assert.match(callGraph(box, repo, 'show', {}).text, /#14 · "The basket is shown": passed/)
 })
 
 test('a person can end the freeze when the body of work is done: closing the graph is held for their approval, and once they approve, its tasks refuse nothing', (t) => {
