@@ -72,3 +72,18 @@ test('a person can always get on when no check was ever declared: a turn that sa
   endsWithinTwo(again, 'a subagent with no check declared')
   assert.equal(again.filter((attempt) => attempt.sentBack).length, 1)
 })
+
+test('a person can always get on where nothing names a task: on a detached HEAD, on main and outside any repository a turn that says done ends at once, and nothing is asked of it', (t) => {
+  const box = sandbox(t)
+  const detached = box.repo('detached', 'feat/14-proof')
+  box.git(detached, 'checkout', '-q', '--detach')
+  const places = { 'a detached HEAD': detached, main: box.repo('on-main', 'main'), 'no repository': box.folder('plain-folder') }
+  let n = 0
+  for (const [what, dir] of Object.entries(places)) {
+    const work = new Work(box, dir, { sessionId: `66666666-1111-4222-8333-${String(++n).padStart(12, '0')}`, branch: what === 'main' ? 'main' : '' })
+    work.edit('src/total.mjs')
+    const attempts = stops(box, work)
+    endsWithinTwo(attempts, what)
+    assert.deepEqual(attempts.map((attempt) => [attempt.sentBack, attempt.reason, attempt.toldPerson]), [[false, null, null]], `${what}: the first stop ends, with nothing said`)
+  }
+})
