@@ -1364,7 +1364,10 @@ only with `decision` `accept`, a `source` that starts with `user` and is not `us
 started over. Anything else, a call the transcripts do not hold, or an agreement that names no call
 leaves the check `proposed`, and `show` and the refusal of "done" say which. An `agree` call held
 with nobody there and then replayed to the check server by hand is stored by the server and counts
-for nothing; the person can still agree at the prompt.
+for nothing; the person can still agree at the prompt. When what was replayed is a `declare` that
+started a blocked check over or replaced an agreed one, the prompt of the `agree` that follows says so:
+that the task was blocked, or which check was replaced, the check before beside the check now, and
+that approving starts the proof over from that declaration.
 
 **After agreement an agent cannot change it.** A second `declare` with another contract is held at
 the same prompt, with the agreed check and the replacement side by side; approved, the new one is
