@@ -8,10 +8,11 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NODES_MAX, PASS_TOOL, REOPEN_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, renderGraph, short, standingPass, stampOf } from './graph.mjs'
-import { DECLARED_IS_DATA, FILES_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
-import { evaluate } from './check-state.mjs'
-import { LABELS, LABEL_NAMES, requiredBy } from './graph-labels.mjs'
+import { ChangedGraph, DECLARE_TOOL, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, renderGraph, short, standingPass, stampOf } from './graph.mjs'
+import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
+import { evaluate, sameAgent } from './check-state.mjs'
+import { ownCall } from './check-tools.mjs'
+import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
 import { checkoutOf, liveState, liveView } from './graph-state.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
@@ -81,6 +82,34 @@ export const GRAPH_TOOLS = [
     },
   },
   {
+    name: 'label',
+    description: `Label the change a task of the task graph makes. The label decides which checks the task must show before it passes, by a table in the plugin written before any run: ${LABELS_TOLD}. A label is only made stricter, and a task that passed keeps the label it passed with.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: issue('The issue number of the task, as the graph names it.'),
+        label: { type: 'string', enum: LABEL_NAMES, description: 'The label of the change the task makes.' },
+      },
+      required: ['node', 'label'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'review',
+    description: 'Record a second opinion on a running task of the task graph: run something against its work, then record what that showed. The agent that records it must have neither built the work nor verified the check of its issue. It is recorded on the commit the task’s branch is at, with a clean tree, and counts on that commit only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: issue('The issue number of the task, as the graph names it.'),
+        result: { type: 'string', enum: ['pass', 'fail'], description: 'What the second opinion found.' },
+        evidence: text('The id of the tool call in your own transcript that showed the result: a command you ran against the work.'),
+        note: text(`What was looked at, on one line of at most ${NOTE_MAX} characters.`),
+      },
+      required: ['node', 'result', 'evidence'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'pass',
     description: 'Record that a running task of the task graph passed. It passes only when the check of its issue (the check tools) is verified, on the commit its branch is at with a clean tree, its diff stays inside the files the task owns, and every check its label requires is met; the commit it was verified on is recorded. Nothing an agent says makes a task pass. From then on its files are frozen.',
     inputSchema: { type: 'object', properties: { node: issue('The issue number of the task that passed, as the graph names it.') }, required: ['node'], additionalProperties: false },
@@ -88,7 +117,12 @@ export const GRAPH_TOOLS = [
 ]
 
 /** What a call that did nothing says it did not do, by tool. */
-export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', fail: 'nothing was recorded', pass: 'nothing was recorded' }
+export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', fail: 'nothing was recorded', label: 'nothing was recorded', review: 'nothing was recorded', pass: 'nothing was recorded' }
+
+/** What a second opinion can find. */
+const REVIEW_RESULTS = ['pass', 'fail']
+/** How much of the command that showed a second opinion is kept. */
+const EVIDENCE_SHOWN = 160
 
 const sentence = (words) => words.charAt(0).toUpperCase() + words.slice(1)
 const typeOf = (value) => (value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : typeof value === 'string' ? 'text' : `a ${typeof value}`)
@@ -254,7 +288,22 @@ function failFor(caller, args) {
  * evaluation }`, read against the checkout of the branch it was declared
  * on. Calls `refuse` with why it proves nothing.
  */
-function proofOf(where, node, refuse) {
+function proofOf(where, node, refuse, transcriptPath = null) {
+  const issue = `issue #${node.issue}`
+  const { check, evaluation } = workOf(where, node, refuse, transcriptPath)
+  if (evaluation.state !== 'verified') refuse(`the check of ${issue} is ${evaluation.state}, not verified. The ${CHECK_SHOW_TOOL} tool, called in the checkout of its branch, says what is missing`)
+  const outside = evaluation.scope.changed.filter((file) => !inFiles(node.files, file))
+  if (outside.length) refuse(`the diff of its check touches ${outside.length === 1 ? 'a file' : `${outside.length} files`} the task does not own: ${outside.slice(0, 10).map(quoted).join(', ')}. The files it owns are ${node.files.map(quoted).join(', ')}`)
+  return { check, evaluation }
+}
+
+/**
+ * The check of the issue of `node` (#14) and where it stands now, read
+ * against the checkout of the branch it was declared on, with the transcript
+ * `transcriptPath` read besides the ones it names: `{ check, evaluation }`.
+ * Calls `refuse` when there is no check or no such checkout.
+ */
+function workOf(where, node, refuse, transcriptPath = null) {
   const issue = `issue #${node.issue}`
   let check
   try {
@@ -266,11 +315,80 @@ function proofOf(where, node, refuse) {
   if (!check) refuse(`no check is declared for ${issue}. Its builder declares one with the ${CHECK_DECLARE_TOOL} tool, in the checkout of its branch, and a person agrees to it`)
   const checkout = check.branch ? checkoutOf(where.ctx.root, check.branch) : null
   if (!checkout) refuse(`the check of ${issue} was declared on the branch ${quoted(check.branch ?? 'none')}, and no checkout of the repository has that branch checked out, so its work cannot be read`)
-  const evaluation = evaluate(check, { root: checkout })
-  if (evaluation.state !== 'verified') refuse(`the check of ${issue} is ${evaluation.state}, not verified. The ${CHECK_SHOW_TOOL} tool, called in the checkout of its branch, says what is missing`)
-  const outside = evaluation.scope.changed.filter((file) => !inFiles(node.files, file))
-  if (outside.length) refuse(`the diff of its check touches ${outside.length === 1 ? 'a file' : `${outside.length} files`} the task does not own: ${outside.slice(0, 10).map(quoted).join(', ')}. The files it owns are ${node.files.map(quoted).join(', ')}`)
-  return { check, evaluation }
+  return { check, evaluation: evaluate(check, { root: checkout, transcriptPath }) }
+}
+
+/**
+ * Whether `node` shows every check its label requires besides a verified
+ * check, on the commit `head`: calls `refuse` with the first it does not.
+ * `check` is the check of its issue, and `builders` the agents that built
+ * its work.
+ */
+function requiredChecks(node, { head, check, builders }, refuse) {
+  if (!requiredBy(node.label).includes('second-opinion')) return
+  const needs = `its label ${node.label} requires second-opinion, ${CHECKS['second-opinion']}`
+  const review = lastRun(node).reviews.at(-1) ?? null
+  if (!review) refuse(`${needs}, and none is recorded on commit ${short(head)}. An agent that neither built nor verified the work records one with the ${REVIEW_TOOL} tool`)
+  if (review.commit !== head) refuse(`${needs}, and the one recorded is on commit ${short(review.commit)}, while the work is now at ${short(head)}. A second opinion counts only on the commit it was given on`)
+  if (review.result !== 'pass') refuse(`${needs}, and the second opinion recorded on commit ${short(head)} is a ${review.result}`)
+  if (builders.some((builder) => sameAgent(builder, review))) refuse(`${needs}, and the agent that gave the one recorded built the work too`)
+  if (check.verifications.some((verification) => sameAgent(verification, review))) refuse(`${needs}, and the agent that gave the one recorded verified the check of issue #${node.issue} too`)
+}
+
+function labelFor(caller, args) {
+  const where = openGraph(caller, 'label')
+  const node = nodeFor(where, args.node, 'label')
+  const name = nodeLabel(node)
+  const label = args.label
+  if (typeof label !== 'string' || !requiredBy(label)) throw new Refusal(`${quoted(typeof label === 'string' ? oneLine(label).slice(0, 40) : typeOf(label))} is not a label the harness knows. The labels are ${listed(LABEL_NAMES)}. Nothing was recorded.`)
+  const refuse = (why) => {
+    throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
+  }
+  if (liveState(node) === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so its label stays as it passed`)
+  if (label === node.label) return { text: `${name} is labelled ${label} already: nothing changed. ${DECLARED_IS_DATA}`, isError: false }
+  if (!asStrict(node.label, label)) refuse(`is labelled ${node.label}, which requires ${listed(requiredBy(node.label))}, and ${label} requires ${listed(requiredBy(label))}: a label is only made stricter`)
+  write(where, 'label', (record, now) => {
+    const changed = nodeIn(record, node.issue)
+    changed.label = label
+    changed.labels = [...(changed.labels ?? []), { label, ...stampOf(caller, now) }]
+  })
+  return { text: `${name} is labelled ${label}: it passes only once it shows ${listed(requiredBy(label))}. ${DECLARED_IS_DATA}`, isError: false }
+}
+
+function reviewFor(caller, args) {
+  const where = openGraph(caller, 'review')
+  const node = nodeFor(where, args.node, 'review')
+  const name = nodeLabel(node)
+  const nothing = 'Nothing was recorded.'
+  if (!REVIEW_RESULTS.includes(args.result)) throw new Refusal(`\`result\` is pass or fail, and ${quoted(typeof args.result === 'string' ? named(oneLine(args.result)) : typeOf(args.result))} is neither. ${nothing}`)
+  if (typeof args.evidence !== 'string') throw new Refusal(`\`evidence\` is the id of the tool call in your own transcript that showed the result. ${nothing}`)
+  const note = typeof args.note === 'string' ? oneLine(args.note) : null
+  if (Object.hasOwn(args, 'note') && typeof args.note !== 'string') throw new Refusal(`\`note\` is text. ${nothing}`)
+  if (note !== null && note.length > NOTE_MAX) throw new Refusal(`\`note\` is ${note.length} characters, and at most ${NOTE_MAX} are kept. ${nothing}`)
+  const refuse = (why) => {
+    throw new Refusal(`The second opinion on ${name} is refused: ${why}. ${nothing} ${DECLARED_IS_DATA}`)
+  }
+  const state = liveState(node)
+  if (state === 'waiting') refuse('it has not started')
+  if (state === 'passed') refuse(`it passed on commit ${short(standingPass(node).commit)}`)
+  if (state === 'failed') refuse(`it failed, and a second opinion is given on a task that is running`)
+  const issue = `issue #${node.issue}`
+  const { check, evaluation } = workOf(where, node, refuse, caller.transcript_path)
+  const own = `A second opinion comes from an agent that neither built the work nor verified the check`
+  if (evaluation.evidence.builders.some((builder) => sameAgent(builder, caller))) refuse(`this agent built the work of ${issue}: its own transcript holds edits to the repository, or the red run. ${own}`)
+  if (check.verifications.some((verification) => sameAgent(verification, caller))) refuse(`this agent verified the check of ${issue}. ${own}`)
+  const call = ownCall(caller, args.evidence)
+  if (!call || call.name.startsWith(TOOL_PREFIX)) refuse(`${quoted(named(oneLine(args.evidence)))} is not a tool call of this agent that ran and came back. \`evidence\` is the id of the command or tool use in your own transcript that showed the result`)
+  const lastEdit = evaluation.evidence.last_edit
+  if (lastEdit && new Date(call.finished).toISOString() < lastEdit.at) refuse(`the tool call ${call.id} ran before the last edit (${quoted(lastEdit.file)}, ${lastEdit.at}), so it shows nothing about the work as it is now`)
+  if (args.result === 'pass' && call.failed) refuse(`the tool call ${call.id} failed${call.exit === null ? '' : ` (it exited ${call.exit})`}, and a call that failed does not show a pass`)
+  if (!evaluation.head || !evaluation.clean) refuse(`a second opinion is recorded against a commit, and the checkout of the branch of ${issue} ${evaluation.head ? 'has uncommitted changes' : 'has no commit yet'}`)
+  const shownAs = oneLine(typeof call.input.command === 'string' ? call.input.command : call.name)
+  const evidence = { tool_use_id: call.id, tool: call.name, shown: shownAs.length > EVIDENCE_SHOWN ? `${shownAs.slice(0, EVIDENCE_SHOWN - 1)}…` : shownAs }
+  write(where, 'review', (record, now) => {
+    lastRun(nodeIn(record, node.issue)).reviews.push({ ...stampOf(caller, now), transcript_path: caller.transcript_path ?? null, result: args.result, evidence, note, commit: evaluation.head })
+  })
+  return { text: `The second opinion on ${name} recorded as ${args.result} on commit ${short(evaluation.head)}. It counts for the task's pass on that commit only. ${DECLARED_IS_DATA}`, isError: false }
 }
 
 function passFor(caller, args) {
@@ -287,7 +405,9 @@ function passFor(caller, args) {
     const pass = standingPass(node)
     return { text: `${name} passed already, on commit ${short(pass.commit)} (${pass.at}): nothing changed. ${DECLARED_IS_DATA}`, isError: false }
   }
-  const { check, evaluation } = proofOf(where, node, refuse)
+  const review = lastRun(node).reviews.at(-1) ?? null
+  const { check, evaluation } = proofOf(where, node, refuse, review?.transcript_path ?? null)
+  requiredChecks(node, { head: evaluation.head, check, builders: evaluation.evidence.builders }, refuse)
   const answer = write(where, 'pass', (record, now) => {
     const run = lastRun(nodeIn(record, node.issue))
     run.passes.push({ ...stampOf(caller, now), commit: evaluation.head, clean: evaluation.clean, branch: check.branch, check_digest: check.digest, label: node.label, checks: requiredBy(node.label) })
@@ -296,7 +416,7 @@ function passFor(caller, args) {
   return { text: `${name} passed on commit ${short(evaluation.head)}: the check of issue #${node.issue} is verified there, with a clean tree. Its files are frozen from now: an edit to them is refused, and only a person reopens it.${answer} ${DECLARED_IS_DATA}`, isError: false }
 }
 
-const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, pass: passFor }
+const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, label: labelFor, review: reviewFor, pass: passFor }
 
 /** Carry out one call of a graph tool: `{ text, isError }`. */
 export function callGraphTool(tool, args, meta) {

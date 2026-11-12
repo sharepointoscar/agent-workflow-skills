@@ -37,6 +37,7 @@ export const SHOW_TOOL = `${TOOL_PREFIX}show`
 export const START_TOOL = `${TOOL_PREFIX}start`
 export const PASS_TOOL = `${TOOL_PREFIX}pass`
 export const REOPEN_TOOL = `${TOOL_PREFIX}reopen`
+export const REVIEW_TOOL = `${TOOL_PREFIX}review`
 
 /** A commit as it is named to a person. */
 export const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 7) : 'none')
