@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
-/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
 const GATES_HOOK = SANDBOXED_GATES_HOOK
 const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
 const SUBAGENT = { agent_id: 'a1b2c3d4e5f60718', agent_type: 'general-purpose' }

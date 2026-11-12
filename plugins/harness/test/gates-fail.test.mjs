@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
-/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
 const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 function decide(box, cwd, command, env = {}) {

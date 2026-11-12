@@ -13,7 +13,7 @@
  *
  * The real hook, real settings files, real git repositories. The one thing
  * stood in for is who owns the root-owned file: see
- * `gates-sandboxed-hook.mjs`.
+ * `gates-root-owned.mjs`.
  */
 
 import { test } from 'node:test'
@@ -24,7 +24,7 @@ import { basename, dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK, rootFile, writeRootFile } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
-/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
 const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 /** Hand the gates hook one Bash call and read its answer. The command itself is never run here. */

@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
-/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
 const GATES_HOOK = SANDBOXED_GATES_HOOK
 
 /** Hand the gates hook one Bash call, as Claude Code does in bypass mode, and read its answer. The command itself is not run. */

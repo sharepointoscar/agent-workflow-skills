@@ -13,7 +13,7 @@
  *
  * The real hook, real git repositories, real settings files. The one thing
  * stood in for is who owns the root-owned file: see
- * `gates-sandboxed-hook.mjs`. No production command is ever run here: the
+ * `gates-root-owned.mjs`. No production command is ever run here: the
  * hook is asked, and its answer is the result.
  */
 

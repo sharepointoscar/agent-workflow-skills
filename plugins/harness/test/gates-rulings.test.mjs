@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
-/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-sandboxed-hook.mjs`. */
+/** The hook itself, with the root-owned settings file looked for in the sandbox: see `gates-root-owned.mjs`. */
 const GATES_HOOK = SANDBOXED_GATES_HOOK
 /** How many hooks are asked at once. Each is its own process, as it is under Claude Code. */
 const AT_ONCE = 6
