@@ -13,10 +13,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile, softenedIn } from '../lib/gates/root-settings.mjs'
+import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile, softenedIn, systemOwner } from '../lib/gates/root-settings.mjs'
 import { REGISTERED_GATES_HOOK, SANDBOXED_GATES_HOOK, registeredDecision, writeRootFile } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -267,4 +267,32 @@ test('nothing an agent can set moves the root-owned file: the hook as registered
   // `HARNESS_HOME` moves the person-wide file and nothing else: `harness.json` in the folder it names is not the root-owned file.
   const moved = { ...env, HARNESS_HOME: dirname(planted) }
   for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command, { env: moved, args }).decision, asSet[command], `${command}: unchanged with HARNESS_HOME on the planted folder`)
+})
+
+test('what stands at the path has to be a file of its own: a named pipe there is not opened, so nothing waits on it, and a second name for a file this account owns is still this account\'s file', (t) => {
+  const { base, file } = rootOwned(t)
+
+  // A named pipe where the file should be. Nobody ever writes to it: a hook that opened it to read would wait until it was stopped.
+  rmSync(file)
+  const made = spawnSync('mkfifo', [file], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const began = Date.now()
+  ignored(readRootSettings(file, ROOT_OWNS), file, /is not a regular file/, 'a named pipe where the file should be')
+  assert.ok(Date.now() - began < 2000, 'and it is told apart without being opened')
+
+  // A second name (a hard link) for a file kept somewhere this account can write. It is one file under two names, so who owns
+  // it and who can write it is the same under both. The folder is said to be root's; the file is asked of the system itself.
+  rmSync(file)
+  const mine = join(base, 'mine.json')
+  writeFileSync(mine, JSON.stringify({ gates: { 'pr-merge': 'off' } }))
+  chmodSync(mine, 0o644)
+  linkSync(mine, file)
+  const asTheSystemSays = (stats, asked) => (asked === file ? systemOwner(stats, asked) : ROOT_OWNS())
+  const linked = readRootSettings(file, asTheSystemSays)
+  // Run as root, the tests own the file as root does and can write it, which is the other reason it does not count.
+  ignored(linked, file, process.getuid() === 0 ? /can be written by the account this session runs as/ : new RegExp(`is owned by uid ${process.getuid()}, not by root`), "a second name for this account's own file")
+  // And a file that is read-only to everyone is still this account's to write back, so it does not count either.
+  chmodSync(mine, 0o444)
+  assert.equal(readRootSettings(file, asTheSystemSays).counts, false, 'made read-only, it is still not root\'s')
+  chmodSync(mine, 0o644)
 })
