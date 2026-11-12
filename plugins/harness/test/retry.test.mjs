@@ -14,10 +14,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { sandbox } from './helpers/sandbox.mjs'
-import { sandboxedHook } from './root-owned.mjs'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { codeOf, rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
 /** The retry hook as the tests start it: the function `hooks/retry.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
 const RETRY_HOOK = sandboxedHook('retry', ['lib', 'retry-hook.mjs'], 'retryHook')
@@ -473,4 +474,85 @@ test('the refusal says that every one of the failures had the same error, and th
   const single = strict.bash('ls /nonexistent').reason
   assert.ok(single.includes('Retry limit: 1 identical attempt at this command has failed in this session, and the limit is 1, so it is not tried again.\n'), single)
   assert.ok(!single.includes('same error'))
+})
+
+// #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: a person who has set a retry limit
+// can rely on it, because nothing an agent runs under their own account can raise it. How to test, steps 3 and 4.
+
+test('a person who finds the retry limit raised in the person-wide file still has the agent stopped at three, and the refusal names the ignored value and the root-owned file', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  settings(personFile(box), { retry: { limit: 5, backstop: 'off' } })
+  const session = claude(box, repo)
+
+  failing(session, 'ls /nonexistent', 3)
+  const fourth = session.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'stopped at three, not five')
+  assert.match(fourth.reason, /3 identical attempts .* the limit is 3/)
+  assert.ok(fourth.reason.includes(`${personFile(box)} sets "retry.limit" to 5. The person-wide settings can lower the limit, and never raise it or switch it off, so the limit stays at 3. ${softenedIn(rootFile(box), process.platform, 'retry')}`), fourth.reason)
+  assert.ok(fourth.reason.includes(`${personFile(box)} sets "retry.backstop" to "off". The person-wide settings can lower the backstop, and never raise it or switch it off, so the backstop stays at 10.`), 'switching the backstop off there is ignored and named too')
+  assert.match(fourth.reason, /Tell the person\./)
+
+  settings(personFile(box), { retry: { limit: 2 } })
+  const lowered = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000017' })
+  failing(lowered, 'ls /nonexistent', 2)
+  assert.match(lowered.bash('ls /nonexistent').reason, /2 identical attempts .* the limit is 2/, 'the person-wide file may still lower it')
+})
+
+test('a person who raised the retry limit in the root-owned file has the agent stopped there, and one who switched it off there has it stopped by nothing but the backstop', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  writeRootFile(box, { retry: { limit: 5 } })
+  const session = claude(box, repo)
+  failing(session, 'ls /nonexistent', 5)
+  const sixth = session.bash('ls /nonexistent')
+  assert.equal(sixth.refused, true, 'five failures are allowed, and the sixth attempt is refused')
+  assert.match(sixth.reason, /5 identical attempts at this command have failed in this session, and the limit is 5/)
+  assert.doesNotMatch(sixth.reason, /Tell the person/, 'a raise from the root-owned file is no mistake')
+
+  writeRootFile(box, { retry: { limit: 'off' } })
+  const off = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000018' })
+  failing(off, 'ls /nonexistent', 9)
+  const tenth = off.bash('ls /nonexistent')
+  assert.equal(tenth.refused, false, 'the limit is off: nine identical failures and the command still runs')
+  const stopped = off.bash('ls /nonexistent')
+  assert.equal(stopped.refused, true, 'until the backstop of ten')
+  assert.match(stopped.reason, /Retry backstop: this command has failed 10 times in a row/)
+
+  // A repository and the person can still lower what the root-owned file set.
+  writeRootFile(box, { retry: { limit: 5 } })
+  settings(repoFile(repo), { retry: { limit: 4 } })
+  const lowered = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000019' })
+  failing(lowered, 'ls /nonexistent', 4)
+  assert.match(lowered.bash('ls /nonexistent').reason, /4 identical attempts .* the limit is 4/, 'four is lower than the five the root-owned file set')
+  settings(repoFile(repo), { retry: { limit: 6 } })
+  failing(lowered, 'ls /nonexistent', 1)
+  const capped = lowered.bash('ls /nonexistent')
+  assert.match(capped.reason, /5 identical attempts .* the limit is 5/, 'six is higher, so five holds')
+  assert.ok(capped.reason.includes(`${repoFile(repo)} sets "retry.limit" to 6. A repository's settings can lower the limit, and never raise it or switch it off, so the limit stays at 5. ${softenedIn(rootFile(box), process.platform, 'retry')}`), capped.reason)
+})
+
+test('a root-owned file its group or others can write raises no limit: the agent is stopped at three, and the refusal names the file and why it was ignored', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  const file = writeRootFile(box, { retry: { limit: 'off', backstop: 'off' } })
+  chmodSync(file, 0o666)
+  const session = claude(box, repo)
+  failing(session, 'ls /nonexistent', 3)
+  const fourth = session.bash('ls /nonexistent')
+  assert.equal(fourth.refused, true, 'the limit stays at three')
+  assert.ok(fourth.reason.includes(`${file} can be written by its group or by others (mode 666), so it was ignored.`), fourth.reason)
+  assert.ok(fourth.reason.includes(file), 'and the file is among those settings are read from')
+
+  chmodSync(file, 0o644)
+  writeRootFile(box, { retry: { limit: 0 } })
+  const zero = claude(box, repo, { sessionId: 'cccccccc-0000-4000-8000-000000000020' })
+  failing(zero, 'ls /nonexistent', 3)
+  const named = zero.bash('ls /nonexistent')
+  assert.equal(named.refused, true, 'a value in the root-owned file that is not a limit leaves three')
+  assert.ok(named.reason.includes(`${file} sets "retry.limit" to 0, which is neither a whole number of 1 or more nor "off", so it was ignored.`), named.reason)
+})
+
+test('Claude Code starts the retry hook with the one fixed root-owned file: the script is the hook, the path, and one call', () => {
+  assert.deepEqual(codeOf(join(PLUGIN_ROOT, 'hooks', 'retry.mjs')), ["import { retryHook } from '../lib/retry-hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'retryHook(ROOT_SETTINGS_FILE)'])
 })
