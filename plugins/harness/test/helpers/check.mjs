@@ -119,8 +119,9 @@ let serial = 0
  * (`recordCall()`): approved, as a person's approval of that one call;
  * with nobody there, as the refusal Claude Code writes. `decided` puts
  * another `permissionDecision` on an approved call, as when the permission
- * mode let it through, and `decided: false` leaves the call out of the
- * transcript altogether. The id of the call is returned as `toolUseId`.
+ * mode let it through; `decided: null` writes the call with no
+ * `permissionDecision` at all, and `decided: false` leaves the call out of
+ * the transcript altogether. The id of the call is returned as `toolUseId`.
  */
 export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agentId = null, agentType = null, person = 'approves', hook = true, between = null, decided = undefined } = {}) {
   const toolUseId = `toolu_check_${process.pid}_${++serial}`
@@ -132,7 +133,7 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
     assert.equal(before.denied, null, `the hook refuses no check tool: ${before.denied}`)
     held = before.held
     if (held !== null && person !== 'approves') {
-      if (decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, decided: decided ?? DECIDED.NOBODY })
+      if (decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, decided: decided === undefined ? DECIDED.NOBODY : decided })
       return { text: null, isError: false, held, toolUseId }
     }
   }
@@ -145,7 +146,7 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
   assert.ok(response.result, `the call got a result, not a protocol error: ${JSON.stringify(response.error)}`)
   const text = response.result.content.map((part) => part.text).join('\n')
   const isError = response.result.isError === true
-  if (held !== null && decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, text, isError, decided: decided ?? DECIDED.PERSON_ONCE })
+  if (held !== null && decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, text, isError, decided: decided === undefined ? DECIDED.PERSON_ONCE : decided })
   return { text, isError, held, toolUseId }
 }
 

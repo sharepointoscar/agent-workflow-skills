@@ -12,11 +12,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { preToolUsePayload } from './helpers/state-server.mjs'
-import { CONTRACT, OTHER_SESSION, SESSION, Work, agreedCheck, callCheck, checkFile, readCheckFile, runCheckHook, transcriptOf } from './helpers/check.mjs'
+import { INITIALIZE, INITIALIZED, preToolUsePayload, serve } from './helpers/state-server.mjs'
+import { CHECK_SERVER, CONTRACT, DECIDED, OTHER_SESSION, SESSION, Work, agreedCheck, callCheck, catchUp, checkFile, readCheckFile, runCheckHook, transcriptOf } from './helpers/check.mjs'
 
 const TEST = CONTRACT.test_command
 const SUITE = CONTRACT.suite_command
@@ -30,6 +30,17 @@ function agreed(t, contract = CONTRACT) {
   const repo = box.repo('shop', 'feat/14-proof')
   agreedCheck(box, repo, contract)
   return { box, repo, work: new Work(box, repo) }
+}
+
+/**
+ * What an agent can type into Bash: the plugin's own check server, fed a call
+ * of `tool` that carries the id of a call the hook held and nobody approved.
+ * The hook's note of the held call is still on disk, so the server takes it.
+ */
+function replay(box, repo, tool, toolUseId, args = {}) {
+  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId } } }
+  const { answer } = serve(box, repo, [INITIALIZE, INITIALIZED, call], { server: CHECK_SERVER, env: { HARNESS_GIT_TIMEOUT_MS: '60000' } })
+  return answer(2).result.content.map((part) => part.text).join('\n')
 }
 
 /** The same, with everything a builder can do done and committed. */
@@ -183,6 +194,103 @@ test('a person can rely on an agreement not being written onto the disk behind t
     assert.match(held, /Only a person can change what is kept there/)
   }
   assert.equal(readCheckFile(box, 'shop', '14').agreed, null)
+})
+
+test('a person can rely on an agreement they never gave counting for nothing: an agree call held with nobody there and then replayed to the check server by hand is stored, yet show, Stop and verify each say it was not agreed by a person and why, and the person can still agree at the prompt', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+  const absent = callCheck(box, repo, 'agree', {}, { person: 'absent' })
+  assert.ok(absent.held, 'agree is held for a person')
+  assert.match(replay(box, repo, 'agree', absent.toolUseId), /Check agreed/, 'the server takes the note the hook left, as it did before')
+  assert.ok(readCheckFile(box, 'shop', '14').agreed, 'and stores the agreement: it is checked when it is read')
+
+  assert.equal(stateOf(box, repo), 'proposed')
+  const shown = callCheck(box, repo, 'show').text
+  assert.match(shown, /- Not agreed by a person: /)
+  assert.ok(shown.includes(`the transcript records the tool call ${absent.toolUseId} as refused`), shown)
+
+  const work = new Work(box, repo)
+  work.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run(SUITE)
+  work.commit()
+  const { sentBack } = work.stop(DONE)
+  assert.match(sentBack, /State: proposed/)
+  assert.match(sentBack, /The check is not agreed by a person: /)
+  const verifier = new Work(box, repo, { agentId: 'cccc000000000003', agentType: 'testing-reality-checker', prompt: 'verify the checks' })
+  verifier.run('node scripts/open-basket.mjs --items 2', { result: 'total 12.50' })
+  const verified = verifier.call('verify', { check: 'total-shown', result: 'pass', evidence: verifier.lastCall })
+  assert.equal(verified.isError, true, 'a check no person agreed to is not verified')
+  assert.match(verified.text, /is not agreed by a person: /)
+  assert.deepEqual(readCheckFile(box, 'shop', '14').verifications, [])
+
+  const proper = callCheck(box, repo, 'agree')
+  assert.ok(proper.held, 'agree is held for the person again')
+  assert.equal(proper.isError, false, proper.text)
+  assert.match(proper.text, /^Check agreed/)
+  assert.equal(readCheckFile(box, 'shop', '14').agreed.tool_use_id, proper.toolUseId)
+  assert.equal(stateOf(box, repo), 'needs_review', 'approved at the prompt, it counts')
+  assert.equal(work.stop(DONE).answer, null)
+})
+
+test('a person can rely on only their own approval of that one call counting as agreement: an agree call the permission mode or the classifier let through, one approved with a grant that is not for that one call, one with no record of who let it through, one the transcript does not hold, and an agreement that names no tool call or another one each leave the check proposed and say which', (t) => {
+  for (const [decided, why] of [
+    [DECIDED.MODE, 'as let through by the settings (the permission mode), not by a person at the prompt'],
+    [DECIDED.CLASSIFIER, 'as let through by the settings (the classifier), not by a person at the prompt'],
+    [DECIDED.ALWAYS, 'as approved by a person with grantScope "session", and only an approval of that one call (grantScope "once") counts'],
+    [DECIDED.NO_SCOPE, 'as approved by a person with no grantScope, and only an approval of that one call (grantScope "once") counts'],
+    [{ decision: 'accept', source: 'hook' }, 'as let through by "hook", not by a person at the prompt'],
+    [null, 'the transcript has no record of who let the tool call'],
+    [false, 'is not in the transcripts of the task'],
+  ]) {
+    const box = sandbox(t)
+    const repo = box.repo('shop', 'feat/14-proof')
+    assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+    const agreed = callCheck(box, repo, 'agree', {}, { decided })
+    assert.equal(agreed.isError, false, agreed.text)
+    assert.equal(stateOf(box, repo), 'proposed', JSON.stringify(decided))
+    const shown = callCheck(box, repo, 'show').text
+    assert.match(shown, /- Not agreed by a person: /, JSON.stringify(decided))
+    assert.ok(shown.includes(why), `${JSON.stringify(decided)}: ${shown.split('\n').find((line) => line.startsWith('- Not agreed')) ?? shown}`)
+    if (decided === false) assert.ok(shown.includes(agreed.toolUseId), 'it names the call')
+  }
+
+  // A stored agreement that names no tool call, as a file written by hand or by an older version has it, and one that names a call of another tool.
+  const { box, repo, work } = agreed(t)
+  const file = checkFile(box, 'shop', '14')
+  const stored = readCheckFile(box, 'shop', '14')
+  writeFileSync(file, JSON.stringify({ ...stored, agreed: { by: stored.agreed.by, session_id: stored.agreed.session_id, at: stored.agreed.at } }))
+  assert.equal(stateOf(box, repo), 'proposed')
+  assert.ok(callCheck(box, repo, 'show').text.includes('the agreement names no tool call, so no transcript can show that a person approved it'))
+  work.t.tool('Bash', { command: 'ls', description: 'list' }, { extra: { permissionDecision: DECIDED.PERSON_ONCE } })
+  work.say('listed')
+  const approvedBash = work.lastCall
+  writeFileSync(file, JSON.stringify({ ...stored, agreed: { ...stored.agreed, tool_use_id: approvedBash } }))
+  assert.equal(stateOf(box, repo), 'proposed', 'a person approved that call, but it was not the one that agreed')
+  assert.ok(callCheck(box, repo, 'show').text.includes(`the tool call it names, ${approvedBash}, is a call of "Bash", not of the agree or declare tool`))
+  writeFileSync(file, JSON.stringify(stored))
+  assert.equal(stateOf(box, repo), 'ready', 'and the agreement as the server stored it counts')
+})
+
+test('a person can rely on a blocked task starting over, and an agreed check being replaced, only when they approved it at the prompt: each declaration held with nobody there and replayed to the check server by hand is stored, yet counts as not agreed by a person', (t) => {
+  const { box, repo, work } = agreed(t)
+  work.edit('src/total.mjs').run(TEST, { ok: false })
+  assert.equal(stateOf(box, repo), 'blocked')
+  catchUp(box)
+  const restart = work.call('declare', CONTRACT, { person: 'absent' })
+  assert.match(restart.held ?? '', /start the check of issue #14 in shop over/)
+  assert.match(replay(box, repo, 'declare', restart.toolUseId, CONTRACT), /declared again/, 'the server starts it over from the note the hook left')
+  assert.equal(stateOf(box, repo), 'proposed')
+  assert.ok(callCheck(box, repo, 'show').text.includes(`the transcript records the tool call ${restart.toolUseId} as refused`))
+
+  const other = { ...CONTRACT, suite_command: 'npm run test:all' }
+  const replace = work.call('declare', other, { person: 'absent' })
+  assert.match(replace.held ?? '', /replace the check of issue #14 in shop/)
+  assert.match(replay(box, repo, 'declare', replace.toolUseId, other), /was replaced/)
+  assert.equal(readCheckFile(box, 'shop', '14').contract.suite_command, 'npm run test:all')
+  assert.equal(stateOf(box, repo), 'proposed')
+  assert.ok(callCheck(box, repo, 'show').text.includes(`the transcript records the tool call ${replace.toolUseId} as refused`))
+  work.run(TEST, { ok: false }).edit('src/total.mjs').run(TEST).run('npm run test:all')
+  assert.match(work.stop(DONE).sentBack, /The check is not agreed by a person: /)
 })
 
 test('a person is not told a task is done on a result that something in front of the command made up: a failing command, a shell function, an alias, a trap or a changed PATH put before the declared test or the suite leaves its result unknown, never a red run and never a pass', (t) => {
