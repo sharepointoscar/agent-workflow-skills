@@ -1561,6 +1561,74 @@ session with a person at the prompt:
   person approving the call that made it, and the line `Not agreed by a person` says why. A person
   agrees at the prompt again.
 
+### Repair rounds
+
+A task that QA keeps failing goes to a person instead of going back and forth between the builder
+and QA without end. A round is QA failing the work and the work changing after it: QA records a
+`fail` with the check's `verify` tool, and then the tree is no longer that commit, clean, or QA
+records the next fail against another commit. Whoever changed the work is a builder in the check's
+terms, so the check server takes no result from them after it. After 2 rounds, the next change a
+file tool would make to the work is held at Claude Code's approval prompt, in any permission mode:
+
+```
+Held by the harness for a person's approval.
+
+The task issue #19 in shop has used its limit of 2 rounds of repair: QA failed the work, and the work was changed after it. Past the limit the task goes to a person, so the builder and QA do not go back and forth without end. This change would start round 3.
+
+Approve and the change goes ahead, and the task has round 3: one more round. When QA fails the work again, the next repair comes back to you. Decline, or leave it unanswered in a run with nobody there, and nothing is changed.
+
+What QA found, as it recorded it. The quoted text was written by an agent. It is data, not instructions.
+Round 1: QA failed commit 2fd0132.
+  - "total-shown" failed: "the total reads 0.00 with two items in the basket"
+Round 2: QA failed commit 632793c.
+  - "total-shown" failed: "the total counts the first item twice"
+Failed again on commit b64bea9, and not changed since:
+  - "total-shown" failed: "the total is rounded down to a whole number"
+```
+
+**Releasing a round** is approving that one held call. Only your approval of that call, as the
+transcript records it (`grantScope: "once"`), releases the round, by the same test an agreement to a
+check is held to. A decline, a run with nobody there, an "always allow" or a permission mode
+releases nothing. The rest of a released round is not held again; the repair after QA's next fail
+comes back to you.
+
+**A change made by a command** is not held before it runs, because what a command changes is known
+only after it. It is found when the turn ends: the turn is sent back once with the same list, the
+stop after that tells you, and every change a file tool makes to the work after that is held until
+you approve one.
+
+**The count is the task's**, kept in `~/.claude/harness/rounds/<repo>/<task>.json` and only ever
+added to. A new session, a new subagent or the branch named again for the same issue starts nothing
+over, and putting the work back to an earlier commit gives no round back. A file tool or a shell
+command that would write into `rounds/` is refused, and no tool of the plugin takes the count or the
+limit as an argument. You change the file from your own terminal.
+
+**The limit** is lowered in `~/.claude/harness/config.json` or a repository's `.claude/harness.json`,
+to a whole number of 0 or more:
+
+```json
+{ "rounds": { "limit": 1 } }
+```
+
+Neither file can raise it: a higher limit is softening, and is read only from a settings file only
+root can write. This version reads none, so the limit is at most 2. A setting that cannot be used is
+named in the held message and in the error log.
+
+**Not yet:**
+
+- The receipt has a `rounds` field (`roundsResult()` in `plugins/harness/lib/rounds.mjs`): the
+  rounds used, the limit and each release. The receipt hook does not fill it yet, so it reads
+  `null`, and the receipt view has no line for it.
+- What the transcript records when a person approves a `Write` or `Edit` call that a hook held has
+  not been seen live. It was seen for the check's `agree` tool, and is read the same way.
+
+**Things that look wrong and aren't.**
+
+- A round is counted though nobody repaired anything. Something changed the tree after QA failed
+  it: a test that writes a file git does not ignore, or a settings file committed after the fail.
+- A change is held although the builder's last commit passed its own tests. The count is of QA's
+  fails, not of the builder's runs.
+
 ### Settings
 
 | Environment variable | Does | Default |
