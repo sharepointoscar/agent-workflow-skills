@@ -109,13 +109,12 @@ function beforeCheckTool(input) {
 /**
  * The check that `record` took the place of, when its stored agreement came
  * with that declaration, a start over or a replacement, and does not count:
- * the call it names is a `declare` call, or it was stamped at the moment the
- * check it replaced was put aside. `null` otherwise.
+ * the call it names is a `declare` call. `null` otherwise.
  */
 function overWithoutPerson(record, agreement) {
   const previous = record.replaced?.at(-1)
   if (!record.agreed || agreement.counts || !previous) return null
-  return agreement.tool === DECLARE_TOOL || record.agreed.at === previous.replaced_at ? previous : null
+  return agreement.tool === DECLARE_TOOL ? previous : null
 }
 
 /** The contract a `declare` call holds, or `null` when the server would refuse it. */
