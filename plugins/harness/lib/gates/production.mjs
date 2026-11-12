@@ -70,7 +70,9 @@
  * from the pinned commit, not on the checkout's own, and only a `.gitignore`
  * that commit holds can make a file not count: see `uncommittedAsPinned`. A
  * checkout where git would run a clean or process filter on a committed file
- * cannot be compared to the pinned commit at all, and is held for a person.
+ * cannot be compared to the pinned commit at all, and is held for a person,
+ * and so is one where a file on disk is not byte for byte the committed one
+ * although git, converting it, reads it as that file.
  * What a script, a Makefile target or a CI job goes on to run is not seen;
  * list the command a person types.
  */
@@ -208,38 +210,60 @@ function statusFiles(listed) {
  */
 const READ_EVERY_FILE = ['core.fsmonitor=false', 'core.untrackedCache=false', 'core.ignoreStat=false', 'core.checkStat=default', 'core.trustctime=true', 'core.sparseCheckout=false', 'index.sparse=false'].flatMap((setting) => ['-c', setting])
 
-/** How many bytes of file names one `git check-attr` call is handed, well inside what a command line may hold. */
+/** How many bytes of file names one git call is handed, well inside what a command line may hold. */
 const NAMES_A_CALL_MAX = 64 * 1024
+
+/** How many files one git call is asked about, so what it says back stays well inside what the gate reads of it. */
+const FILES_A_CALL_MAX = 4096
+
+/** `files` in runs that each fit one git call. */
+function* callsOf(files) {
+  for (let start = 0; start < files.length; ) {
+    let end = start
+    for (let bytes = 0; end < files.length && end - start < FILES_A_CALL_MAX && (end === start || bytes + files[end].length < NAMES_A_CALL_MAX); end += 1) bytes += files[end].length + 1
+    yield files.slice(start, end)
+    start = end
+  }
+}
+
+/**
+ * Git's settings as git uses them, the last value set for each winning:
+ * the setting's name, in the case git gives it, to its value, or to `null`
+ * for a setting named with no value (which git reads as on). `ask` asks git
+ * on the gate's index.
+ */
+function settingsOn(ask) {
+  const last = new Map()
+  for (const entry of ask('config', '-z', '--list').split('\0')) {
+    const cut = entry.indexOf('\n')
+    if (entry !== '') last.set(cut === -1 ? entry : entry.slice(0, cut), cut === -1 ? null : entry.slice(cut + 1))
+  }
+  return last
+}
 
 /**
  * The first file the gate's index holds that git would run a clean or
  * process filter on, as `{ name, file }`, or `null` when there is none.
- * `ask` asks git on that index. A filter is a program the checkout's
- * attributes (`.git/info/attributes`, a `.gitattributes`, the file
- * `core.attributesFile` names) pick for a file and git's settings name
- * (`filter.<name>.clean` or `filter.<name>.process`, in the checkout's
- * settings or the person's own). Git hands it the file and compares what it
- * hands back, so it can make an edited file read as the committed one. Only
- * settings and attributes are read here: no filter is started.
+ * `ask` asks git on that index, and `settings` are git's (`settingsOn`). A
+ * filter is a program the checkout's attributes (`.git/info/attributes`, a
+ * `.gitattributes`, the file `core.attributesFile` names) pick for a file and
+ * git's settings name (`filter.<name>.clean` or `filter.<name>.process`, in
+ * the checkout's settings or the person's own). Git hands it the file and
+ * compares what it hands back, so it can make an edited file read as the
+ * committed one. Only settings and attributes are read here: no filter is
+ * started.
  */
-function filterOn(ask) {
-  // The last value set for a setting is the one git uses, and an empty one names no program.
-  const last = new Map()
-  for (const entry of ask('config', '-z', '--list').split('\0')) {
-    const cut = entry.indexOf('\n')
-    const key = cut === -1 ? entry : entry.slice(0, cut)
+function filterOn(ask, settings) {
+  // An empty value names no program.
+  const running = new Set()
+  for (const [key, value] of settings) {
     const driver = /^filter\.(.*)\.(?:clean|process)$/s.exec(key)
-    if (driver) last.set(key, { name: driver[1], runs: cut === -1 || entry.slice(cut + 1) !== '' })
+    if (driver && value !== '') running.add(driver[1])
   }
-  const running = new Set([...last.values()].filter((driver) => driver.runs).map((driver) => driver.name))
   if (running.size === 0) return null
-  const files = ask('ls-files', '-z').split('\0').filter(Boolean)
-  for (let start = 0; start < files.length; ) {
-    let end = start
-    for (let bytes = 0; end < files.length && (end === start || bytes + files[end].length < NAMES_A_CALL_MAX); end += 1) bytes += files[end].length + 1
-    const said = ask('check-attr', '-z', 'filter', '--', ...files.slice(start, end)).split('\0')
+  for (const files of callsOf(ask('ls-files', '-z').split('\0').filter(Boolean))) {
+    const said = ask('check-attr', '-z', 'filter', '--', ...files).split('\0')
     for (let i = 0; i + 2 < said.length; i += 3) if (running.has(said[i + 2])) return { name: said[i + 2], file: said[i] }
-    start = end
   }
   return null
 }
@@ -247,19 +271,71 @@ function filterOn(ask) {
 /** Why a checkout where git would run a filter on a committed file cannot be judged (Bear's ruling, 2026-11-12). */
 const usesFilters = ({ name, file }) => `the checkout uses filters: git would run ${named(`filter.${name}`)} on ${named(file)}, a file the pinned commit holds, and a filter can hand git the committed bytes for a file that was edited, so it cannot be compared to the pinned commit. A checkout that uses filters (one with Git LFS does) does not meet a pin, and a person decides`
 
+/** The attributes that have git convert a file's bytes on their way in and out, short of a filter. */
+const CONVERTING = ['ident', 'working-tree-encoding', 'text', 'eol', 'crlf']
+
+/** A boolean setting git reads as off. */
+const OFF = new Set(['false', 'no', 'off', '0', ''])
+
+/**
+ * The first file the gate's index holds whose bytes on disk are not the
+ * bytes the commit holds, as `{ file, how }`, or `null` when every file is
+ * byte for byte the committed one. Asked only once git, on that index, has
+ * found nothing changed: a file it then finds different is one git converts
+ * (`ident` folds `$Id: … $` back, `text`, `eol`, `crlf` and `core.autocrlf`
+ * turn line endings back, `working-tree-encoding` reads another encoding),
+ * so an edit can hide in what the conversion undoes. `how` is what git is
+ * told to convert it with: the attributes set on it, and `core.autocrlf` and
+ * `core.eol` when they are set. Every committed file is read again for this,
+ * as it is, with no conversion; links and submodules hold no bytes of their
+ * own and are left out.
+ */
+function convertedOn(ask, settings) {
+  for (const files of callsOf(ask('ls-files', '-z').split('\0').filter(Boolean))) {
+    const committed = new Map()
+    for (const entry of ask('--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...files).split('\0')) {
+      const listed = /^(100644|100755) ([0-9a-f]+) 0\t(.*)$/s.exec(entry)
+      if (listed) committed.set(listed[3], listed[2])
+    }
+    const plain = [...committed.keys()]
+    if (plain.length === 0) continue
+    const onDisk = ask('hash-object', '--no-filters', '--', ...plain).split('\n')
+    const file = plain.find((name, i) => onDisk[i] !== committed.get(name))
+    if (file === undefined) continue
+    const said = ask('check-attr', '-z', ...CONVERTING, '--', file).split('\0')
+    const how = []
+    for (let i = 0; i + 2 < said.length; i += 3) {
+      const [attribute, value] = [said[i + 1], said[i + 2]]
+      if (value === 'set') how.push(attribute)
+      else if (value === 'unset') how.push(`-${attribute}`)
+      else if (value !== 'unspecified') how.push(`${attribute}=${value}`)
+    }
+    const autocrlf = settings.get('core.autocrlf')
+    if (autocrlf === null || (autocrlf !== undefined && !OFF.has(autocrlf.toLowerCase()))) how.push(autocrlf === null ? 'core.autocrlf' : `core.autocrlf=${autocrlf}`)
+    if (settings.has('core.eol')) how.push(`core.eol=${settings.get('core.eol')}`)
+    return { file, how }
+  }
+  return null
+}
+
+/** Why a checkout with a file git converts back to the committed one cannot be judged (the orchestrator, under Bear's ruling of 2026-11-12). */
+const converts = ({ file, how }) => `the checkout converts files: ${named(file)} on disk is not the bytes the pinned commit holds, yet git reads it as the committed file, because it is told to convert it (${how.length > 0 ? how.map(named).join(', ') : 'by something the gate cannot name'}). A conversion can undo an edit, so it cannot be compared to the pinned commit. A checkout git converts files in (line endings, \`ident\`, \`working-tree-encoding\`) does not meet a pin, and a person decides.`
+
 /**
  * The files in the work tree at `root` that are not as the commit of
  * `branch` has them, judged on an index the gate builds from that commit
- * (Bear's ruling, 2026-11-11), as `{ files, filtered }`. `offRemote` then
+ * (Bear's ruling, 2026-11-11), as `{ files, cannot }`. `offRemote` then
  * holds that commit to the one the pinned remote has, so when a pinned
  * command runs it is the pinned commit. `null` when the branch holds no
  * commit: `offRemote` says so.
  *
- * No filter takes part (Bear's ruling, 2026-11-12). When git would run a
- * clean or process filter on a file the commit holds, the tree is not
- * compared at all: `filtered` is that filter and file (see `filterOn`),
- * `files` is empty, and no filter is started. `filtered` is `null`
- * otherwise, and then git starts no filter on any file it compares.
+ * Nothing git is told to do with a file's bytes takes part (Bear's ruling,
+ * 2026-11-12). When git would run a clean or process filter on a file the
+ * commit holds, the tree is not compared at all and no filter is started
+ * (see `filterOn`). When git finds nothing changed but a file on disk is not
+ * byte for byte the committed one, git converted it back (see
+ * `convertedOn`). Either way `cannot` says why the tree cannot be compared to
+ * the commit, and `files` is empty. `cannot` is `null` otherwise.
  *
  * The checkout's own index is not asked. Git can be told there to skip a
  * file (`--skip-worktree`), to take it as unchanged (`--assume-unchanged`),
@@ -288,14 +364,17 @@ function uncommittedAsPinned(root, branch) {
       return said
     }
     ask('read-tree', commit)
-    const filtered = filterOn(ask)
-    if (filtered !== null) return { files: [], filtered }
+    const settings = settingsOn(ask)
+    const filtered = filterOn(ask, settings)
+    if (filtered !== null) return { files: [], cannot: usesFilters(filtered) }
     const files = statusFiles(ask('status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'))
     const entries = (listed) => listed.split('\0').filter(Boolean)
     files.push(...entries(ask('ls-files', '-z', '--others', '--directory', '--exclude-per-directory=.gitignore')))
     // A `.gitignore` nobody committed that hides what is beside it, or itself. One inside an ignored folder is folded into it.
     files.push(...entries(ask('ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-per-directory=.gitignore', '--', ':(glob)**/.gitignore')).filter((entry) => !entry.endsWith('/')))
-    return { files: [...new Set(files)], filtered: null }
+    if (files.length > 0) return { files: [...new Set(files)], cannot: null }
+    const converted = convertedOn(ask, settings)
+    return { files: [], cannot: converted === null ? null : converts(converted) }
   } catch (error) {
     if (error instanceof Unsure) throw error
     throw new Unsure(`the gate could not build an index of its own from ${shown(commit)} to judge the tree on (${error.message}).`)
@@ -505,10 +584,10 @@ function obstacle(root, repos, pins, elsewhere = undefined) {
     const before = refusal ?? replaced(root, pin)
     if (before) return before
     const tree = uncommittedAsPinned(root, branch)
-    // A tree that cannot be compared is held, but only once the remote has been asked: a filter cannot soften a refusal into a hold.
-    const off = (tree?.filtered ? null : notCommitted(root, tree?.files ?? null)) ?? offRemote(root, branch, pin, pins.file)
-    if (off || !tree?.filtered) return off
-    throw new Unsure(usesFilters(tree.filtered))
+    // A tree that cannot be compared is held, but only once the remote has been asked: neither a filter nor a conversion can soften a refusal into a hold.
+    const off = (tree?.cannot ? null : notCommitted(root, tree?.files ?? null)) ?? offRemote(root, branch, pin, pins.file)
+    if (off || !tree?.cannot) return off
+    throw new Unsure(tree.cannot)
   }
   const off = offDefault(root, branch) ?? notCommitted(root)
   if (off) return off
