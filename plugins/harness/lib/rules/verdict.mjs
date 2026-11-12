@@ -25,8 +25,8 @@ import { RULES, ruleModes } from './catalog.mjs'
  * were read from, so that text can say which files to look in.
  */
 export function judge(findings, cwd) {
-  const { config, problems: fromFiles, files } = readConfig(cwd)
-  const { modes, problems: fromRules } = ruleModes(config)
+  const { own, problems: fromFiles, files } = readConfig(cwd)
+  const { modes, problems: fromRules } = ruleModes(own, files)
   for (const problem of fromRules) logError('rules', new Error(problem), { files })
   const checked = findings.filter((finding) => !finding.unchecked)
   return {

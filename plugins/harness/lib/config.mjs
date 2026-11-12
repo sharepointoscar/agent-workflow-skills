@@ -1,11 +1,13 @@
 /**
  * The harness settings a person wrote, for the place a session is working in.
  *
- * Two files, both optional. `<harness home>/config.json` holds everywhere.
- * `<repo root>/.claude/harness.json` holds for one repository and wins over
- * the first key by key. Each top-level key belongs to one concern, which
- * reads and checks its own part: `rules` today, `retry`, `gates` and `check`
- * as those are built.
+ * Two files, both optional. `<harness home>/config.json` is the person's, and
+ * holds everywhere. `<repo root>/.claude/harness.json` holds for one
+ * repository. Each top-level key belongs to one concern, which reads and
+ * checks its own part: `rules` today, `retry`, `gates` and `check` as those
+ * are built. A repository's file is written by whoever works in it, an agent
+ * included, so a concern lets it only tighten what the person set: for that
+ * the loader gives each file's own values as well as the two merged.
  *
  * A file that is missing is not a problem. A file that is there and wrong is
  * never silent: it is ignored whole, so what it meant to set stays at its
@@ -86,9 +88,13 @@ function merge(base, over) {
 /**
  * The settings for `cwd`, with what was wrong with the files.
  *
- * Returns `{ config, problems, files }`. `config` is the merged plain object;
- * `problems` is one sentence per file that was ignored, already written to the
- * error log; `files` is what `configFiles` returns. A hook that refuses or
+ * Returns `{ config, own, problems, files }`. `config` is the two files
+ * merged, the repository's over the person's key by key: what they say, not
+ * what holds where a repository may only tighten. `own` is `{ person, repo }`,
+ * each file's object as it is, `null` for a file that is missing or ignored;
+ * a concern that lets a repository only tighten (every rule: `ruleModes`)
+ * judges from `own`. `problems` is one sentence per file that was ignored,
+ * already written to the error log; `files` is what `configFiles` returns. A hook that refuses or
  * warns puts `problems` in what it tells the agent, so that a rule nobody
  * meant to be on is explained where it bites.
  *
@@ -98,17 +104,22 @@ function merge(base, over) {
 export function readConfig(cwd) {
   const files = configFiles(cwd)
   let config = {}
+  const own = { person: null, repo: null }
   const problems = []
-  for (const file of [files.person, files.repo]) {
+  for (const which of ['person', 'repo']) {
+    const file = files[which]
     if (!file) continue
     const { value, problem } = readFile(file)
     if (problem) {
       problems.push(problem)
       logError('config', new Error(problem), { file })
     }
-    if (value) config = merge(config, value)
+    if (value) {
+      own[which] = merge({}, value)
+      config = merge(config, value)
+    }
   }
-  return { config, problems, files }
+  return { config, own, problems, files }
 }
 
 /**

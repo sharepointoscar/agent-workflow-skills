@@ -12,6 +12,8 @@
  *   { "rules": { "git-add-all": "warn" } }
  */
 
+import { tildify } from '../home.mjs'
+
 export const RULES = {
   'git-add-all': {
     text: 'Files are added by explicit path. `git add .`, `git add -A`, `git add --all`, `git add -u`, `git add *` and `git commit -a` are refused.',
@@ -46,42 +48,67 @@ export const STRICTNESS = { off: 0, warn: 1, block: 2 }
 const quoted = (names) => names.map((name) => `"${name}"`).join(', ')
 
 /**
- * The mode of every rule, from the merged settings `loadConfig` returns.
+ * The mode of every rule, from each settings file's own values, as
+ * `readConfig` returns them in `own`: `{ person, repo }`. `files` names the
+ * two files, for the sentences.
  *
- * Returns `{ modes, problems }`. `modes` has every rule in the catalog. A
- * setting that cannot be used never changes a mode: a mode that is not one of
- * the three, a name no rule has, or a `rules` that is not an object leaves the
- * rule at its default and adds a sentence to `problems`. A mistyped `off`
- * would otherwise look to the person exactly like a rule that works.
- *
- * A rule's old name (`OLD_NAMES`) sets its mode as its name does. Settings
- * that give one rule two modes, under its old name and its new one, hold it
- * to the stricter, and say so in `problems`.
+ * Returns `{ modes, problems }`. `modes` has every rule in the catalog. The
+ * person's file sets a rule's mode, softer or stricter than its default. The
+ * repository's file may only make a mode stricter: a softer one there is
+ * ignored and named in `problems`, since that file is written by whoever
+ * works in the repository, an agent included.
  */
-export function ruleModes(config) {
+export function ruleModes({ person = null, repo = null } = {}, files = {}) {
   const modes = Object.fromEntries(Object.keys(RULES).map((name) => [name, DEFAULT_MODE]))
   const problems = []
-  const setUnder = {} // rule → the name its mode was set under
-  const settings = config?.rules
-  if (settings === undefined) return { modes, problems }
+  const fromPerson = readModes(person?.rules, modes, problems)
+  const fromRepo = readModes(repo?.rules, { ...modes }, problems)
+  for (const [rule, { mode, name }] of Object.entries(fromRepo)) {
+    if (STRICTNESS[mode] >= STRICTNESS[modes[rule]]) {
+      modes[rule] = mode
+      continue
+    }
+    const held = Object.hasOwn(fromPerson, rule) ? `the mode ${files.person ? tildify(files.person) : 'the person-wide settings'} gives it` : 'its default'
+    problems.push(`The repository settings file ${files.repo ? tildify(files.repo) : ''} sets the rule "${name}" to "${mode}", which is softer than "${modes[rule]}", ${held}, and a repository may only make a rule stricter, so it stays at "${modes[rule]}". Only the person-wide settings${files.person ? `, ${tildify(files.person)},` : ''} may soften a rule.`)
+  }
+  return { modes, problems }
+}
+
+/**
+ * The modes one settings file's `rules` gives, into `modes`, as
+ * `{ rule: { mode, name } }` for each rule it sets, `name` being the name it
+ * was set under.
+ *
+ * A setting that cannot be used never changes a mode: a mode that is not one
+ * of the three, a name no rule has, or a `rules` that is not an object leaves
+ * the rule where it was and adds a sentence to `problems`. A mistyped `off`
+ * would otherwise look to the person exactly like a rule that works.
+ *
+ * A rule's old name (`OLD_NAMES`) sets its mode as its name does. A file that
+ * gives one rule two modes, under its old name and its new one, holds it to
+ * the stricter, and says so in `problems`.
+ */
+function readModes(settings, modes, problems) {
+  const set = {}
+  if (settings === undefined) return set
 
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
     problems.push(`"rules" in the harness settings must be an object that gives a rule's name a mode, so it was ignored and every rule is at its default, "${DEFAULT_MODE}".`)
-    return { modes, problems }
+    return set
   }
   for (const [name, mode] of Object.entries(settings)) {
     const rule = Object.hasOwn(OLD_NAMES, name) ? OLD_NAMES[name] : name
     if (!Object.hasOwn(RULES, rule)) problems.push(`The harness settings give a mode to a rule "${name}" that does not exist, so that setting does nothing. The rules are ${quoted(Object.keys(RULES))}.`)
     else if (!MODES.includes(mode)) problems.push(`The harness settings give the rule "${name}" the mode ${JSON.stringify(mode)}, which is not one of ${quoted(MODES.slice(0, -1))} or "${MODES.at(-1)}", so it stays at "${DEFAULT_MODE}".`)
-    else if (Object.hasOwn(setUnder, rule) && mode !== modes[rule]) {
-      const stricter = STRICTNESS[mode] > STRICTNESS[modes[rule]] ? mode : modes[rule]
-      const [first, second] = [[setUnder[rule], modes[rule]], [name, mode]]
-      problems.push(`The harness settings give the rule "${rule}" two modes, ${JSON.stringify(first[1])} under "${first[0]}" and ${JSON.stringify(second[1])} under "${second[0]}", so the stricter, "${stricter}", holds.`)
+    else if (Object.hasOwn(set, rule) && mode !== set[rule].mode) {
+      const stricter = STRICTNESS[mode] > STRICTNESS[set[rule].mode] ? mode : set[rule].mode
+      problems.push(`The harness settings give the rule "${rule}" two modes, ${JSON.stringify(set[rule].mode)} under "${set[rule].name}" and ${JSON.stringify(mode)} under "${name}", so the stricter, "${stricter}", holds.`)
+      set[rule] = { mode: stricter, name: stricter === mode ? name : set[rule].name }
       modes[rule] = stricter
     } else {
-      setUnder[rule] = name
+      set[rule] = { mode, name }
       modes[rule] = mode
     }
   }
-  return { modes, problems }
+  return set
 }
