@@ -325,3 +325,35 @@ test("everything committed means every file as the pinned commit has it: a new f
   dirty('the submodule at another commit than the one recorded')
 })
 
+test("nothing in the hook's environment that sends git to another repository or another set of settings makes a forged checkout pass: its own git directory, its index, how far up git looks, and settings that rewrite the pinned address", (t) => {
+  const box = sandbox(t)
+  const { repo, origin } = pinned(box)
+  const forged = join(box.root, 'forged')
+  box.git(box.root, 'clone', '-q', origin, forged)
+  const tip = unreviewed(box, forged)
+  assert.equal(decide(box, forged, DEPLOY).refused, true, 'the forged checkout is refused to begin with')
+
+  // A remote the account made, which holds the unreviewed commit as `main`, for a rule to send the pinned address to.
+  const fake = join(box.root, 'fake-origin.git')
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', fake)
+  box.git(forged, 'push', '-q', fake, 'main')
+  const settings = join(box.root, 'planted.gitconfig')
+  write(settings, `[url "${fake}"]\n\tinsteadOf = ${origin}\n`)
+
+  const environments = {
+    'GIT_DIR on the genuine clone': { GIT_DIR: join(repo, '.git') },
+    'GIT_INDEX_FILE on the genuine index': { GIT_INDEX_FILE: join(repo, '.git', 'index') },
+    'GIT_CEILING_DIRECTORIES above the checkout': { GIT_CEILING_DIRECTORIES: box.root },
+    'GIT_CONFIG_GLOBAL with a rule that rewrites the pinned address': { GIT_CONFIG_GLOBAL: settings },
+    'GIT_CONFIG_COUNT with the same rule': { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${fake}.insteadOf`, GIT_CONFIG_VALUE_0: origin },
+    'GIT_CONFIG_PARAMETERS with the same rule': { GIT_CONFIG_PARAMETERS: `'url.${fake}.insteadOf=${origin}'` },
+  }
+  for (const [what, env] of Object.entries(environments)) {
+    const answer = decide(box, forged, DEPLOY, env)
+    assert.equal(answer.silent, false, `${what}: the command is not let through`)
+    assert.equal(answer.refused, true, `${what}: ${answer.reason}`)
+  }
+  // The rule in the environment does what it was written to do: git itself now answers for the pinned address with the unreviewed commit.
+  const rewritten = spawnSync('git', ['ls-remote', origin, 'refs/heads/main'], { cwd: forged, env: { ...box.env, GIT_CONFIG_GLOBAL: settings }, encoding: 'utf8' })
+  assert.equal(rewritten.stdout.slice(0, 40), tip, 'git, asked directly with that rule, gives the unreviewed commit')
+})
