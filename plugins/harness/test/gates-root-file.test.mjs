@@ -17,7 +17,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { ROOT_SETTINGS_FILE, readRootSettings, rootSettingsFile, softenedIn } from '../lib/gates/root-settings.mjs'
-import { REGISTERED_GATES_HOOK, SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
+import { REGISTERED_GATES_HOOK, SANDBOXED_GATES_HOOK, registeredDecision, writeRootFile } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
 /** Hand `hook` one Bash call and read its answer: `ask`, `deny`, or `null` when it says nothing. The command itself is never run. */
@@ -232,14 +232,21 @@ test('nothing an agent can set moves the root-owned file: the hook as registered
   const repo = box.repo('shop', 'feat/x')
   const soft = { 'pr-merge': 'off', 'issue-close': 'off', 'pr-create': 'off', 'terraform-destroy': 'off', 'kubectl-delete-namespace': 'off' }
   const commands = ['gh pr merge 1', 'gh issue close 1', 'gh pr create --fill', 'terraform destroy', 'kubectl delete ns shop']
+  const gateOf = Object.fromEntries(commands.map((command, i) => [command, Object.keys(soft)[i]]))
 
   // The control. A file that switches five gates off, where the sandboxed hook takes the root-owned file to be: there it works.
   const planted = writeRootFile(box, { gates: soft })
   for (const command of commands) assert.equal(ask(SANDBOXED_GATES_HOOK, box, repo, command).decision, null, `${command}: off when this file is the root-owned one`)
 
-  // The hook as registered reads this machine's own root-owned file and no other. These five gates are expected to be as they ship
-  // there: a machine whose own file softens one of them fails here, and should.
-  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command).decision, 'ask', `${command}: held as shipped`)
+  // The hook as registered reads this machine's own root-owned file and no other, so each gate is expected as that file sets it:
+  // as it ships (`ask`) wherever there is no such file, and as the owner of the machine set it where there is one. The planted
+  // file is never what decides. What "as that file sets it" means is shown here on files in the sandbox.
+  assert.equal(registeredDecision('pr-merge', readRootSettings(planted, ROOT_OWNS)), null, 'a file that counts and sets `off` is followed')
+  assert.equal(registeredDecision('pr-merge', readRootSettings(writeRootFile(box, { gates: { 'pr-merge': 'block' } }), ROOT_OWNS)), 'deny', 'and so is one that sets `block`')
+  assert.equal(registeredDecision('pr-merge', readRootSettings(writeRootFile(box, { gates: soft }), () => ({ uid: 501, writable: true }))), 'ask', 'a file that does not count leaves the gate as it ships')
+  assert.equal(registeredDecision('pr-merge', readRootSettings(null)), 'ask', 'and so does a system with no such file')
+  const asSet = Object.fromEntries(commands.map((command) => [command, registeredDecision(gateOf[command])]))
+  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command).decision, asSet[command], `${command}: as this machine's own file sets it, which is as shipped when there is none`)
 
   // Now everything an agent could set says the planted file is the one: variables, arguments, and keys in the files it can write.
   const env = { ...box.env }
@@ -252,12 +259,12 @@ test('nothing an agent can set moves the root-owned file: the hook as registered
 
   for (const command of commands) {
     const answer = ask(REGISTERED_GATES_HOOK, box, repo, command, { env, args })
-    assert.equal(answer.decision, 'ask', `${command}: still held`)
-    assert.ok(answer.reason.includes(softenedIn(ROOT_SETTINGS_FILE)), `${command}: the prompt names the one fixed place, or says the system has none: ${answer.reason}`)
+    assert.equal(answer.decision, asSet[command], `${command}: still as this machine's own file sets it`)
+    if (asSet[command] !== null) assert.ok(answer.reason.includes(softenedIn(ROOT_SETTINGS_FILE)), `${command}: the prompt names the one fixed place, or says the system has none: ${answer.reason}`)
     assert.ok(!answer.reason.includes(`softened only in ${planted}`), `${command}: and never the planted file`)
   }
 
   // `HARNESS_HOME` moves the person-wide file and nothing else: `harness.json` in the folder it names is not the root-owned file.
   const moved = { ...env, HARNESS_HOME: dirname(planted) }
-  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command, { env: moved, args }).decision, 'ask', `${command}: still held with HARNESS_HOME on the planted folder`)
+  for (const command of commands) assert.equal(ask(REGISTERED_GATES_HOOK, box, repo, command, { env: moved, args }).decision, asSet[command], `${command}: unchanged with HARNESS_HOME on the planted folder`)
 })
