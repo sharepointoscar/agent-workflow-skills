@@ -8,7 +8,7 @@
  * made up.
  */
 
-import { CHECKS_MAX, CHECK_TEXT_MAX, COMMAND_MAX, DECLARED_IS_DATA, FILES_MAX, RefusedContract, SHOW_TOOL, TOOL_PREFIX, UnreadableCheck, AGREE_TOOL, DECLARE_TOOL, checkContract, checkPath, contractLines, declareCheck, readCheck } from './check.mjs'
+import { CHECKS_MAX, CHECK_TEXT_MAX, COMMAND_MAX, DECLARED_IS_DATA, FILES_MAX, RefusedContract, SHOW_TOOL, TOOL_PREFIX, UnreadableCheck, AGREE_TOOL, DECLARE_TOOL, agreeCheck, checkContract, checkPath, contractLines, declareCheck, readCheck } from './check.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { taskLabel } from './state.mjs'
@@ -47,6 +47,11 @@ export const CHECK_TOOLS = [
       required: ['test_command', 'suite_command', 'files', 'checks'],
       additionalProperties: false,
     },
+  },
+  {
+    name: 'agree',
+    description: `Ask the person to agree to the check that was declared for this task. The call is held at their approval prompt with the check in front of them: only their approval there agrees to it, and with nobody there to answer it stays a proposal. It takes no arguments: who agreed is never something an agent says.`,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'show',
@@ -122,6 +127,20 @@ function declareFor(caller, args) {
   return { text: `Check declared for ${label} in ${ctx.name}. It is proposed, not agreed: "done" is refused until a person agrees to it. ${HOW_TO_AGREE}.`, isError: false }
 }
 
+/** Record that a person agreed, when the hook held this call at their prompt and they approved the contract that is still there. */
+function agreeFor(caller) {
+  const where = whereFor(caller, 'agree')
+  const { ctx, label, file } = where
+  const record = readFor(where, 'agree')
+  if (!record) throw new Refusal(`No check is declared for ${label} in ${ctx.name}, so there is nothing to agree to. Declare it with the ${DECLARE_TOOL} tool first.`)
+  if (record.agreed) return { text: `The check of ${label} in ${ctx.name} was already agreed (${record.agreed.by}, ${record.agreed.at}): nothing changed.`, isError: false }
+  if (caller.held !== 'agree' || typeof caller.digest !== 'string') throw new Refusal(`Only a person agrees to a check, at the approval prompt this call is held at, and this call was not held there. Nothing was agreed. Call the ${AGREE_TOOL} tool again.`)
+  const { outcome } = agreeCheck(file, caller.digest, caller)
+  if (outcome === 'changed') throw new Refusal(`The check of ${label} in ${ctx.name} changed since the person was shown it, so their approval was for another check. Nothing was agreed. Call the ${AGREE_TOOL} tool again, and they are shown the check as it is now.`)
+  if (outcome !== 'agreed') throw new Refusal(`The check of ${label} in ${ctx.name} changed while it was being agreed. Nothing was agreed. Call the ${AGREE_TOOL} tool again.`)
+  return { text: `Check agreed for ${label} in ${ctx.name}, by a person at the approval prompt. An agent can no longer change it.`, isError: false }
+}
+
 function showFor(caller) {
   const where = whereFor(caller, 'show')
   const record = readFor(where, 'show')
@@ -129,7 +148,7 @@ function showFor(caller) {
   return { text: [`Check of ${where.label} in ${where.ctx.name}, state: ${record.agreed ? 'ready' : 'proposed'}`, DECLARED_IS_DATA, '', ...contractLines(record.contract)].join('\n'), isError: false }
 }
 
-const CARRY_OUT = { declare: declareFor, show: showFor }
+const CARRY_OUT = { declare: declareFor, agree: agreeFor, show: showFor }
 
 /** Carry out one call of a check tool: `{ text, isError }`. */
 export function callCheckTool(tool, args, meta) {
