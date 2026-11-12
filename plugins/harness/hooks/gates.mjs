@@ -36,21 +36,6 @@
  * plugin is repaired or disabled.
  */
 
-import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
-import { findingsFor } from '../lib/gates/judge.mjs'
-import { ownSettingsWrite } from '../lib/gates/own-settings.mjs'
-import { Settings } from '../lib/gates/settings.mjs'
-import { COMMAND_NOT_RUN, FILE_NOT_WRITTEN, answerFor } from '../lib/gates/verdict.mjs'
+import { gatesHook } from '../lib/gates/hook.mjs'
 
-guard('gates', (input) => {
-  const cwd = input.cwd ?? process.cwd()
-  const settings = new Settings()
-  const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
-  const { decision, reason } =
-    typeof line === 'string'
-      ? answerFor(findingsFor(line, cwd, settings), settings, COMMAND_NOT_RUN)
-      : answerFor(ownSettingsWrite(input.tool_name, input.tool_input, cwd), settings, FILE_NOT_WRITTEN)
-  if (decision === 'deny') return denyToolCall(reason)
-  if (decision === 'ask') return askToolCall(reason)
-  return pass()
-})
+gatesHook()

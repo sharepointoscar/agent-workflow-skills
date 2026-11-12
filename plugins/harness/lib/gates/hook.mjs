@@ -1,0 +1,30 @@
+/**
+ * The gates hook, as a function: `hooks/gates.mjs` is this and nothing else.
+ * What the hook is for, and which way it fails, is said there.
+ *
+ * It is a function so that the tests can start the same hook with the one
+ * thing a test cannot have for real handed in. Nothing here reads an
+ * environment variable or an argument of the process.
+ */
+
+import { askToolCall, denyToolCall, guard, pass } from '../hook.mjs'
+import { findingsFor } from './judge.mjs'
+import { ownSettingsWrite } from './own-settings.mjs'
+import { Settings } from './settings.mjs'
+import { COMMAND_NOT_RUN, FILE_NOT_WRITTEN, answerFor } from './verdict.mjs'
+
+/** Read one tool call from stdin, answer it, and exit 0. */
+export function gatesHook() {
+  guard('gates', (input) => {
+    const cwd = input.cwd ?? process.cwd()
+    const settings = new Settings()
+    const line = input.tool_name === 'Bash' ? input.tool_input?.command : null
+    const { decision, reason } =
+      typeof line === 'string'
+        ? answerFor(findingsFor(line, cwd, settings), settings, COMMAND_NOT_RUN)
+        : answerFor(ownSettingsWrite(input.tool_name, input.tool_input, cwd), settings, FILE_NOT_WRITTEN)
+    if (decision === 'deny') return denyToolCall(reason)
+    if (decision === 'ask') return askToolCall(reason)
+    return pass()
+  })
+}
