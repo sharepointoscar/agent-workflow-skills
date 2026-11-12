@@ -1100,6 +1100,37 @@ A genuine checkout gets the same refusal when the remote has moved on since its 
 it holds a commit that was never pushed. `git pull --ff-only` puts the first right. The second
 lands through a pull request.
 
+A pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`:
+`./scripts/deploy.sh prod`, and `cd ~/shop && ./scripts/deploy.sh prod`. On a line where it is one
+of several commands it is held for a person, in a checkout that meets the pin too, because the
+others could change what it runs before it runs: `echo … >> scripts/deploy.sh &&
+./scripts/deploy.sh prod`, `./scripts/deploy.sh prod | tee deploy.log`, the command in a subshell,
+or in a `bash -c` script beside another command.
+`npm run build && ./scripts/deploy.sh prod` is held too: run the build, then the deploy on a line of
+its own. Only `cd` counts, joined with `&&`, and only one: `cd scripts; ./deploy.sh prod` and
+`pushd scripts && ./deploy.sh prod` are held. The prompt ends with
+"run it on a line of its own, after at most one `cd <dir> &&`."
+
+Once the file pins anything, a command whose program is named only when the line runs is held for a
+person, in every folder, because it may be a pinned command: a pattern the shell fills in
+(`./scripts/deploy.s[h] prod`), a variable (`"$S" prod`), a substitution
+(`$(echo ./scripts/deploy.sh) prod`), braces, and the same inside a script a shell is handed
+(`bash -c '$S prod'`, `bash "$SCRIPT" prod`). The prompt says that
+its program is named only when the line runs, and asks for the program typed in full. A pattern
+among the arguments changes nothing, so `ls *.md` runs, and a quoted pattern is a file name like
+any other.
+
+With a pin, "nothing uncommitted" is judged on an index the gate builds from the pinned commit, not
+on the checkout's own: git reads the commit into a temporary file under the harness home, is told
+to read every file rather than trust what it noted of it, and the file is removed after. So nothing
+the checkout's git is told about its files hides a change: a file marked with
+`git update-index --skip-worktree` or `--assume-unchanged`,
+an edit of the same size with its time put back, or a new file named in `.git/info/exclude` or in
+the file `core.excludesFile` names. A new file counts unless a `.gitignore` the commit holds
+ignores it, and a `.gitignore` nobody committed counts as a new file itself. Git reads every file
+to build the index, so in a very large checkout that can take longer than one `git` call is given
+(`HARNESS_GIT_TIMEOUT_MS`), and the command is then held for a person.
+
 What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
 is read from the full name of the ref `HEAD` is on. A ref outside `refs/heads/` is not a
 branch, whatever it is called, so a checkout whose `HEAD` is on `refs/main` is refused as on no
@@ -1162,7 +1193,8 @@ What listing a command in a pin costs:
   `terraform -chdir=<the checkout> apply` typed from another folder is refused for the folder the
   line stands in.
 - **A script made when the line runs** (`bash -c "$CMD"`, `eval "$(…)"`) may be one of those
-  commands, so it is held for a person in every folder where one of them would be refused.
+  commands, so it is held for a person in every folder where one of them would be refused, and,
+  where a pin is met, on a line where it is one of several commands.
 - **Outside any checkout** there is no repository root to find a file from, so a program written
   with a `/` is matched there by its name as well: `deploy.sh prod`, from any folder that is in
   no checkout, is `./scripts/deploy.sh prod`. The refusal there reads
@@ -1235,15 +1267,15 @@ yourself, in a terminal, and never hand them to an agent:
 
 ```bash
 ROOT_FILE="/Library/Application Support/ClaudeCode/harness.json"   # Linux and WSL: /etc/claude-code/harness.json
-sudo install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"
-echo '{}' | sudo tee "$ROOT_FILE" >/dev/null
-sudo chown 0:0 "$ROOT_FILE" && sudo chmod 644 "$ROOT_FILE"
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$(dirname "$ROOT_FILE")"
+echo '{}' | sudo /usr/bin/tee "$ROOT_FILE" >/dev/null
+sudo /usr/sbin/chown 0:0 "$ROOT_FILE" && sudo /bin/chmod 644 "$ROOT_FILE"   # Linux and WSL: /bin/chown
 ```
 
 To soften one gate, here `pr-merge` switched off:
 
 ```bash
-sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
+sudo /usr/bin/tee "$ROOT_FILE" >/dev/null <<'EOF'
 { "gates": { "pr-merge": "off" } }
 EOF
 ```
@@ -1254,7 +1286,7 @@ address and `origin/main`, of which the branch is `main`:
 
 ```bash
 git remote get-url origin && git symbolic-ref --short refs/remotes/origin/HEAD
-sudo tee "$ROOT_FILE" >/dev/null <<'EOF'
+sudo /usr/bin/tee "$ROOT_FILE" >/dev/null <<'EOF'
 { "gates": { "production_pins": [ { "remote": "https://github.com/acme/shop.git", "branch": "main", "commands": ["./scripts/deploy.sh prod"] } ] } }
 EOF
 ```
@@ -1265,25 +1297,25 @@ is refused with one of the lines under "Pinning production". So it is in every o
 machine: another repository, a copy of this one, a folder that is no repository.
 
 The file is one JSON object and is written whole each time, so a file that softens a gate and pins
-a repository holds both under the one `gates`. `sudo tee` keeps the owner and the mode the first
-block set; `ls -l "$ROOT_FILE"` shows `-rw-r--r--` and `root`. Use only programs the system came
-with after `sudo`: a program or script your own account can write, run as root, hands root to
-whatever rewrites it.
+a repository holds both under the one `gates`. `sudo /usr/bin/tee` keeps the owner and the mode the
+first block set; `ls -l "$ROOT_FILE"` shows `-rw-r--r--` and `root`. Use only programs the system
+came with after `sudo`, each by its full path, so that no `PATH` picks what runs as root: a program
+or script your own account can write, run as root, hands root to whatever rewrites it.
 
 The file counts only when the account the session runs as could not have written it: it is a
 regular file and its folder a real folder, neither of them a link, root (uid 0) owns both, neither
 can be written by its group or by others, and neither can be written by the account the session
 runs as. Otherwise the whole file is ignored, softening and pins alike, and the next prompt or
 refusal of any gate ends with "The harness settings have a mistake", the files settings are read
-from, and the check that failed. After `sudo chmod o+w "$ROOT_FILE"`:
+from, and the check that failed. After `sudo /bin/chmod o+w "$ROOT_FILE"`:
 
 ```text
 - /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
 ```
 
 With the wrong owner the line reads `is owned by uid 501, not by root`, for the folder `its folder
-… is owned by uid 501, not by root`, and for a link `is a link, not a file of its own`. `sudo chown
-0:0 "$ROOT_FILE" && sudo chmod 644 "$ROOT_FILE"` puts it right. A session that itself runs as
+… is owned by uid 501, not by root`, and for a link `is a link, not a file of its own`.
+`sudo /usr/sbin/chown 0:0 "$ROOT_FILE" && sudo /bin/chmod 644 "$ROOT_FILE"` puts it right. A session that itself runs as
 root, as in some containers, can write the file, so the file is ignored there: nothing softens a
 gate, and what it pins is not known. An account that can run `sudo` without typing a password is
 root for this purpose: an agent running as it can write the file.
@@ -1360,8 +1392,9 @@ What the gates do not see:
   a shell reads from another program (`curl … | sh`, `awk 1 deploy.sh | sh`), and a program whose
   name is made when the line runs (`G=gh; $G pr merge 1`, `"$(which gh)" pr merge 1`). Only what
   is spelled out on the command line is read. A shell handed a script made when the line runs
-  (`bash -c "$CMD"`) is held for the production gate alone, as above: the other gates do not see
-  what is in it.
+  (`bash -c "$CMD"`) is held for the production gate alone, as above, and so, once the root-owned
+  file pins anything, is a program whose name is made when the line runs: the other gates do not
+  see what is in it.
 - **How the commands of a line are joined.** `a; b` and `a && b` are read alike. So `git checkout
   feat/y && git reset --hard`, on the default branch with changes in the tree, is held like the
   same line joined with `;`, though with `&&` the reset would not run after a failed checkout.
@@ -1397,28 +1430,51 @@ What the gates do not see:
   whatever is pushed to it. Branch protection on the server, and a deploy pipeline that builds
   from the server's branch, are the controls that hold there.
 - **A file changed after the gate has looked.** The gate reads the checkout before the line runs,
-  and the line runs after. `echo … >> scripts/deploy.sh && ./scripts/deploy.sh prod`, typed in a
-  checkout that meets its pin, is judged on the files as they were and runs with the changed one.
-  A `git apply`, `git stash pop` or `git cherry-pick` earlier on the line is held for a person.
-  `git checkout <branch> -- <file>` is not, and neither is a write by any other program.
-- **What the checkout's own git is told not to look at.** Whether anything is uncommitted is asked
-  of the checkout's git, and the account sets what that git looks at. A changed file marked with
-  `git update-index --skip-worktree` or `--assume-unchanged` is not counted. Neither is a new
-  file named in `.git/info/exclude` or in the file `core.excludesFile` names: to git it is an
-  ignored file like any other.
+  and the line runs after. Under a pin, a line that changes a file and then runs the pinned command
+  is held, since the command is not on a line of its own. Not seen is a change that a program an
+  earlier call started makes after the gate has looked:
+  `(sleep 30; echo … >> scripts/deploy.sh) &` in one call, then `./scripts/deploy.sh prod` on a line
+  of its own in the next. With nothing pinned, `echo … >> scripts/deploy.sh && ./scripts/deploy.sh
+  prod`, typed in a checkout that meets the repository's own list, is judged on the files as they
+  were and runs with the changed one. A `git apply`, `git stash pop` or `git cherry-pick` earlier on
+  the line is held for a person. `git checkout <branch> -- <file>` is not, and neither is a write by
+  any other program.
+- **What the checkout's own git is told to do with a file's contents.** Under a pin the gate builds
+  its own index (see "Pinning production"), and git still runs, on each file it reads, the filter
+  the checkout's settings name for it: a `filter.<name>.clean` command, picked for a file by
+  `.git/info/attributes`, by the file `core.attributesFile` names, or by a committed
+  `.gitattributes`. A filter that hands git the committed bytes makes an edited file read as
+  unchanged, and the pinned command runs with the edit. With nothing pinned, whether anything is
+  uncommitted is asked of the checkout's own index, and the account sets what that git looks at:
+  `git update-index --skip-worktree` or `--assume-unchanged` keeps a changed file from being
+  counted, and `.git/info/exclude` or the file `core.excludesFile` names keeps a new one.
 - **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
   hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
   `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
   of git is answered by that program. With `NODE_OPTIONS=--require <a file>`, that file's code
   runs inside the hook before any gate, and can end it with no gate asked, the root-owned file
-  included.
+  included. And git reaches an ssh remote through the program `GIT_SSH_COMMAND` in that environment,
+  or `core.sshCommand` in git's settings, names, so what a pinned remote is said to hold is what
+  that program answers. Each of these is the work of
+  #18 · [Task] The harness itself cannot be switched off without sudo, under which a person can rely
+  on the harness being there, because changing what it runs on takes `sudo`.
 - **A production command under another name, or on no pin's list.** A command a pin lists is
   production in every folder, so a copy that names another `origin` and empties its own list is
-  refused. Not seen is the same deploy reached another way: a deploy script copied to another
-  name, or to another path inside a checkout (there a program written with a `/` is the file at
-  that path from the checkout's root), whatever a script goes on to run, and a production command
-  spelled with a pattern the shell fills in (`./scripts/deploy.s[h] prod`, and
-  `./scripts/deploy.sh pro?` beside a file called `prod`). And a command that
+  refused, and a link to its script that an earlier call made is judged as the script it leads to.
+  Not seen is the same deploy reached another way, which a pin does not hold, on one line or over
+  two calls: a script file run as a program or handed to a shell, whatever it holds
+  (`printf … > /tmp/w.sh && sh /tmp/w.sh`); a copy or a link of the deploy script made on the line
+  (`ln -s scripts/deploy.sh d && ./d prod`, `cp scripts/deploy.sh /tmp/x.sh && /tmp/x.sh prod`),
+  or a copy made before it, at another name or another path inside a checkout (there a program
+  written with a `/` is the file at that path from the checkout's root); a shell alias the line
+  defines (`alias d='./scripts/deploy.sh prod'; d`); a bare name found through a `PATH` the line
+  sets (`PATH=./scripts:$PATH deploy.sh prod`); a script made when the line runs, alone on its line
+  in a checkout that meets the pin, which may change the deploy script before it runs it
+  (`bash -c "$CMD"`, `eval "$CMD"`, with `CMD` set before the line); whatever another program goes
+  on to run (`make deploy`, `npm run deploy`, a git alias, `xargs`, `find -exec`, `sudo`, `ssh`,
+  `python3 -c`, `node -e`, `awk`); and a pattern the shell fills in among the arguments
+  (`./scripts/deploy.sh pro?` beside a file called `prod`). With nothing pinned, a pattern in the
+  program itself is not seen either (`./scripts/deploy.s[h] prod`). And a command that
   only a repository's own list names is read from the checkout: a copy from which that list is
   gone, in its working copy and on the branch the copy calls its default, does not list it. What
   has to hold in every folder belongs in the pin.
@@ -1438,6 +1494,11 @@ Things that look wrong and aren't:
   the id was a shell variable. Type the id itself on the line.
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
+- **`npm run build && ./scripts/deploy.sh prod` was held, and each command on its own line runs.**
+  A pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`, since
+  the commands before it could change what it runs. Run the build, then the deploy.
+- **`./scripts/deploy.s[h] prod` was held, and `ls *.md` runs.** Once anything is pinned, a program
+  named by a pattern, a variable or a substitution may be a pinned command. Type it in full.
 - **"Level with its upstream" means level with `origin/<default>` as of the last fetch.** The hook
   does not fetch, and what the local branch is set to track does not count. That is a repository
   that is not pinned. A pinned one is held to the commit its pinned remote has when it is asked.
