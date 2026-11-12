@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { transcriptOf } from './helpers/check.mjs'
-import { callGraph, editPayload, node, verified, worktree } from './helpers/graph.mjs'
+import { callGraph, editPayload, node, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox, stopPayload } from './helpers/sandbox.mjs'
 import { recordState } from './helpers/state-server.mjs'
 import { atTheLimit, edit, runRoundsHook } from './helpers/rounds.mjs'
@@ -71,6 +71,28 @@ test('a person can rely on work done on a detached HEAD being on the receipt of 
   const receipt = box.readReceipt('receipts/shop/19.json')
   assert.equal(receipt.tools.Edit, 4, `the build, both repairs and the change made with HEAD detached are all on it: ${JSON.stringify(receipt.tools)}`)
   assert.deepEqual(receiptErrors(box).map((entry) => entry.error), [], 'and the receipt hook left nothing unfiled')
+})
+
+test("a person can trust that a running task's files are changed only in its own checkout: a checkout filed under another task that renames its branch for the running task's issue is still refused, and the task's own checkout is not", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/6-shop')
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] }).isError, false)
+  const w13 = worktree(box, repo, 13)
+  const w14 = worktree(box, repo, 14)
+  for (const issue of [13, 14]) assert.equal(callGraph(box, repo, 'start', { node: issue }).isError, false)
+  // The first change by a file tool in each worktree files it under its issue, as a builder's first edit does.
+  for (const [dir, name] of [[w13, 'total'], [w14, 'basket']]) assert.equal(runRoundsHook(box, editPayload(box, { cwd: dir, path: join(dir, 'src', name, 'index.mjs') })).held, null)
+
+  box.git(w14, 'branch', '-m', 'fix/13-take-over')
+  const taken = tryEdit(box, { cwd: w14, tool: 'Edit', path: join(w14, 'src', 'total', 'index.mjs') })
+  assert.equal(taken.status, 0, taken.stderr)
+  assert.ok(taken.denied, `a branch named for issue 13 does not make issue 14's checkout #13's: ${taken.stdout}`)
+  assert.match(taken.denied, /is owned by #13 · "The total is shown", which is running/)
+
+  box.git(w13, 'branch', '-m', 'scratch')
+  const own = tryEdit(box, { cwd: w13, tool: 'Edit', path: join(w13, 'src', 'total', 'index.mjs') })
+  assert.equal(own.status, 0, own.stderr)
+  assert.equal(own.denied, null, `the checkout filed under issue 13 is still its own, whatever its branch is called: ${own.denied}`)
 })
 
 test('a person can see that a passed task needs review after its branch is renamed: a change made after the pass still shows, naming the file', (t) => {
