@@ -2071,3 +2071,58 @@ test('a person comparing two runs counts only what a person corrected: a tool ca
   assert.deepEqual(main.retries, [], 'and a refused call is no attempt')
   assert.match(box.command(repo, ['--offline']).stdout, /^- User prompts: 1, user corrections: 0$/m)
 })
+
+test('a person reading a receipt can tell how each agent came to be filed in it: by its own HARNESS-TASK line, its commits, its session\'s line or its directory, and under a host taken from the harness home', (t) => {
+  // Settled at the default, 2026-11-11. QA showed that a subagent whose brief
+  // names another repository is added to that repository's receipt with
+  // nothing marking it: work an agent only claims by a line could not be told
+  // from work seen in a checkout.
+  const filedIn = (box, receipt) => Object.fromEntries(box.readReceipt(receipt).agents.map((a) => [a.role, [a.filed_by, a.host_from]]))
+
+  // Its own line, for the subagent; its directory, for the session that sent it.
+  let box = sandbox(t)
+  let session = orchestrated(box, { brief: 'HARNESS-TASK acme/tools#7\n\nBuild the fix in the worktree.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+  ended(session.subagentStop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['own_line', null] }, "when the subagent stops: its own brief's line")
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['own_line', null] }, "and when its session stops")
+  assert.deepEqual(filedIn(box, 'receipts/shop/3.json'), { main: ['directory', null] }, 'the session is filed by the directory it worked in')
+  const shown = box.command(session.worktree, ['--offline'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /^- Filed by: own HARNESS-TASK line ×1$/m, 'the receipt view says so')
+  assert.match(box.command(session.shop, ['--offline']).stdout, /^- Filed by: directory ×1$/m)
+
+  // Its commits.
+  box = sandbox(t)
+  session = orchestrated(box, { brief: 'Build the fix in the tools worktree.', calls: (sub, { worktree }) => sub.bash(`git -C ${worktree} commit -q -m "fix: the total"`, { result: '' }) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { subagent: ['commits', null] }, 'where its commits landed')
+  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: commits ×1$/m)
+
+  // Its session's line, for a subagent with none of its own; that line is the session's own.
+  box = sandbox(t)
+  session = orchestrated(box, { sessionPrompt: 'HARNESS-TASK github.com/acme/tools#7\nBuild the fix from here.', brief: 'Look at the worktree and report.', calls: (sub, { worktree }) => sub.read(join(worktree, 'note.txt')) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/github.com/acme/tools/7.json'), { main: ['own_line', null], subagent: ['session_line', null] })
+  assert.match(box.command(session.worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1, session's HARNESS-TASK line ×1$/m)
+
+  // Its directory, with no line and no commit elsewhere.
+  box = sandbox(t)
+  session = orchestrated(box, { brief: 'Build the fix.', calls: (sub, { worktree }) => sub.bash(`git -C ${worktree} log --oneline -1`, { result: 'abc1234 chore: first commit' }) })
+  ended(session.subagentStop())
+  ended(session.stop())
+  assert.deepEqual(filedIn(box, 'receipts/shop/3.json'), { main: ['directory', null], subagent: ['directory', null] })
+  assert.match(box.command(session.shop, ['--offline']).stdout, /^- Filed by: directory ×2$/m)
+
+  // A line that names no host, from an agent in no checkout: filed under the one host the harness home holds the repository under.
+  box = sandbox(t)
+  const shop = box.repo('shop', 'feat/3-orchestrate')
+  const worktree = checkoutOf(box, 'tools-dot-com', 'https://github.com/acme/tools.git')
+  ended(shortSession(box, worktree, 'wt/7-fix', { sessionId: OTHER_SESSION }).stop())
+  ended(outside(box, shop, { line: 'HARNESS-TASK acme/tools#7' }).stop())
+  const byWhom = Object.fromEntries(box.readReceipt('receipts/github.com/acme/tools/7.json').agents.map((a) => [a.session_id, [a.filed_by, a.host_from]]))
+  assert.deepEqual(byWhom, { [OTHER_SESSION]: ['directory', null], [SESSION]: ['own_line', 'harness_home'] }, 'the agent seen in the checkout is told from the one that only named the repository')
+  assert.match(box.command(worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1, directory ×2; host taken from the harness home ×1$/m)
+})
