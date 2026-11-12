@@ -25,10 +25,11 @@
  * again for the same issue starts nothing over. No tool sets it, and no agent
  * may write into the folder (`hooks/rounds.mjs`).
  *
- * The limit is 2 rounds. A person's settings may lower it, in the
- * person-wide file or the repository's, as `{ "rounds": { "limit": 1 } }`,
- * and never raise it: a higher limit is softening, and is read only from a
- * settings file only root can write (`limitOf`).
+ * The limit is 2 rounds. The root-owned settings file
+ * (`lib/gates/root-settings.mjs`) may set it to any whole number of 0 or
+ * more. The person-wide file and the repository's may lower it, as
+ * `{ "rounds": { "limit": 1 } }`, and never raise it: an agent runs as the
+ * account that can write them, and a higher limit is softening (`limitOf`).
  */
 
 import { readFileSync } from 'node:fs'
@@ -37,6 +38,7 @@ import { AGREED_BY, UnreadableCheck, checkPath, readCheck } from './check.mjs'
 import { callRecordOf } from './check-evidence.mjs'
 import { personApproved } from './check-state.mjs'
 import { readConfig } from './config.mjs'
+import { readRootFile, softenedIn } from './gates/root-settings.mjs'
 import { git } from './git.mjs'
 import { harnessHome, tildify } from './home.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
@@ -225,22 +227,27 @@ export function withHold(record, hold, round, now) {
   return { ...record, holds, transcripts }
 }
 
+const NAMED = { root: 'the root-owned settings', person: 'the person-wide settings', repo: "the repository's settings" }
+const LOWERS = { person: 'The person-wide settings', repo: "A repository's settings" }
+
 /**
  * The limit for the settings `person` and `repo` (each file's own object, as
- * `readConfig` gives it, or `null`), and `root`, the settings from a file only
- * root can write, or `null` when none is read. Returns `{ limit, problems }`,
- * with `problems` each setting that was not used, as a sentence.
+ * `readConfig` gives it, or `null`), and `root`, the whole object of the
+ * root-owned settings file when it counts, or `null`. `files` names the files
+ * by the same keys, `files.root` the root-owned file's path, or `null` where
+ * the system has none. Returns `{ limit, problems }`, with `problems` each
+ * setting that was not used, as a sentence.
  *
- * The limit starts at `root`'s, else at 2. The person-wide and the
- * repository's settings may lower it, and never raise it: an agent can write
- * a repository's file, and a higher limit is softening.
+ * The limit starts at 2, and `root` may set it to any whole number of 0 or
+ * more. The person-wide and then the repository's settings may lower it, and
+ * never raise it: an agent can write both, and a higher limit is softening.
  */
 export function limitOf({ person = null, repo = null, root = null } = {}, files = {}) {
-  let limit = Number.isSafeInteger(root?.limit) && root.limit >= 0 ? root.limit : DEFAULT_LIMIT
+  let limit = DEFAULT_LIMIT
   const problems = []
-  for (const [which, settings] of [['person', person], ['repo', repo]]) {
+  for (const [which, settings] of [['root', root], ['person', person], ['repo', repo]]) {
     if (!isPlainObject(settings) || !Object.hasOwn(settings, 'rounds')) continue
-    const named = files[which] ? tildify(files[which]) : which === 'person' ? 'the person-wide settings' : "the repository's settings"
+    const named = files[which] ? tildify(files[which]) : NAMED[which]
     const rounds = settings.rounds
     if (!isPlainObject(rounds)) {
       problems.push(`"rounds" in ${named} must be an object such as { "limit": 1 }, so it was ignored.`)
@@ -250,17 +257,22 @@ export function limitOf({ person = null, repo = null, root = null } = {}, files 
     if (!Object.hasOwn(rounds, 'limit')) continue
     const asked = rounds.limit
     if (!Number.isSafeInteger(asked) || asked < 0) problems.push(`${named} sets "rounds.limit" to ${JSON.stringify(asked)}, which is not a whole number of 0 or more, so it was ignored.`)
-    else if (asked <= limit) limit = asked
-    else problems.push(`${named} sets "rounds.limit" to ${asked}. These settings can lower the limit and never raise it: a higher limit is read only from a settings file only root can write, and this version of the harness reads none, so the limit stays at ${limit}.`)
+    else if (which === 'root' || asked <= limit) limit = asked
+    else problems.push(`${named} sets "rounds.limit" to ${asked}. ${LOWERS[which]} can lower the limit and never raise it, so the limit stays at ${limit}. ${softenedIn(files.root ?? null, process.platform, 'rounds')}`)
   }
   return { limit, problems }
 }
 
-/** The limit for the place `cwd` is in, and the settings files that said something that was not used. */
-export function roundsLimit(cwd) {
-  const { own, problems, files } = readConfig(cwd)
-  const found = limitOf({ person: own.person, repo: own.repo, root: null }, files)
-  return { limit: found.limit, problems: [...problems, ...found.problems] }
+/**
+ * The limit for the place `cwd` is in, and the settings files that said
+ * something that was not used. `root` is the root-owned settings file as
+ * `readRootFile()` reads it; left out, none is read, and nothing raises the
+ * limit. With no `cwd` only the root-owned file is read.
+ */
+export function roundsLimit(cwd, root = readRootFile(null)) {
+  const { own, problems, files } = cwd ? readConfig(cwd) : { own: {}, problems: [], files: {} }
+  const found = limitOf({ person: own.person ?? null, repo: own.repo ?? null, root: root.counts ? root.settings : null }, { ...files, root: root.file })
+  return { limit: found.limit, problems: [...root.problems, ...problems, ...found.problems] }
 }
 
 /** The fails of the check of the task, or none when it has no check or the check cannot be read: the check hook says which. */
@@ -281,9 +293,9 @@ function checkFailures(home, ctx, task) {
  * to allow, it is kept with the round it belongs to, under the same lock.
  * `onUnreadable` is told when the file is there and not a record of rounds:
  * the rounds are then counted again from the check's fails, and written over
- * it.
+ * it. `root` is the root-owned settings file as `readRootFile()` reads it.
  */
-export function settleRounds({ ctx, task, transcriptPath = null, home = harnessHome(), hold = null, onUnreadable = () => {} }) {
+export function settleRounds({ ctx, task, transcriptPath = null, home = harnessHome(), root = readRootFile(null), hold = null, onUnreadable = () => {} }) {
   const file = roundsPath(home, ctx.name, task.key)
   const failures = checkFailures(home, ctx, task)
   // The file is read again under the lock before it is written: a damaged file is told of once for the call, not once for each read.
@@ -301,7 +313,7 @@ export function settleRounds({ ctx, task, transcriptPath = null, home = harnessH
   const stored = read()
   if (!stored.record && !stored.unreadable && !failures.length) return null
 
-  const { limit, problems } = roundsLimit(ctx.root)
+  const { limit, problems } = roundsLimit(ctx.root, root)
   const work = ({ record, unreadable }) => {
     const base = record ?? emptyRounds(ctx, task)
     const tree = pendingOf(base, failures).length && ctx.root ? workTreeOf(ctx.root) : null
@@ -329,12 +341,13 @@ export function settleRounds({ ctx, task, transcriptPath = null, home = harnessH
  * What a task's receipt stores of its rounds (`mergeReceipt()` in
  * `lib/receipt.mjs`): `{ schema, used, limit, releases, unreleased, held }`.
  * `held` is whether the task waits for a person. Read only: nothing is
- * written, and no lock is taken.
+ * written, and no lock is taken. `root` is the root-owned settings file as
+ * `readRootFile()` reads it, so the limit is the one the rounds hook holds.
  */
-export function roundsResult({ ctx, task, transcriptPath = null, home = harnessHome() }) {
+export function roundsResult({ ctx, task, transcriptPath = null, home = harnessHome(), root = readRootFile(null) }) {
   const stored = readRounds(roundsPath(home, ctx.name, task.key))
   const failures = checkFailures(home, ctx, task)
-  const { limit } = ctx.root ? roundsLimit(ctx.root) : { limit: DEFAULT_LIMIT }
+  const { limit } = roundsLimit(ctx.root, root)
   if (!stored && !failures.length) return { schema: RESULT_SCHEMA, used: 0, limit, releases: [], unreleased: [], held: false }
   const base = stored ?? emptyRounds(ctx, task)
   const tree = pendingOf(base, failures).length && ctx.root ? workTreeOf(ctx.root) : null

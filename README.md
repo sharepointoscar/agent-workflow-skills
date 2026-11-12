@@ -2006,9 +2006,18 @@ to a whole number of 0 or more:
 { "rounds": { "limit": 1 } }
 ```
 
-Neither file can raise it: a higher limit is softening, and is read only from a settings file only
-root can write. This version reads none, so the limit is at most 2. A setting that cannot be used is
-named in the held message and in the error log.
+Neither file can raise it: an agent runs as the account that can write both, and a higher limit is
+softening. It is raised only in the root-owned `harness.json` that "Changing a gate" under "Approval
+gates" describes, read through the same checks, as `{ "rounds": { "limit": 3 } }`. That file may set
+any whole number of 0 or more; the two files above may then only lower it. A raise in either of them
+is named in the held message, with the root-owned file:
+
+```text
+- ~/.claude/harness/config.json sets "rounds.limit" to 3. The person-wide settings can lower the limit and never raise it, so the limit stays at 2. The round limit is raised only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
+
+A setting that cannot be used, in any of the three files, is named in the held message and in the
+error log.
 
 The task's receipt keeps the rounds when a turn ends (`rounds`, from `roundsResult()` in
 `plugins/harness/lib/rounds.mjs`): the rounds used, the limit and each release. The receipt view

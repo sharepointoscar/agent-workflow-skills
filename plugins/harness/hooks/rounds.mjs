@@ -15,12 +15,15 @@
  * list, and the stop after that tells the person.
  *
  * A file tool or a shell command that would write where the rounds are kept
- * is refused: no agent sets the count.
+ * is refused: no agent sets the count. The limit is raised only in the
+ * root-owned settings file, `ROOT_SETTINGS_FILE`, a fixed path that no
+ * environment variable, argument or settings key moves.
  *
  * If the hook breaks, the call proceeds and the turn ends; the reason is one
  * line in `<harness home>/logs/errors.log`.
  */
 
 import { roundsHook } from '../lib/rounds-hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-roundsHook()
+roundsHook(ROOT_SETTINGS_FILE)
