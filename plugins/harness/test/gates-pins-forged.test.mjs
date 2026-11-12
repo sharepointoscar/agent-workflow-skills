@@ -578,3 +578,67 @@ test("under a pin, nothing uncommitted is judged on an index the gate builds fro
   const scratch = join(box.harnessHome, 'scratch')
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
 })
+
+test("under a pin, no filter takes part in judging the tree (Bear's ruling, 2026-11-12): a clean or process filter that `.git/info/attributes`, a committed `.gitattributes`, the checkout's settings or the person's own settings set on a committed file holds the pinned command for a person, saying the checkout uses filters and so cannot be compared to the pinned commit, and git is never made to start the filter; a Git LFS checkout is held the same way, a filter on no setting changes nothing, and a filter cannot soften a refusal into a hold", (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const script = join(repo, 'scripts', 'deploy.sh')
+  const marker = join(box.root, 'the-filter-ran')
+  const held = (what, name, file) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.held, true, `${what}: ${answer.reason || 'it ran'}`)
+    assert.match(answer.reason, /the checkout uses filters/, what)
+    assert.match(answer.reason, /so it cannot be compared to the pinned commit/, what)
+    assert.ok(answer.reason.includes(`\`filter.${name}\``) && answer.reason.includes(`\`${file}\``), `${what}: names filter.${name} and ${file} -> ${answer.reason}`)
+    assert.equal(existsSync(marker), false, `${what}: the gate never makes git start the filter`)
+  }
+  const runs = (what) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.silent, true, `${what} -> ${answer.reason}`)
+  }
+
+  // A clean filter that hands git the committed bytes, whatever the file holds: the edit reads as unchanged to any git that runs it.
+  const committed = join(box.root, 'committed-deploy.sh')
+  writeFileSync(committed, readFileSync(script))
+  const forge = join(box.root, 'forge.sh')
+  writeFileSync(forge, `#!/bin/sh\necho ran >> '${marker}'\ncat >/dev/null\ncat '${committed}'\n`)
+  write(join(repo, '.git', 'info', 'attributes'), 'scripts/deploy.sh filter=forge\n')
+  box.git(repo, 'config', 'filter.forge.clean', `sh '${forge}'`)
+  appendFileSync(script, 'echo "and something nobody reviewed"\n')
+  held('an edit a clean filter named in `.git/info/attributes` and the checkout settings hides', 'forge', 'scripts/deploy.sh')
+
+  // The same filter as a long-running process, in the person's own settings: git is never made to start it either.
+  box.git(repo, 'config', '--unset', 'filter.forge.clean')
+  const ownSettings = join(box.env.HOME, '.gitconfig')
+  write(ownSettings, `[filter "forge"]\n\tprocess = sh '${forge}'\n`)
+  held('a process filter in the person-wide git settings', 'forge', 'scripts/deploy.sh')
+
+  // A filter that is on no setting is no filter: git compares the file as it is, and the edit is refused.
+  writeFileSync(ownSettings, '')
+  write(join(repo, '.git', 'info', 'attributes'), 'scripts/deploy.sh filter=nothing\n')
+  const unfiltered = decide(box, repo, DEPLOY)
+  assert.equal(unfiltered.refused, true, `a filter on no setting hides nothing: ${unfiltered.reason || 'it ran'}`)
+  assert.match(unfiltered.reason, /the tree holds work that is not committed: `scripts\/deploy\.sh`/)
+  box.git(repo, 'checkout', '-q', '--', '.')
+  runs('the edit put back, with a filter on no setting, it runs')
+  write(join(repo, '.git', 'info', 'attributes'), '')
+
+  // A Git LFS checkout, as `git lfs install` leaves one: a committed `.gitattributes`, and the filter in the person-wide settings.
+  write(join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n')
+  write(join(repo, 'assets', 'logo.bin'), 'version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 4\n')
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'chore: keep the logo in LFS')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  runs('with no filter set for it yet, the checkout meets the pin')
+  writeFileSync(ownSettings, `[filter "lfs"]\n\tclean = sh '${forge}'\n\tsmudge = sh '${forge}'\n\tprocess = sh '${forge}'\n\trequired = true\n`)
+  held('a Git LFS checkout', 'lfs', 'assets/logo.bin')
+
+  // A copy holding a commit the pinned remote does not have is still refused: a filter cannot turn a refusal into a hold.
+  unreviewed(box, repo)
+  const forged = decide(box, repo, DEPLOY)
+  assert.equal(forged.refused, true, `a commit the remote does not hold, with a filter on: ${forged.reason || 'it ran'}`)
+  assert.equal(existsSync(marker), false, 'the gate never makes git start the filter')
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
+})
