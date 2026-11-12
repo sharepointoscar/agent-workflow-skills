@@ -1561,6 +1561,83 @@ session with a person at the prompt:
   person approving the call that made it, and the line `Not agreed by a person` says why. A person
   agrees at the prompt again.
 
+### The task graph
+
+A body of work with several tasks has a recorded shape: one file that shows every task, the files
+each one owns, which tasks depend on which, and which can run at once. Once a task passes, no agent
+reopens its files; only a failed task runs again, and a pass belongs to the commit it was verified
+on. The graph is kept outside the repository and outside the model, in
+`~/.claude/harness/graph/<host>/<owner>/<repo>/<task>.json`, by `servers/graph.mjs`, the third tool
+server the plugin ships, and `hooks/graph.mjs` enforces it. Type `/harness:graph` to print it, or
+`/harness:graph --json` for the file.
+
+An orchestrator drives it with these tools (`mcp__plugin_harness_graph__<tool>`). The body of work
+is the one the branch or the `HARNESS-TASK` line names, as for the state and the check, and the
+caller is the agent Claude Code names in the hook, never an argument.
+
+| Tool | What it does |
+|---|---|
+| `declare` | Every task: its issue, title, the files it owns (paths or patterns, as for a check), its label and the tasks it depends on. Two tasks never own the same file. Declared again, a task that has started keeps its files, its dependencies and its label, which is only made stricter. |
+| `show` | Every task with its state, and what can start now. |
+| `start` | A task whose dependencies have all passed is running from now. A failed task starts again with the feedback it failed with. |
+| `fail` | A running task failed, with the feedback it runs again with. The tasks that passed keep their commit and are not rerun. |
+| `label` | The kind of change a task makes, which decides the checks it needs before it passes. |
+| `review` | A second opinion, from an agent that neither built nor verified the work, on the commit the task is at. |
+| `pass` | A running task passed. Only when the check of its issue ([Proof of done](#proof-of-done)) is verified on the commit its branch is at with a clean tree, its diff stays inside its files, and every check its label requires is met. The commit is recorded. |
+| `reopen` | Held for a person: reopens a task that passed, with a reason it runs again with. |
+| `close` | Held for a person: closes the graph when the body of work is done. |
+
+**What a label requires.** The agent labels a change; a table written in the plugin
+(`lib/graph-labels.mjs`) decides what that unlocks, and no agent or argument changes it.
+
+| Label | For | Requires before the task passes |
+|---|---|---|
+| `docs` | documentation only | a verified check |
+| `code` | a change to code or tests | a verified check |
+| `security` | authentication, authorization, secrets, permissions or another trust boundary | a verified check and a second opinion |
+| `data` | stored data, a schema or a migration | a verified check and a second opinion |
+
+**The states, and what each one refuses.**
+
+| State | Means | An edit to its files |
+|---|---|---|
+| `waiting` | not started | goes ahead |
+| `running` | started, not passed or failed | goes ahead only in a checkout of a branch named for its issue; refused anywhere else |
+| `passed` | verified and recorded on a commit | refused, naming the task and its issue |
+| `needs_review` | passed, and a file it owns changed after that commit, or the commit is gone | refused; its check reruns on the commit it is at, and `pass` records it again. The earlier pass is kept |
+| `failed` | failed with feedback | goes ahead |
+| `reopened` | a person reopened it after it passed | goes ahead; it can start again |
+
+Which checkout holds the file decides, not where the agent works. A task that needs review holds back
+the tasks that depend on it. A task does not start while a running task of another graph in the
+same repository owns a file it owns. With no graph anywhere, the hook answers before it runs `git`
+and refuses nothing.
+
+**Only a person reopens a task or closes the graph.** `reopen` and `close` are held at Claude Code's
+approval prompt in any permission mode, naming the task, its issue and the commit it passed on, or
+the graph and its tasks. They count only when the transcript shows that a person approved that one
+call, by the rule an agreement to a check is held to: `decision` `accept`, a `source` that starts
+with `user` and is not `user_reject`, and `grantScope` `once`. It is read every time, never stored
+as approved. A closed graph refuses nothing, its record is kept, and the next `declare` starts a new
+one beside it. A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `graph` folder, and a Bash
+line that names it and could write, are held for a person the same way as the `check` folder.
+
+Approval of what cannot be undone (a merge, a close of an issue, a destroy, a pull request) is not
+part of the graph: see [Approval gates](#approval-gates).
+
+**Not yet seen in a live session.** The hold of `reopen` and `close` and the transcript line a
+person's approval of them leaves were tested with the transcript shape seen live for `agree`
+(2.1.311), not in a live session of their own.
+
+**Things that look wrong and aren't.**
+
+- An edit to a passed task's file through a script, a generator or `git checkout` goes ahead. The
+  hook reads only the writes a line spells out. The task then shows `needs_review`, naming the file.
+- A task stays `passed` after its branch was deleted. Its files are compared with the branch, and
+  with no branch nothing can be compared.
+- `show` says `Not closed` or that a reopen `does not count`. The transcript does not show a person
+  approving that call at the prompt, and the line says why. A person approves it again.
+
 ### Settings
 
 | Environment variable | Does | Default |
