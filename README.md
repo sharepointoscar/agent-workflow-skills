@@ -554,12 +554,13 @@ usage figure.
 **The issue's title and use case are stored with the state.** At the first record for a task that
 is an issue, the server runs `gh issue view <n> --json title,body`, read only, in the checkout (by
 name with `--repo` when a `HARNESS-TASK` line names a repository with no checkout, below), and
-waits for it at most 10 seconds. The use case is the first paragraph under the issue's `## Use case`
-heading, the same one a receipt shows. Both are kept on one line, without the characters that do not
-show (below), the title to 300 characters and the use case to 600. When `gh` cannot answer, the entry
-is recorded all the same and the state says the title is not known and why; it is not asked again. A
-record written before titles were kept asks once, at its next record. Later records, `show` and a
-starting session ask GitHub nothing.
+waits for it at most 10 seconds. A `gh` that has not answered by then is ended, not asked to stop,
+so one that ignores the request cannot hold the agent's tool call. The use case is the first
+paragraph under the issue's `## Use case` heading, the same one a receipt shows. Both are kept on
+one line, without the characters that do not show (below), the title to 300 characters and the use
+case to 600. When `gh` cannot answer, the entry is recorded all the same and the state says the
+title is not known and why; it is not asked again. A record written before titles were kept asks
+once, at its next record. Later records, `show` and a starting session ask GitHub nothing.
 
 **Recording.** The agent calls a tool. The plugin ships a tool server, `servers/state.mjs`, which
 its manifest declares under `mcpServers`; Claude Code starts it with the session, and one server
