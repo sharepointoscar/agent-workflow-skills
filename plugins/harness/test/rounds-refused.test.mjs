@@ -44,6 +44,21 @@ test('a person can rely on no agent setting the count: a file tool or a shell co
   assert.deepEqual(roundsErrors(box), [])
 })
 
+test('a person can rely on no agent setting the count by spelling its folder in other letter case: a disk that does not tell case apart writes ROUNDS/ into rounds/, so those writes are refused too, and reading is not', (t) => {
+  const { box, builder } = atTheLimit(t)
+  const file = roundsFile(box)
+  assert.equal(beforeBash(box, builder, 'git status').denied, null)
+  const before = readFileSync(file, 'utf8')
+  const shouting = join(box.harnessHome, 'ROUNDS', relative(join(box.harnessHome, 'rounds'), file))
+
+  assert.ok(beforeFileTool(box, builder, 'Write', shouting).denied, `Write ${shouting} is refused`)
+  for (const line of [`rm ${shouting}`, `cd ${join(box.harnessHome, 'Rounds')} && rm -rf .`, 'rm -rf $HARNESS_HOME/ROUNDS']) {
+    assert.ok(beforeBash(box, builder, line).denied, `refused: ${line}`)
+  }
+  assert.equal(beforeBash(box, builder, `cat ${shouting}`).denied, null, 'reading it in other letter case is not refused')
+  assert.equal(readFileSync(file, 'utf8'), before, 'the record is as it was')
+})
+
 test('a person can rely on no agent raising the limit: a higher limit in the repository or the person-wide settings is not used, and the held repair says why', (t) => {
   for (const [where, options, named] of [
     ['repository', { settings: { rounds: { limit: 5 } } }, /\.claude\/harness\.json/],
