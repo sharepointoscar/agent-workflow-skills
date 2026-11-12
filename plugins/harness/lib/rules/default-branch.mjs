@@ -218,8 +218,10 @@ function branchAfter(call, root, previous) {
  * `init.defaultBranch` names, `main`, `master`. So a repository started with
  * a plain `git init`, which git 2 puts on `master`, is held on `master`, and
  * an `init.defaultBranch` that names a branch the repository does not have
- * frees nothing. A repository with none of them has no commits yet, and its
- * default branch is the one `init.defaultBranch` names, else `main`.
+ * frees nothing. A repository with no commits at all has none of them yet:
+ * its default branch is the one it starts on, the branch its first commit
+ * will make. Anything else (commits on other branches only) falls back to the
+ * branch `init.defaultBranch` names, else `main`.
  */
 function readDefaultBranch(root) {
   const fromOrigin = git(root, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
@@ -229,8 +231,10 @@ function readDefaultBranch(root) {
   for (const name of ['main', 'master']) {
     if (isBranch(root, name)) return { name, source: `neither \`origin/HEAD\` nor \`init.defaultBranch\` names one the repository has, and of \`main\` and \`master\` it has \`${name}\`` }
   }
+  const startsOn = git(root, 'rev-list', '--all', '--max-count=1') === '' ? git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD') : null
+  if (startsOn) return { name: startsOn, source: `the repository has no commits yet, and \`${startsOn}\` is the branch it starts on` }
   if (fromConfig) return { name: fromConfig, source: '`init.defaultBranch` names it' }
-  return { name: 'main', source: 'neither `origin/HEAD` nor `init.defaultBranch` names one, and the repository has no `main` or `master` yet' }
+  return { name: 'main', source: 'neither `origin/HEAD` nor `init.defaultBranch` names one, and the repository has no `main` or `master`' }
 }
 
 const MOVE_ELSEWHERE = 'move to the branch this work belongs on, then run it there: `git switch <branch>`, or `git switch -c <new-branch>` to start one. Name the directory in the command if it was not read.'
