@@ -16,6 +16,10 @@
  *
  *   { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
  *
+ * The root-owned file is also the only one that pins a repository's
+ * production remote and branch (`pins.mjs`). A pin in either other file is
+ * not used, and said.
+ *
  * The same goes for taking something out of the repository's file: a gate it
  * made stricter, or a command on its production list. The working copy is
  * the agent's to edit, so the file is read twice, as it is on disk and as the
@@ -42,10 +46,11 @@ import { harnessHome, logError, tildify } from '../home.mjs'
 import { gitSilence } from '../rules/ask.mjs'
 import { readLine } from '../rules/shell.mjs'
 import { GATES, MODES, strictness } from './catalog.mjs'
+import { pinnedIn, pinsOf } from './pins.mjs'
 import { readRootSettings, softenedIn } from './root-settings.mjs'
 
 /** Keys under `gates` that are not the name of a gate. */
-const OTHER_KEYS = new Set(['production_commands'])
+const OTHER_KEYS = new Set(['production_commands', 'production_pins'])
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const modes = MODES.map((mode) => `\`${mode}\``).join(', ')
 
@@ -241,6 +246,8 @@ export function gateSettings(dir, committedOf = committedOrNothing, root = readR
   for (const [name, mode] of modesIn(root.gates, root.file, problems)) modes[name] = mode
   if (root.gates.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${root.file} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
   const softened = softenedIn(root.file)
+  problems.push(...pinsOf(root).problems)
+  const notAPin = (path) => `\`gates.production_pins\` in ${tildify(path)} is not used: ${pinnedIn(root.file)}.`
 
   const person = gatesIn(files.person, problems)
   for (const [name, mode] of modesIn(person, files.person, problems)) {
@@ -248,6 +255,7 @@ export function gateSettings(dir, committedOf = committedOrNothing, root = readR
     else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.person)}, which is softer than \`${modes[name]}\`. The person-wide file can make a gate stricter, never softer, so it was ignored. ${softened}`)
   }
   if (person.production_commands !== undefined) problems.push(`\`gates.production_commands\` in ${tildify(files.person)} is not used: production commands are listed per repository, in \`.claude/harness.json\`.`)
+  if (person.production_pins !== undefined) problems.push(notAPin(files.person))
 
   const repo = files.repo ? gatesIn(files.repo, problems) : {}
   for (const [name, mode] of modesIn(repo, files.repo, problems)) {
@@ -255,6 +263,7 @@ export function gateSettings(dir, committedOf = committedOrNothing, root = readR
     else if (strictness(mode) < strictness(modes[name])) problems.push(`\`gates.${name}\` is \`${mode}\` in ${tildify(files.repo)}, which is softer than \`${modes[name]}\`. A repository's file can make a gate stricter, never softer, so it was ignored. ${softened}`)
   }
   const production = files.repo ? productionIn(repo, files.repo, problems) : []
+  if (repo.production_pins !== undefined) problems.push(notAPin(files.repo))
 
   // What the default branch has committed counts as well, so a working copy cannot take a gate back or a command off the list.
   const committed = files.repo ? committedOf(rootOf(files.repo)) : null
@@ -310,6 +319,7 @@ export class Settings {
   #rootFile
   #ownerOf
   #root
+  #pins
 
   constructor(rootFile = null, ownerOf = undefined) {
     this.#rootFile = rootFile
@@ -319,6 +329,11 @@ export class Settings {
   /** The root-owned file, checked and read once. */
   get root() {
     return (this.#root ??= readRootSettings(this.#rootFile, this.#ownerOf))
+  }
+
+  /** What the root-owned file pins, as `pinsOf` gives it, with `file` the path of that file. */
+  get pins() {
+    return (this.#pins ??= { ...pinsOf(this.root), file: this.root.file })
   }
 
   /** What the default branch of the repository at `root` has committed, asked of git once. */

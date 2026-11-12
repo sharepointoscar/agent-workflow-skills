@@ -28,6 +28,16 @@
  * is looked up where the line stood before, and held if it is listed: the
  * branch it would deploy from is not known until the line has run.
  *
+ * Which branch is the default, and which remote holds it, is asked of the
+ * checkout itself, and a copy of a repository answers as it likes. Once the
+ * root-owned file pins a production remote and branch, the answer is taken
+ * from there instead: the command runs only in a checkout whose `origin` is
+ * a pinned remote, on the branch pinned for it and level with that branch.
+ * A checkout of a remote that is not pinned is refused, and so is one with no
+ * `origin`: see `pins.mjs` for why no repository is left out. When the
+ * root-owned file is there and cannot be relied on, what it pins is not
+ * known, and a command that would otherwise run is held for a person.
+ *
  * "Level" is judged against the default branch as the remote holds it and as
  * it was last fetched (`refs/remotes/origin/<default>`): the gate does not
  * fetch. The upstream the local branch is set to track is not what counts: it
@@ -46,6 +56,7 @@ import { git } from '../git.mjs'
 import { mayBe, oneWord } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
+import { remoteKey } from './pins.mjs'
 
 const GATE = 'production-deploy'
 /** How many uncommitted files a refusal names. The rest are counted. */
@@ -133,14 +144,16 @@ const named = (file) => {
   return `\`${plain.length > NAME_SHOWN_MAX ? `${plain.slice(0, NAME_SHOWN_MAX - 1)}…` : plain}\``
 }
 
-/** What stands in the way of a production command run in the repository at `root` now: a sentence, or `null` when nothing does. */
-function obstacle(root, repos) {
-  // The hook saw the change itself, so this is a refusal and not a question.
-  if (repos.repointed || repos.left(root).repointed) return 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it'
-  const branch = repos.branchAt(root)
-  if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
-    throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
-  }
+/** How far the branch `branch` of the repository at `root` is from `copy`, what a remote holds of it: `{ ahead, behind }`. Throws `Unsure` when git cannot say. */
+function apart(root, branch, copy) {
+  const counts = git(root, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...${copy}`)
+  const [ahead, behind] = (counts ?? '').split(/\s+/).map(Number)
+  if (!Number.isInteger(ahead) || !Number.isInteger(behind)) throw new Unsure(`git could not say how far \`${branch}\` is from \`${copy.slice('refs/remotes/'.length)}\`.`)
+  return { ahead, behind }
+}
+
+/** What keeps the repository at `root`, on `branch`, from being its default branch level with its remote, as the checkout itself has it. */
+function offDefault(root, branch) {
   const defaults = defaultBranches(root)
   if (!defaults.has(branch)) return `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on its default branch ${quoted(defaults)}`
 
@@ -148,17 +161,69 @@ function obstacle(root, repos) {
   const copies = copiesOnRemotes(root, branch)
   if (!copies.length) return `\`${branch}\` has no upstream to be level with`
   for (const copy of copies) {
-    const upstream = copy.slice('refs/remotes/'.length)
-    const counts = git(root, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...${copy}`)
-    const [ahead, behind] = (counts ?? '').split(/\s+/).map(Number)
-    if (!Number.isInteger(ahead) || !Number.isInteger(behind)) throw new Unsure(`git could not say how far \`${branch}\` is from \`${upstream}\`.`)
-    if (ahead || behind) return `\`${branch}\` is not level with \`${upstream}\`: ${behind} behind, ${ahead} ahead`
+    const { ahead, behind } = apart(root, branch, copy)
+    if (ahead || behind) return `\`${branch}\` is not level with \`${copy.slice('refs/remotes/'.length)}\`: ${behind} behind, ${ahead} ahead`
+  }
+  return null
+}
+
+/** How many pins a refusal names. The rest are counted. */
+const PINS_NAMED_MAX = 5
+
+/**
+ * What keeps the repository at `root`, on `branch`, from being a checkout of
+ * a pinned remote on its pinned branch, level with it. `pins` is what the
+ * root-owned file pins. Nothing the checkout says of its own default branch
+ * is asked: the address of its `origin` picks the pin, and the pin says the
+ * rest.
+ */
+function offPin(root, branch, pins) {
+  // The address git would fetch from, after any rewriting its settings ask for.
+  const address = git(root, 'remote', 'get-url', 'origin')
+  const key = remoteKey(address)
+  const pin = key === null ? undefined : pins.pins.find((candidate) => candidate.key === key)
+  if (!pin) {
+    const named = pins.pins.slice(0, PINS_NAMED_MAX).map((candidate) => `\`${candidate.branch}\` of ${candidate.key}`)
+    const more = pins.pins.length - named.length
+    const pinned = named.length ? `${pins.file} pins production to ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : `${pins.file} pins production, and none of its pins can be used`
+    const origin = address === null ? 'this checkout has no `origin`' : key === null ? "this checkout's `origin` is not an address the harness can read" : `this checkout's \`origin\` is ${key}`
+    return `${origin}, and ${pinned}: a production command runs only in a checkout of a pinned remote, on its pinned branch`
   }
 
+  const pinnedFor = `the branch ${pins.file} pins for ${pin.key}`
+  if (branch !== pin.branch) return `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on \`${pin.branch}\`, ${pinnedFor}`
+  const copy = `refs/remotes/origin/${pin.branch}`
+  if (git(root, 'rev-parse', '--verify', '--quiet', `${copy}^{commit}`) === null) return `this checkout holds no \`origin/${pin.branch}\`, ${pinnedFor}, to be level with`
+  const { ahead, behind } = apart(root, branch, copy)
+  if (ahead || behind) return `\`${branch}\` is not level with \`origin/${pin.branch}\`, ${pinnedFor}: ${behind} behind, ${ahead} ahead`
+  return null
+}
+
+/**
+ * What stands in the way of a production command run in the repository at
+ * `root` now: a sentence, or `null` when nothing does. `pins` is what the
+ * root-owned file pins (`Settings.pins`), and has to be handed in: there is
+ * no pin, and no absence of pins, that this assumes.
+ */
+function obstacle(root, repos, pins) {
+  if (!['none', 'pins', 'unknown'].includes(pins?.state)) throw new Error('the production gate was not told what the root-owned file pins')
+  // The hook saw the change itself, so this is a refusal and not a question.
+  if (repos.repointed || repos.left(root).repointed) return 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it'
+  const branch = repos.branchAt(root)
+  if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
+    throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
+  }
+  const off = pins.state === 'pins' ? offPin(root, branch, pins) : offDefault(root, branch)
+  if (off) return off
+
   const files = uncommitted(root)
-  if (!files.length) return null
-  const more = files.length - FILES_NAMED_MAX
-  return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  if (files.length) {
+    const more = files.length - FILES_NAMED_MAX
+    return `the tree holds work that is not committed: ${files.slice(0, FILES_NAMED_MAX).map(named).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  }
+  // Fit to deploy from as far as the checkout says, and the file that may pin it elsewhere cannot be relied on.
+  if (pins.state === 'unknown') throw new Unsure(`whether this repository is pinned to a production remote and branch is not known: ${pins.why}`)
+  return null
 }
 
 /** No path a system opens is longer than this, so a longer word is not one. */
@@ -249,7 +314,7 @@ export function unreadScriptGate(command, repos, settings) {
     return judged(GATE, command, () => {
       const top = repos.rootOf(folder)
       if (top === null) return []
-      const problem = command.dirRead && folder === command.dir ? obstacle(top, repos) : 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
+      const problem = command.dirRead && folder === command.dir ? obstacle(top, repos, settings.pins) : 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
       if (problem === null) return []
       return unjudged(GATE, { ...command, dir: top }, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command this repository lists, such as \`${production[0].text}\`, and ${problem}.`)
     })
@@ -287,7 +352,7 @@ function listedIn(folder, command, repos, settings) {
     if (runsHere && !command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
     const top = repos.rootOf(folder)
     if (top === null) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
-    const problem = obstacle(top, repos)
+    const problem = obstacle(top, repos, settings.pins)
     if (problem === null) return []
     // The finding is filed under the repository that lists the command, whose settings are the ones that speak.
     const filed = runsHere ? command : { ...command, dir: top }
