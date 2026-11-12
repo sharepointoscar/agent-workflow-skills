@@ -24,7 +24,8 @@ export function sandbox(t) {
   const harnessHome = join(root, 'harness-home')
   const projects = join(root, 'projects')
   const bin = join(root, 'bin')
-  const temp = join(root, 'tmp')
+  // Not `tmp` or `temp`: tests that need a temp folder of their own make those in the sandbox.
+  const temp = join(root, 'tmp-of-child-processes')
   for (const d of [home, projects, bin, temp]) mkdirSync(d, { recursive: true })
 
   // PATH keeps git and node reachable; `bin` comes first so a test can stand in
