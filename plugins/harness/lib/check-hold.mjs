@@ -9,7 +9,7 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, sep } from 'node:path'
-import { DECLARED_IS_DATA, DECLARE_TOOL, checkDir, contractLines } from './check.mjs'
+import { DECLARED_IS_DATA, DECLARE_TOOL, checkDir, contractDigest, contractLines } from './check.mjs'
 import { commands } from './gates/commands.mjs'
 import { reach } from './gates/reach.mjs'
 import { harnessHome, tildify } from './home.mjs'
@@ -24,6 +24,32 @@ export function heldAgree(record, label, repo) {
     `An agent asks you to agree to the check of ${label} in ${repo}: what "done" will mean for this task. Once you agree, an agent cannot change it, and "done" is refused until the transcripts show it.`,
     [DECLARED_IS_DATA, ...contractLines(record.contract)].join('\n'),
     'Approve and the check is recorded as agreed by a person, with this session and the time. Decline, or leave it unanswered in a run with nobody there, and it stays a proposal.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/**
+ * What a person reads at the prompt of a call that agrees to a check an
+ * agent started over, or put in place of an agreed one, with a declaration
+ * no person approved: the server stored it, and no transcript shows a person
+ * approved it, so it counts as not agreed (`agreementOf()`). `previous` is
+ * the check it took the place of (`record.replaced.at(-1)`). Approving
+ * agrees to the check as it is now, so the person is told what that does:
+ * the proof starts over from the declaration, and what was done before it
+ * no longer counts.
+ */
+export function heldAgreeOver(record, previous, label, repo) {
+  const same = contractDigest(previous.contract) === record.digest
+  const fewer = previous.contract.checks.length > record.contract.checks.length ? ` It has fewer: the check agreed before has ${previous.contract.checks.length} acceptance checks, and this one has ${record.contract.checks.length}.` : ''
+  const what = same
+    ? `An agent asks you to agree to the check of ${label} in ${repo}, which was started over with no person approving it: the task was blocked, because the declared test was not seen failing before a declared file changed, or it passed before any change, and an agent declared the same check again (${record.declared.at}).`
+    : `An agent asks you to agree to the check of ${label} in ${repo} that an agent declared, which replaced the check that was agreed before, with no person approving it (${record.declared.at}).${fewer}`
+  return [
+    HELD,
+    `${what} Approving starts it over: the red run, the green run and the suite run are counted only from ${record.declared.at}, and what was done before then no longer counts.`,
+    [DECLARED_IS_DATA, same ? 'The check before it was started over:' : 'The check that was agreed before:', ...contractLines(previous.contract)].join('\n'),
+    [same ? 'The check now, which you are asked to agree to:' : 'The check that replaced it, which you are asked to agree to:', ...contractLines(record.contract)].join('\n'),
+    'Approve and the check as it is now is recorded as agreed by a person, with this session and the time, and its proof starts over. Decline, or leave it unanswered in a run with nobody there, and it stays a proposal.',
     TO_AN_AGENT,
   ].join('\n\n')
 }

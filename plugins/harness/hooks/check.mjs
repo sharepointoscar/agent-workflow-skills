@@ -37,7 +37,7 @@
 import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, inFiles, noteTree, readCheck } from '../lib/check.mjs'
 import { runOf } from '../lib/check-evidence.mjs'
 import { treeOf } from '../lib/check-tree.mjs'
-import { checkFileCommand, checkFileWrite, heldAgree, heldReplace, heldRestart } from '../lib/check-hold.mjs'
+import { checkFileCommand, checkFileWrite, heldAgree, heldAgreeOver, heldReplace, heldRestart } from '../lib/check-hold.mjs'
 import { agreementOf, evaluate, transcriptsOf } from '../lib/check-state.mjs'
 import { stopFinding } from '../lib/check-stop.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
@@ -80,9 +80,12 @@ function beforeCheckTool(input) {
   if (input.tool_name === AGREE_TOOL) {
     const found = checkOf(input)
     // A proposal is agreed by a person. With none declared, or one a transcript shows they agreed to, there is nothing to ask them.
-    if (found?.record && !agreementOf(found.record, transcriptsOf(found.record, caller.transcript_path)).counts) {
+    const agreement = found?.record ? agreementOf(found.record, transcriptsOf(found.record, caller.transcript_path)) : null
+    if (agreement && !agreement.counts) {
       leaveTicket(harnessHome(), input.tool_use_id, { ...caller, held: 'agree', digest: found.record.digest })
-      return askToolCall(heldAgree(found.record, found.label, found.ctx.name))
+      // An agreement that came with a declaration no person approved, a start over or a replacement: the person is told what agreeing now does.
+      const previous = overWithoutPerson(found.record, agreement)
+      return askToolCall(previous ? heldAgreeOver(found.record, previous, found.label, found.ctx.name) : heldAgree(found.record, found.label, found.ctx.name))
     }
   }
   if (input.tool_name === DECLARE_TOOL) {
@@ -101,6 +104,18 @@ function beforeCheckTool(input) {
   }
   leaveTicket(harnessHome(), input.tool_use_id, caller)
   return pass()
+}
+
+/**
+ * The check that `record` took the place of, when its stored agreement came
+ * with that declaration, a start over or a replacement, and does not count:
+ * the call it names is a `declare` call, or it was stamped at the moment the
+ * check it replaced was put aside. `null` otherwise.
+ */
+function overWithoutPerson(record, agreement) {
+  const previous = record.replaced?.at(-1)
+  if (!record.agreed || agreement.counts || !previous) return null
+  return agreement.tool === DECLARE_TOOL || record.agreed.at === previous.replaced_at ? previous : null
 }
 
 /** The contract a `declare` call holds, or `null` when the server would refuse it. */

@@ -81,7 +81,8 @@ const LET_THROUGH_BY = { mode: 'the permission mode', classifier: 'the classifie
  * values seen live; a call let through by the permission mode or the
  * classifier has `source` "config", and a grant that outlives the call has
  * not been seen, so it does not count. `why` says why it does not count, or
- * is `null` when none is stored.
+ * is `null` when none is stored; `tool` is the tool of the call it names, when
+ * a transcript holds that call.
  *
  * It is read every time, never stored: an agreement the server was made to
  * store with nobody at the prompt, by a replay of the call, counts for
@@ -93,7 +94,7 @@ export function agreementOf(record, transcripts) {
   const id = stamp.tool_use_id
   if (typeof id !== 'string' || !id) return { counts: false, why: 'the agreement names no tool call, so no transcript can show that a person approved it' }
   const call = callRecordOf(transcripts, id)
-  const not = (why) => ({ counts: false, why })
+  const not = (why) => ({ counts: false, why, tool: call?.name ?? null })
   if (!call) return not(`the tool call that agreed to it, ${id}, is not in the transcripts of the task`)
   if (call.name !== AGREE_TOOL && call.name !== DECLARE_TOOL) return not(`the tool call it names, ${id}, is a call of ${quoted(call.name)}, not of the agree or declare tool`)
   if (!call.result) return not(`the tool call that agreed to it, ${id}, has no result in the transcript`)
@@ -105,7 +106,7 @@ export function agreementOf(record, transcripts) {
   if (source === 'config') return not(`the transcript records the tool call ${id} as let through by the settings (${LET_THROUGH_BY[decided.reasonType] ?? `reason ${quoted(String(decided.reasonType ?? 'not given'))}`}), not by a person at the prompt`)
   if (!source || !source.startsWith(PERSON) || source === PERSON_REFUSED) return not(`the transcript records the tool call ${id} as let through by ${quoted(String(source ?? 'nothing named'))}, not by a person at the prompt`)
   if (decided.grantScope !== ONE_CALL) return not(`the transcript records the tool call ${id} as approved by a person with ${typeof decided.grantScope === 'string' ? `grantScope ${quoted(decided.grantScope)}` : 'no grantScope'}, and only an approval of that one call (grantScope "once") counts until another grant is seen and ruled on`)
-  return { counts: true, why: null }
+  return { counts: true, why: null, tool: call.name }
 }
 
 /** What is missing for the builder's "done", in the order it is said: `{ code, text }` each. */
