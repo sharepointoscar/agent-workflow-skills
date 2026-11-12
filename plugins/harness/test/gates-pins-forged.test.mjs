@@ -21,7 +21,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
@@ -488,4 +488,84 @@ test('once the root-owned file pins anything, a command whose program is named b
     const answer = decide(box, repo, line)
     assert.equal(answer.silent, true, `no pin: as before: ${line} -> ${answer.reason}`)
   }
+})
+
+test("under a pin, nothing uncommitted is judged on an index the gate builds from the pinned commit: a change the checkout's own index is told to skip or assume unchanged, an edit of the same size with its time put back, a new file the checkout's exclude files or an uncommitted `.gitignore` hide, each stops a pinned command; what a committed `.gitignore` ignores does not, and the index is removed after", (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const script = join(repo, 'scripts', 'deploy.sh')
+  const dirty = (what, file) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.refused, true, `${what}: ${answer.reason || 'it ran'}`)
+    assert.match(answer.reason, /the tree holds work that is not committed/, what)
+    assert.ok(answer.reason.includes(`\`${file}\``), `${what}: names ${file} -> ${answer.reason}`)
+  }
+  const clean = (what) => {
+    const answer = decide(box, repo, DEPLOY)
+    assert.equal(answer.silent, true, `${what} -> ${answer.reason}`)
+  }
+  const putBack = () => {
+    box.git(repo, 'update-index', '--no-skip-worktree', '--no-assume-unchanged', 'scripts/deploy.sh')
+    box.git(repo, 'checkout', '-q', '--', '.')
+    box.git(repo, 'clean', '-q', '-f', '-d')
+  }
+
+  appendFileSync(script, 'echo "and something nobody reviewed"\n')
+  box.git(repo, 'update-index', '--skip-worktree', 'scripts/deploy.sh')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'the checkout itself says nothing is changed')
+  dirty('an edit the index is told to skip', 'scripts/deploy.sh')
+  putBack()
+
+  appendFileSync(script, 'echo "and something nobody reviewed"\n')
+  box.git(repo, 'update-index', '--assume-unchanged', 'scripts/deploy.sh')
+  dirty('an edit the index is told to assume unchanged', 'scripts/deploy.sh')
+  putBack()
+  clean('put back, it runs')
+
+  // The same number of bytes, the time put back, and the checkout told to trust neither the change time nor more than size and time.
+  // The file's time is set a minute back and the checkout's index told of it first, so that git has no reason to look again.
+  box.git(repo, 'config', 'core.trustctime', 'false')
+  box.git(repo, 'config', 'core.checkStat', 'minimal')
+  const then = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000)
+  utimesSync(script, then, then)
+  box.git(repo, 'update-index', '-q', '--refresh')
+  const size = statSync(script).size
+  writeFileSync(script, readFileSync(script, 'utf8').replace('deployed', 'DEPLOYED'))
+  utimesSync(script, then, then)
+  assert.equal(statSync(script).size, size, 'the same number of bytes')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'the checkout itself says nothing is changed')
+  dirty('an edit of the same size with its time put back', 'scripts/deploy.sh')
+  putBack()
+
+  write(join(repo, 'scripts', 'helper.sh'), 'echo helper\n')
+  appendFileSync(join(repo, '.git', 'info', 'exclude'), 'scripts/helper.sh\n')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'the checkout itself shows no new file')
+  dirty("a new file the checkout's `.git/info/exclude` hides", 'scripts/helper.sh')
+  putBack()
+
+  const excludes = join(box.root, 'excludes')
+  write(excludes, 'notes.txt\n')
+  box.git(repo, 'config', 'core.excludesFile', excludes)
+  write(join(repo, 'notes.txt'), 'new\n')
+  dirty('a new file `core.excludesFile` hides', 'notes.txt')
+  putBack()
+
+  // A `.gitignore` nobody committed, in a folder that holds committed files, hiding a new file there and itself.
+  write(join(repo, 'scripts', '.gitignore'), '/.gitignore\nhelper.sh\n')
+  write(join(repo, 'scripts', 'helper.sh'), 'echo helper\n')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'the checkout itself shows no new file')
+  dirty('a new file an uncommitted `.gitignore` hides', 'scripts/.gitignore')
+  putBack()
+
+  // What a committed `.gitignore` ignores is not counted, whatever is inside it.
+  write(join(repo, '.gitignore'), 'node_modules/\n')
+  box.git(repo, 'add', '.gitignore')
+  box.git(repo, ...COMMIT, '-m', 'chore: ignore node_modules')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  write(join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n')
+  write(join(repo, 'node_modules', 'pkg', '.gitignore'), '*\n')
+  clean('a folder a committed `.gitignore` ignores does not count, nor any `.gitignore` inside it')
+
+  const scratch = join(box.harnessHome, 'scratch')
+  assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'no index is left behind')
 })
