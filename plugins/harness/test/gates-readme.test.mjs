@@ -55,7 +55,10 @@ test('the README says where the root-owned file is on each system and that Windo
   assert.equal(soften.counts, true, JSON.stringify(soften.problems))
   assert.deepEqual(soften.gates, { 'pr-merge': 'off' }, 'the command that softens one gate switches `pr-merge` off')
   assert.equal(pin.counts, true, JSON.stringify(pin.problems))
-  assert.deepEqual(pinsOf(pin), { state: 'pins', pins: [{ key: 'github.com/acme/shop', branch: 'main' }], problems: [], why: null }, 'the command that pins one repository pins it')
+  const deploy = { text: './scripts/deploy.sh prod', words: ['./scripts/deploy.sh', 'prod'] }
+  assert.deepEqual(pinsOf(pin), { state: 'pins', pins: [{ key: 'github.com/acme/shop', branch: 'main', commands: [deploy] }], problems: [], why: null }, 'the command that pins one repository pins it, with the production command it lists')
+  assert.match(PART, /`commands` has to be there, and may be empty \(`\[\]`\)/, 'the README says a pin has to say which commands it lists')
+  assert.match(pinsOf(readRootSettings(writeRootFile(box, { gates: { production_pins: [{ remote: 'https://github.com/acme/shop.git', branch: 'main' }] } }), ROOT_OWNS)).problems[0], /has no `commands`/, 'as the code has it')
   assert.ok(PART.includes('`git@github.com:acme/shop.git` meets the pin above'))
   assert.equal(remoteKey('git@github.com:acme/shop.git'), 'github.com/acme/shop', 'as the README says of that address')
 
@@ -116,8 +119,40 @@ test('the sentences the README says a person will see are the ones the hook says
 
   // A copy of a pinned repository: the words of the refusal the README shows are the ones the production gate uses.
   const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
-  const shown = PART.split('\n').find((line) => line.startsWith('Found: ./scripts/deploy.sh prod ('))
+  const refusals = PART.split('\n').filter((line) => line.startsWith('Found: ./scripts/deploy.sh prod ('))
+  const shown = refusals.find((line) => line.includes("this checkout's `origin` is"))
   assert.ok(shown, 'the README shows the refusal of the copy')
   assert.ok(shown.includes(`this checkout's \`origin\` is local:/Users/you/shop, and ${MAC} pins production to \`main\` of github.com/acme/shop: a production command runs only in a checkout of a pinned remote, on its pinned branch)`), shown)
   for (const words of ['a production command runs only in a checkout of a pinned remote, on its pinned branch', 'pins production to ']) assert.ok(production.includes(words), `the production gate says "${words}"`)
+
+  // A pinned checkout that is not at the commit the pinned remote holds, and a pinned remote that gives no answer: the same.
+  const pinned = `listed as a production command of github.com/acme/shop in ${MAC}: \`./scripts/deploy.sh prod\``
+  const notThere = refusals.find((line) => line.includes('and the pinned remote github.com/acme/shop has `main` at'))
+  assert.ok(notThere, 'the README shows the refusal of a checkout that is not at the commit the pinned remote holds')
+  assert.match(notThere, /; `main` is at [0-9a-f]{12} here, and the pinned remote github\.com\/acme\/shop has `main` at [0-9a-f]{12}: a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it\)$/)
+  assert.ok(notThere.includes(pinned), 'and names the pin as where the command is listed')
+  const silent = refusals.find((line) => line.includes('gave no answer'))
+  assert.ok(silent, 'the README shows the refusal when the pinned remote gives no answer')
+  assert.ok(silent.includes(`${pinned}; the pinned remote github.com/acme/shop gave no answer (git could not read from it: it cannot be reached from here, or this account may not read it), so where its \`main\` is cannot be known: a production command runs only from the commit the pinned remote itself holds)`), silent)
+  for (const words of [
+    'a production command runs only from the very commit the pinned remote holds, whatever this checkout remembers of it',
+    'gave no answer (${why}), so where its ',
+    'git could not read from it: it cannot be reached from here, or this account may not read it',
+    'is cannot be known: a production command runs only from the commit the pinned remote itself holds',
+    'listed as a production command${by}',
+    'is set to ask another place than',
+  ]) assert.ok(production.includes(words), `the production gate says "${words}"`)
+
+  // What the README says the gate does to learn that commit, and what a pin's list of commands does and does not reach.
+  assert.match(PART, /`git ls-remote`/, 'the pinned remote is asked with `git ls-remote`')
+  assert.ok(production.includes("'ls-remote', '--', pin.address,"), 'as the code asks it: by the address of the pin')
+  assert.match(PART, /by the address written in the root-owned file, never by the one the checkout gives for its\s+`origin`/)
+  assert.match(PART, /What the checkout remembers of its remote \(`origin\/main`\) is not asked/)
+  assert.match(PART, /`url\.<base>\.insteadOf`/, 'git settings that answer for the pinned address from elsewhere are named')
+  assert.match(PART, /in every checkout whose `origin` is the pinned remote, whatever that checkout's own\s+`\.claude\/harness\.json` says/)
+  assert.match(PART, /A repository's own list adds commands and takes none away/)
+  assert.match(PART, /\*\*A copy with a changed `origin`\.\*\*/, 'the README says what a copy that names another `origin` gets')
+  assert.match(PART, /has the command on no list, and it runs/, 'including what a pin does not reach')
+  assert.doesNotMatch(PART, /The gate does not ask the remote\./, 'and no longer says the remote is not asked')
+  assert.doesNotMatch(PART, /level with `origin\/<that branch>` as last fetched/)
 })
