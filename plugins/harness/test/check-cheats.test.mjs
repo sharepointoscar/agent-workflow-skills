@@ -317,8 +317,13 @@ test('the README tells a person where a run of the declared command counts, what
     'is declared with its own `cd` (`cd api && npm test`)',
     '`false && npm test`',
     'a call that failed does not show a pass',
-    'A variable set in front of the declared command is read as part of the same command',
+    'A run counts only when its words are exactly the declared ones.',
+    'Declare the command exactly as it will be run',
+    '`PATH= npm test`',
+    'only when the declared command is all that is inside',
     "The plugin's own check server, run by hand with",
   ]) assert.ok(part.includes(said), `the README says: ${said}`)
   assert.ok(!part.includes('It is recognised after a `cd`'), 'the README no longer says that a run after any cd counts')
+  // Settled by the owner on 2026-11-12: a variable in front makes it another command, so the README no longer says it counts.
+  for (const gone of ['It is recognised with variables set in front', 'A variable set in front of the declared command is read as part of the same command', 'count as a red run']) assert.ok(!part.includes(gone), `the README no longer says: ${gone}`)
 })
