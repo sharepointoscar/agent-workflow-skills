@@ -8,7 +8,7 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, renderGraph, short, standingPass, stampOf } from './graph.mjs'
+import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
 import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
@@ -254,6 +254,15 @@ function startFor(caller, args) {
   if (at.state === 'running') refuse(`is running already, since ${lastRun(node).started.at}`)
   if (at.state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it does not run again: a passed task is frozen, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (at.waitingFor.length) refuse(`cannot start: it waits for ${listed(at.waitingFor.map((issue) => nodeLabel(nodeIn(where.record, issue))))}, which ${has(at.waitingFor.length)} not passed`)
+  // Within a graph no two tasks own the same file (`checkNodes()`); across the graphs of a repository, no two run on one.
+  for (const { file, record } of graphsOf(harnessHome(), where.ctx.name)) {
+    if (!record || record.closed || file === where.file) continue
+    for (const other of record.nodes) {
+      if (liveState(other) !== 'running') continue
+      const shared = sharedFile(node.files, other.files)
+      if (shared) refuse(`cannot start: ${quoted(shared[0])} of #${node.issue} and ${quoted(shared[1])} of ${nodeLabel(other)} of the task graph of ${graphLabel(record)} can match the same file, and #${other.issue} is running. ${NEVER_SHARED}. It starts once #${other.issue} has passed or failed`)
+    }
+  }
   const feedback = at.state === 'failed' ? lastRun(node).failed.feedback : null
   write(where, 'start', (record, now) => {
     nodeIn(record, node.issue).runs.push({ started: stampOf(caller, now), feedback, failed: null, passes: [], reviews: [], reopened: null })

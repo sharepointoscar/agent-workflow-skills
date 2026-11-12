@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { inFiles } from './check.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
 import { graphView, graphsOf, recordedState, standingPass } from './graph.mjs'
+import { issueFromBranch } from './task.mjs'
 
 /**
  * Every checkout of the repository `root` is part of: `{ path, head, branch }`
@@ -79,8 +80,10 @@ function checkoutHolding(path) {
 
 /**
  * The nodes of the open graphs of the repository that holds `path` that own
- * it: `{ record, node, state, file }` each, where `file` is the path from
- * the top of the repository. `cache` keeps what git said of each checkout,
+ * it: `{ record, node, state, pass, file, ctx, ownCheckout }` each, where
+ * `file` is the path from the top of the repository and `ownCheckout` says
+ * whether the checkout that holds `path` is on a branch named for the issue
+ * of the node, where its own work is done. `cache` keeps what git said of each checkout,
  * for the paths of one call. `[]` when the path is in no repository or the
  * repository has no graph.
  */
@@ -91,7 +94,7 @@ export function ownersOf(home, path, cache = new Map()) {
   if (!checkout) return []
   if (!cache.has(checkout)) {
     const ctx = repoContext(checkout)
-    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !found.record.closed), root: realOf(ctx.root) } : null)
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !found.record.closed), root: realOf(ctx.root), issue: ctx.branch ? issueFromBranch(ctx.branch) : null } : null)
   }
   const known = cache.get(checkout)
   if (!known || !known.graphs.length) return []
@@ -101,7 +104,7 @@ export function ownersOf(home, path, cache = new Map()) {
   const owners = []
   for (const { record } of known.graphs) {
     for (const node of record.nodes) {
-      if (inFiles(node.files, posix)) owners.push({ record, node, state: liveState(node), pass: standingPass(node), file: posix, ctx: known.ctx })
+      if (inFiles(node.files, posix)) owners.push({ record, node, state: liveState(node), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
     }
   }
   return owners

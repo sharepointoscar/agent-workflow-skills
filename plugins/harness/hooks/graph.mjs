@@ -8,7 +8,8 @@
  * Claude Code said of the caller, never an argument.
  *
  * Before an edit, a write or a shell command it refuses one that would
- * change a file owned by a node of a task graph that passed its check
+ * change a file owned by a node of a task graph that passed its check, or
+ * one owned by a running node, outside a checkout of that node's own branch
  * (`lib/graph.mjs`).
  *
  * In a repository with no graph it refuses nothing, and while no graph is
@@ -23,7 +24,7 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { DECLARED_IS_DATA, quoted } from '../lib/check.mjs'
 import { writesOf } from '../lib/check-evidence.mjs'
-import { REOPEN_TOOL, TOOL_PREFIX, graphDir, graphLabel, nodeLabel, short } from '../lib/graph.mjs'
+import { REOPEN_TOOL, TOOL_PREFIX, graphDir, graphLabel, lastRun, nodeLabel, short } from '../lib/graph.mjs'
 import { ownersOf } from '../lib/graph-state.mjs'
 import { harnessHome } from '../lib/home.mjs'
 import { denyToolCall, guard, pass } from '../lib/hook.mjs'
@@ -74,7 +75,18 @@ function frozen({ record, node, pass: passed, file }) {
   return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}). A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
 }
 
-/** Before an edit, a write or a command: refuse one that changes a file a passed node owns. */
+/** What the agent is told when the file it would change belongs to a node running elsewhere. */
+function elsewhere({ record, node, file, ctx }) {
+  const run = lastRun(node)
+  return `${quoted(file)} is owned by ${nodeLabel(node)}, which is running, since ${run.started.at}, in the task graph of ${graphLabel(record)} in ${record.repo}. Its files are changed only in a checkout of a branch named for issue #${node.issue}, where its own work is done, and this checkout is on ${ctx.branch ? quoted(ctx.branch) : 'no branch'}: two running tasks never own the same file. Nothing was changed. ${DECLARED_IS_DATA}`
+}
+
+/**
+ * Before an edit, a write or a command: refuse one that changes a file a
+ * passed node owns, anywhere, or a file a running node owns, anywhere but a
+ * checkout of the node's own branch. Which checkout holds the file decides,
+ * not where the agent works: an agent can write to any checkout by its path.
+ */
 function beforeWrite(input) {
   const targets = targetsOf(input)
   if (!targets.length) return pass()
@@ -82,6 +94,7 @@ function beforeWrite(input) {
   for (const target of targets) {
     for (const owner of ownersOf(harnessHome(), target, cache)) {
       if (owner.state === 'passed') return denyToolCall(frozen(owner))
+      if (owner.state === 'running' && !owner.ownCheckout) return denyToolCall(elsewhere(owner))
     }
   }
   return pass()

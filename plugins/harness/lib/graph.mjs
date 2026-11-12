@@ -119,10 +119,54 @@ function cycleOf(nodes) {
   return null
 }
 
+const WILD = /[*?]/
+const segmentPattern = (segment) => new RegExp(`^${[...segment].map((char) => (char === '*' ? '[^/]*' : char === '?' ? '[^/]' : char.replace(/[.+^${}()|[\]\\]/, '\\$&'))).join('')}$`)
+
+/** Whether one folder or file name could match both `a` and `b`, names with `*` and `?` but no `/`: true whenever it cannot be ruled out. */
+function namesMeet(a, b) {
+  const [wildA, wildB] = [WILD.test(a), WILD.test(b)]
+  if (!wildA && !wildB) return a === b
+  if (!wildA) return segmentPattern(b).test(a)
+  if (!wildB) return segmentPattern(a).test(b)
+  const head = (name) => name.slice(0, name.search(WILD))
+  const tail = (name) => name.slice(Math.max(name.lastIndexOf('*'), name.lastIndexOf('?')) + 1)
+  const meet = (x, y, fits) => fits(x, y) || fits(y, x)
+  return meet(head(a), head(b), (x, y) => x.startsWith(y)) && meet(tail(a), tail(b), (x, y) => x.endsWith(y))
+}
+
+/**
+ * Whether some file of a repository could be among the files of both
+ * patterns `p` and `q` (as `inFiles()` reads them, a folder standing for
+ * everything in it). It errs one way only: it says they can meet whenever
+ * that cannot be ruled out, so two tasks are never let own the same file.
+ * A pattern with `**` is compared by what it names before its first `*` or
+ * `?`; one without, name by name down to the shorter of the two.
+ */
+export function mayOverlap(p, q) {
+  const [a, b] = [p.replace(/\/+$/, ''), q.replace(/\/+$/, '')]
+  if (a.includes('**') || b.includes('**')) {
+    const literal = (pattern) => (WILD.test(pattern) ? pattern.slice(0, pattern.search(WILD)) : pattern)
+    const [x, y] = [literal(a), literal(b)]
+    return x.startsWith(y) || y.startsWith(x)
+  }
+  const [x, y] = [a.split('/'), b.split('/')]
+  for (let at = 0; at < Math.min(x.length, y.length); at++) if (!namesMeet(x[at], y[at])) return false
+  return true
+}
+
+/** The first pair of patterns, one of `mine` and one of `theirs`, that can match the same file: `[p, q]`, or `null`. */
+export function sharedFile(mine, theirs) {
+  for (const p of mine) for (const q of theirs) if (mayOverlap(p, q)) return [p, q]
+  return null
+}
+
+/** Why two tasks may not own the same file, as a person reads it. */
+export const NEVER_SHARED = 'Two tasks never own the same file: a passed task’s files are frozen, and a running task’s files are changed by its own agents alone'
+
 /**
  * The nodes in the arguments of a `declare` call, checked: every task once,
- * every dependency on a task of the graph, and no cycle. Throws
- * `RefusedGraph`.
+ * every dependency on a task of the graph, no cycle, and no two tasks that
+ * can own the same file. Throws `RefusedGraph`.
  */
 export function checkNodes(value) {
   if (!Array.isArray(value) || !value.length) throw new RefusedGraph('`nodes` is the list of the tasks of the body of work, and it holds at least one task.')
@@ -139,6 +183,12 @@ export function checkNodes(value) {
   }
   const cycle = cycleOf(nodes)
   if (cycle) throw new RefusedGraph(`The tasks depend on each other in a cycle: ${cycle.map((issue) => `#${issue}`).join(' → ')}, so none of them could ever start.`)
+  for (const [at, one] of nodes.entries()) {
+    for (const other of nodes.slice(at + 1)) {
+      const shared = sharedFile(one.files, other.files)
+      if (shared) throw new RefusedGraph(`${quoted(shared[0])} of #${one.issue} and ${quoted(shared[1])} of #${other.issue} can match the same file. ${NEVER_SHARED}. Give each file to one task.`)
+    }
+  }
   return nodes
 }
 
