@@ -611,6 +611,17 @@ test('a command a pin lists is a production command in every folder on this mach
   assert.equal(decide(box, plain, `git remote add fork ${shop.origin}`).silent, true, 'a repository that lists nothing and is a checkout of no pinned remote')
   assert.equal(decide(box, shop.repo, `git remote add fork ${blog.origin}`).held, true, 'a checkout of a pinned remote whose pin lists commands')
 
+  // A git that gives no answer does not take a command off the pins' list. Which folder is a checkout of what is then not known,
+  // so the command waits for a person, in the real checkout as anywhere else. The stand-in is a `git` that never answers.
+  const stalled = join(box.root, 'stalled-bin')
+  write(join(stalled, 'git'), '#!/bin/sh\nexec sleep 30\n')
+  chmodSync(join(stalled, 'git'), 0o755)
+  for (const where of [plain, shop.repo, folder]) {
+    const answer = decide(box, where, APPLY, { PATH: `${stalled}:${box.env.PATH}`, HARNESS_GIT_TIMEOUT_MS: '300' })
+    assert.equal(answer.held, true, `held, not run, in ${where}: ${answer.reason}`)
+    assert.ok(answer.reason.includes(`it is a production command the pins of ${key} list (\`${APPLY}\`), and git gave no answer about the folder it would run in`), answer.reason)
+  }
+
   // Two pins list the same command: it runs where either is met, and a refusal elsewhere names both remotes.
   writeRootFile(box, pins([DEPLOY, APPLY], [APPLY]))
   assert.equal(decide(box, shop.repo, APPLY).silent, true)
