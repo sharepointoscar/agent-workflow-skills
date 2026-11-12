@@ -5,7 +5,14 @@
  * Before a call of a tool of the graph server it leaves the server a ticket
  * for the call, saying which agent is calling and where it works
  * (`lib/state-tickets.mjs`): the body of work a graph belongs to is what
- * Claude Code said of the caller, never an argument.
+ * Claude Code said of the caller, never an argument. A call that reopens a
+ * task that passed, or closes a graph, is held for a person's approval at
+ * the prompt, with the words of `lib/graph-hold.mjs`, and its ticket says
+ * what the person was shown.
+ *
+ * Before an edit, a write or a shell command that could write into the
+ * folder of the graphs, it holds the call for a person: the graphs are kept
+ * outside the model, and an agent changes them with the graph tools alone.
  *
  * Before an edit, a write or a shell command it refuses one that would
  * change a file owned by a node of a task graph that passed its check, or
@@ -24,10 +31,13 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { DECLARED_IS_DATA, quoted } from '../lib/check.mjs'
 import { writesOf } from '../lib/check-evidence.mjs'
-import { REOPEN_TOOL, TOOL_PREFIX, afterPass, graphDir, graphLabel, lastRun, nodeLabel, short } from '../lib/graph.mjs'
-import { hasPassed, ownersOf } from '../lib/graph-state.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, TOOL_PREFIX, afterPass, graphDir, graphLabel, lastRun, nodeIn, nodeLabel, short, standingPass } from '../lib/graph.mjs'
+import { graphFileCommand, graphFileWrite, heldClose, heldReopen } from '../lib/graph-hold.mjs'
+import { hasPassed, liveView, ownersOf } from '../lib/graph-state.mjs'
+import { Refusal, graphFor, reasonOf, standingOf } from '../lib/graph-tools.mjs'
 import { harnessHome } from '../lib/home.mjs'
-import { denyToolCall, guard, pass } from '../lib/hook.mjs'
+import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
+import { NoPlace } from '../lib/state-place.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
 
 /** The tools that write a file, and the argument that names it. */
@@ -45,10 +55,42 @@ const callerOf = (input) => ({
   agent_type: textOf(input.agent_type),
 })
 
-/** Before a call of a graph tool: leave its ticket. */
+/**
+ * Before a call of a graph tool: leave its ticket, and hold a reopen or a
+ * close for a person. A call that cannot reopen or close anything as it
+ * stands is not held: the server refuses it, and says why.
+ */
 function beforeGraphTool(input) {
-  leaveTicket(harnessHome(), input.tool_use_id, callerOf(input))
-  return pass()
+  const caller = callerOf(input)
+  const hold = input.tool_name === REOPEN_TOOL || input.tool_name === CLOSE_TOOL ? holdOf(input, caller) : null
+  leaveTicket(harnessHome(), input.tool_use_id, hold ? { ...caller, ...hold.ticket } : caller)
+  return hold ? askToolCall(hold.text) : pass()
+}
+
+/** What a reopen or a close is held with: `{ ticket, text }`, or `null` when it cannot do anything as it stands. */
+function holdOf(input, caller) {
+  const args = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  let where
+  try {
+    where = graphFor(caller, input.tool_name === REOPEN_TOOL ? 'reopen' : 'close')
+  } catch (error) {
+    if (error instanceof Refusal || error instanceof NoPlace) return null
+    throw error
+  }
+  if (!where.record) return null
+  if (input.tool_name === CLOSE_TOOL) return { ticket: { held: 'close', file: where.file }, text: heldClose(where.record, liveView(where.record, where.ctx.root), where.label) }
+  const node = Number.isInteger(args.node) ? nodeIn(where.record, args.node) : null
+  if (!node) return null
+  let reason
+  try {
+    reason = reasonOf(args.reason)
+  } catch (error) {
+    if (error instanceof Refusal) return null
+    throw error
+  }
+  const at = standingOf(where, node)
+  if (!hasPassed(at.state)) return null
+  return { ticket: { held: 'reopen', node: node.issue, reason, commit: standingPass(node).commit }, text: heldReopen(node, at, reason, where.label, where.ctx.name) }
 }
 
 /**
@@ -105,8 +147,12 @@ guard('graph', (input) => {
   if (input.hook_event_name !== 'PreToolUse') return pass()
   const tool = typeof input.tool_name === 'string' ? input.tool_name : ''
   if (tool.startsWith(TOOL_PREFIX)) return beforeGraphTool(input)
+  if (!Object.hasOwn(FILE_TOOLS, tool) && tool !== 'Bash') return pass()
+  // A write into the folder of the graphs is held for a person, the first graph included.
+  const args = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  const held = tool === 'Bash' ? graphFileCommand(args.command, textOf(input.cwd)) : graphFileWrite(tool, args, textOf(input.cwd))
+  if (held) return askToolCall(held)
   // No graph is kept anywhere: nothing can be owned, and git is not asked.
   if (!existsSync(graphDir(harnessHome()))) return pass()
-  if (!Object.hasOwn(FILE_TOOLS, tool) && tool !== 'Bash') return pass()
   return beforeWrite(input)
 })

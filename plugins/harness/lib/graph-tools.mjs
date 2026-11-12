@@ -13,7 +13,7 @@ import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DE
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
-import { checkoutOf, hasPassed, liveState, liveView } from './graph-state.mjs'
+import { checkoutOf, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
@@ -114,10 +114,28 @@ export const GRAPH_TOOLS = [
     description: 'Record that a running task of the task graph passed. It passes only when the check of its issue (the check tools) is verified, on the commit its branch is at with a clean tree, its diff stays inside the files the task owns, and every check its label requires is met; the commit it was verified on is recorded. Nothing an agent says makes a task pass. From then on its files are frozen.',
     inputSchema: { type: 'object', properties: { node: issue('The issue number of the task that passed, as the graph names it.') }, required: ['node'], additionalProperties: false },
   },
+  {
+    name: 'reopen',
+    description: 'Ask a person to reopen a task of the task graph that passed, so that it runs again. The call is held for their approval at the prompt, and the reopen counts only once the transcript shows a person approved that one call: its files are then no longer frozen, and it starts again, with the reason given. The pass it had is kept.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: issue('The issue number of the task to reopen, as the graph names it.'),
+        reason: text(`What the task is to do differently when it runs again, on one line of at most ${FEEDBACK_MAX} characters. The person reads it before they approve.`),
+      },
+      required: ['node', 'reason'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'close',
+    description: 'Ask a person to close the task graph of this body of work, once the work is done. The call is held for their approval at the prompt, and the close counts only once the transcript shows a person approved that one call: its tasks then refuse no edit, and a new graph can be declared for the task. What the graph recorded is kept.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 ]
 
 /** What a call that did nothing says it did not do, by tool. */
-export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', fail: 'nothing was recorded', label: 'nothing was recorded', review: 'nothing was recorded', pass: 'nothing was recorded' }
+export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', fail: 'nothing was recorded', label: 'nothing was recorded', review: 'nothing was recorded', pass: 'nothing was recorded', reopen: 'nothing was reopened', close: 'nothing was closed' }
 
 /** What a second opinion can find. */
 const REVIEW_RESULTS = ['pass', 'fail']
@@ -166,32 +184,36 @@ function readFor(file, label, repo, tool) {
 /**
  * The graph a call is about: the one filed under the caller's own task, or,
  * when there is none open, the open graph of the repository that has the
- * caller's issue as one of its tasks. `{ ctx, task, label, file, record }`:
- * `label` names the graph's task, and `record` is `null` when no graph is
- * found.
+ * caller's issue as one of its tasks. `{ ctx, task, label, file, record,
+ * closed }`: `label` names the graph's task, `record` is `null` when no open
+ * graph is found, and `closed` is the close of the caller's own graph when a
+ * person closed it.
  */
 export function graphFor(caller, tool) {
   const { ctx, task } = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME[tool])
   const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
   const file = graphPath(harnessHome(), ctx.name, task.key)
   const record = readFor(file, label, ctx.name, tool)
-  if (record && !record.closed) return { ctx, task, label, file, record }
+  const closed = record && isClosed(record) ? record.closed : null
+  if (record && !closed) return { ctx, task, label, file, record, closed }
   if (task.issue !== null) {
     for (const found of graphsOf(harnessHome(), ctx.name)) {
-      if (found.record && !found.record.closed && found.record.nodes.some((node) => node.issue === task.issue)) return { ctx, task, label: graphLabel(found.record), file: found.file, record: found.record }
+      if (found.record && found.record.nodes.some((node) => node.issue === task.issue) && !isClosed(found.record)) return { ctx, task, label: graphLabel(found.record), file: found.file, record: found.record, closed: null }
     }
   }
-  return { ctx, task, label, file, record }
+  return { ctx, task, label, file, record: null, closed }
 }
 
 function declareFor(caller, args) {
   const { ctx, task } = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME.declare)
   const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
   const file = graphPath(harnessHome(), ctx.name, task.key)
-  readFor(file, label, ctx.name, 'declare')
+  const existing = readFor(file, label, ctx.name, 'declare')
+  // A graph a person closed is kept beside the new one; a close no person approved leaves it open (`declareGraph()`).
+  const closedBy = existing && isClosed(existing) ? existing.closed.tool_use_id : null
   let result
   try {
-    result = declareGraph(file, { ctx, task }, checkNodes(args.nodes), caller)
+    result = declareGraph(file, { ctx, task, closedBy }, checkNodes(args.nodes), caller)
   } catch (error) {
     if (error instanceof RefusedGraph) throw new Refusal(`${error.message} Nothing was declared.`)
     throw error
@@ -204,8 +226,9 @@ function declareFor(caller, args) {
 }
 
 function showFor(caller) {
-  const { ctx, label, record } = graphFor(caller, 'show')
-  if (!record) return { text: `No task graph is declared for ${label} in ${ctx.name}. An orchestrator declares one with the ${DECLARE_TOOL} tool.`, isError: false }
+  const { ctx, label, record, closed } = graphFor(caller, 'show')
+  const before = closed ? ` The one declared before was closed by a person, at ${closed.at}; it is kept in the file.` : ''
+  if (!record) return { text: `No task graph is declared for ${label} in ${ctx.name}.${before} An orchestrator declares one with the ${DECLARE_TOOL} tool.`, isError: false }
   return { text: renderGraph(record, liveView(record, ctx.root)), isError: false }
 }
 
@@ -260,18 +283,19 @@ function startFor(caller, args) {
   if (at.waitingFor.length) refuse(`cannot start: it waits for ${listed(at.waitingFor.map((issue) => nodeLabel(nodeIn(where.record, issue))))}, which ${has(at.waitingFor.length)} not passed`)
   // Within a graph no two tasks own the same file (`checkNodes()`); across the graphs of a repository, no two run on one.
   for (const { file, record } of graphsOf(harnessHome(), where.ctx.name)) {
-    if (!record || record.closed || file === where.file) continue
+    if (!record || file === where.file || isClosed(record)) continue
     for (const other of record.nodes) {
       if (recordedState(other) !== 'running') continue
       const shared = sharedFile(node.files, other.files)
       if (shared) refuse(`cannot start: ${quoted(shared[0])} of #${node.issue} and ${quoted(shared[1])} of ${nodeLabel(other)} of the task graph of ${graphLabel(record)} can match the same file, and #${other.issue} is running. ${NEVER_SHARED}. It starts once #${other.issue} has passed or failed`)
     }
   }
-  const feedback = at.state === 'failed' ? lastRun(node).failed.feedback : null
+  // A failed task runs again with the feedback it failed with, and a reopened one with the reason a person approved.
+  const feedback = at.state === 'failed' ? lastRun(node).failed.feedback : at.state === 'reopened' ? at.reopen.reason : null
   write(where, 'start', (record, now) => {
-    nodeIn(record, node.issue).runs.push({ started: stampOf(caller, now), feedback, failed: null, passes: [], reviews: [], reopened: null })
+    nodeIn(record, node.issue).runs.push({ started: stampOf(caller, now), feedback, after: at.state === 'reopened' ? { reopen: at.reopen.tool_use_id } : null, failed: null, passes: [], reviews: [], reopens: [] })
   })
-  const again = feedback ? ` It runs again, with the feedback it failed with: ${quoted(feedback)}.` : ''
+  const again = !feedback ? '' : at.state === 'reopened' ? ` It runs again, with the reason it was reopened: ${quoted(feedback)}.` : ` It runs again, with the feedback it failed with: ${quoted(feedback)}.`
   return { text: `${name} is running.${again} When the check of issue #${node.issue} is verified, record its pass with the ${PASS_TOOL} tool. ${DECLARED_IS_DATA}`, isError: false }
 }
 
@@ -289,6 +313,7 @@ function failFor(caller, args) {
   if (state === 'waiting') refuse(`has not started, so it cannot fail: only a running task fails`)
   if (hasPassed(state)) refuse(`passed on commit ${short(standingPass(node).commit)}, so it cannot fail: only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (state === 'failed') refuse(`failed already, at ${lastRun(node).failed.at}: start it again with the ${START_TOOL} tool`)
+  if (state === 'reopened') refuse(`is reopened and has not started again, so it cannot fail: start it with the ${START_TOOL} tool`)
   const written = write(where, 'fail', (record, now) => {
     lastRun(nodeIn(record, node.issue)).failed = { ...stampOf(caller, now), feedback }
     return record
@@ -386,6 +411,7 @@ function reviewFor(caller, args) {
   if (state === 'waiting') refuse('it has not started')
   if (state === 'passed') refuse(`it passed on commit ${short(standingPass(node).commit)}, and nothing it owns changed since`)
   if (state === 'failed') refuse(`it failed, and a second opinion is given on a task that is running`)
+  if (state === 'reopened') refuse(`it is reopened and has not started again, and a second opinion is given on a task that is running`)
   const issue = `issue #${node.issue}`
   const { check, evaluation } = workOf(where, node, refuse, caller.transcript_path)
   const own = `A second opinion comes from an agent that neither built the work nor verified the check`
@@ -415,6 +441,7 @@ function passFor(caller, args) {
   }
   if (state === 'waiting') throw new Refusal(`${name} has not started, so it cannot pass: start it with the ${START_TOOL} tool, and record its pass once the check of issue #${node.issue} is verified. Nothing was recorded. ${DECLARED_IS_DATA}`)
   if (state === 'failed') throw new Refusal(`${name} failed, so it cannot pass: start it again with the ${START_TOOL} tool, with the feedback it failed with. Nothing was recorded. ${DECLARED_IS_DATA}`)
+  if (state === 'reopened') throw new Refusal(`${name} is reopened, so it cannot pass until it runs again: start it with the ${START_TOOL} tool. Nothing was recorded. ${DECLARED_IS_DATA}`)
   if (state === 'passed') {
     const pass = standingPass(node)
     return { text: `${name} passed already, on commit ${short(pass.commit)} (${pass.at}): nothing changed. ${DECLARED_IS_DATA}`, isError: false }
@@ -435,7 +462,59 @@ function passFor(caller, args) {
   return { text: `${name} passed${again}. Its files are frozen from now: an edit to them is refused, and only a person reopens it.${answer} ${DECLARED_IS_DATA}`, isError: false }
 }
 
-const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, label: labelFor, review: reviewFor, pass: passFor }
+/**
+ * The reason a reopen gives, checked: one line, not empty, at most
+ * `FEEDBACK_MAX` characters. Throws `Refusal`. The hook checks it the same
+ * way before it holds the call (`hooks/graph.mjs`).
+ */
+export function reasonOf(value) {
+  const reason = typeof value === 'string' ? oneLine(value) : ''
+  if (!reason) throw new Refusal(`\`reason\` is what the task is to do differently when it runs again, on one line, and this is ${typeof value === 'string' ? 'empty' : typeOf(value)}. Nothing was reopened.`)
+  if (reason.length > FEEDBACK_MAX) throw new Refusal(`\`reason\` is ${reason.length} characters, and at most ${FEEDBACK_MAX} are kept. Nothing was reopened.`)
+  return reason
+}
+
+/** Where `node` of the graph `where` stands now (`liveStatus()`), with what it waits for. */
+export const standingOf = (where, node) => liveView(where.record, where.ctx.root).nodes.find((each) => each.node.issue === node.issue)
+
+function reopenFor(caller, args) {
+  const where = openGraph(caller, 'reopen')
+  const node = nodeFor(where, args.node, 'reopen')
+  const name = nodeLabel(node)
+  const reason = reasonOf(args.reason)
+  const refuse = (why) => {
+    throw new Refusal(`${name} ${why}. Nothing was reopened. ${DECLARED_IS_DATA}`)
+  }
+  const at = standingOf(where, node)
+  if (at.state === 'reopened') refuse(`is reopened already, at ${at.reopen.at}: start it with the ${START_TOOL} tool`)
+  if (!hasPassed(at.state)) refuse(`has not passed, so there is nothing to reopen: it is ${at.state}`)
+  const pass = standingPass(node)
+  // Only the call the hook held at the prompt for this very task, reason and pass reopens it; a person approved what they read there.
+  if (caller.held !== 'reopen' || caller.node !== node.issue || caller.reason !== reason || caller.commit !== pass.commit) {
+    refuse(`was not reopened: a reopen is held for a person's approval at the prompt, and this call was not held there for this task, this reason and its pass on commit ${short(pass.commit)}. Call it again`)
+  }
+  write(where, 'reopen', (record, now) => {
+    const run = lastRun(nodeIn(record, node.issue))
+    run.reopens = [...(run.reopens ?? []), { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null, reason, commit: pass.commit }]
+  })
+  return { text: `${name} is reopened, once the transcript shows a person approved this call at the prompt: its files are no longer frozen, and it starts again with the ${START_TOOL} tool, with the reason ${quoted(reason)}. Its pass on commit ${short(pass.commit)} is kept. ${DECLARED_IS_DATA}`, isError: false }
+}
+
+function closeFor(caller) {
+  const where = openGraph(caller, 'close')
+  // Only the call the hook held at the prompt for this graph closes it.
+  if (caller.held !== 'close' || caller.file !== where.file) {
+    throw new Refusal(`The task graph of ${where.label} in ${where.ctx.name} was not closed: a close is held for a person's approval at the prompt, and this call was not held there for this graph. Call it again. Nothing was closed.`)
+  }
+  write(where, 'close', (record, now) => {
+    const close = { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null }
+    record.closes = [...(record.closes ?? []), close]
+    record.closed = close
+  })
+  return { text: `The task graph of ${where.label} in ${where.ctx.name} is closed, once the transcript shows a person approved this call at the prompt: its tasks refuse no edit from then on, and a new graph can be declared for the task with the ${DECLARE_TOOL} tool. What it recorded is kept in the file.`, isError: false }
+}
+
+const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, label: labelFor, review: reviewFor, pass: passFor, reopen: reopenFor, close: closeFor }
 
 /** Carry out one call of a graph tool: `{ text, isError }`. */
 export function callGraphTool(tool, args, meta) {

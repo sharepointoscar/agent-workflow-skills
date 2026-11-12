@@ -12,7 +12,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { inFiles } from './check.mjs'
 import { changedSince } from './check-tree.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
-import { graphView, graphsOf, recordedState, standingPass } from './graph.mjs'
+import { personApproval } from './check-state.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
 import { issueFromBranch } from './task.mjs'
 
 /**
@@ -66,27 +67,62 @@ export function changedAfterPass(node, root) {
 }
 
 /**
- * Where `node` stands now: `{ state, changed, lost }`. It is the state its
- * runs record (see the top of `lib/graph.mjs`), except that a passed node a
- * file of which changed after the commit it passed on, or whose commit is
- * gone, is `needs_review`: its check reruns before it passes again. `root`
- * is any checkout of the repository; without one, the recorded state stands.
+ * Where `node` stands now: `{ state, changed, lost, reopen, unproven }`. It
+ * is the state its runs record (see the top of `lib/graph.mjs`), except that
+ * a passed node a person reopened is `reopened` (`reopen` is that reopen),
+ * and a passed node a file of which changed after the commit it passed on,
+ * or whose commit is gone, is `needs_review`: its check reruns before it
+ * passes again. `unproven` is the last reopen recorded that does not count,
+ * as `{ at, why }`. `root` is any checkout of the repository; without one,
+ * nothing is compared with the commit it passed on.
  */
 export function liveStatus(node, root) {
   const state = recordedState(node)
-  if (state !== 'passed') return { state, changed: [], lost: false }
+  if (state !== 'passed') return { state, changed: [], lost: false, reopen: null, unproven: null }
+  const reopens = lastRun(node).reopens ?? []
+  let unproven = null
+  for (const reopen of [...reopens].reverse()) {
+    const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
+    if (approval.counts) return { state: 'reopened', changed: [], lost: false, reopen, unproven: null }
+    unproven ??= { at: reopen.at, why: approval.why }
+  }
   const after = changedAfterPass(node, root)
-  return { state: after.changed.length || after.lost ? 'needs_review' : 'passed', ...after }
+  return { state: after.changed.length || after.lost ? 'needs_review' : 'passed', ...after, reopen: null, unproven }
+}
+
+/**
+ * Whether a person approved, at the prompt, the one held call `stamp`
+ * records, a call of `tool` that `did` something ("reopened it"): `{ counts,
+ * why }`, by the rule an agreement to a check is held to
+ * (`personApproval()` in `check-state.mjs`). The transcript it is read in is
+ * the one Claude Code named for the agent that made the call, and those of
+ * its subagents.
+ */
+export function approvedByPerson(stamp, tool, did) {
+  const id = stamp?.tool_use_id
+  if (typeof id !== 'string' || !id) return { counts: false, why: 'it names no tool call, so no transcript can show that a person approved it' }
+  const transcripts = typeof stamp.transcript_path === 'string' && stamp.transcript_path ? [{ session_id: stamp.session_id ?? null, path: stamp.transcript_path }] : []
+  return personApproval(transcripts, id, { tools: [tool], toolsSaid: `the ${tool} tool`, did, where: 'the transcript of the agent that made it' })
+}
+
+/** Whether a person closed the graph `record`: its last close counts (`approvedByPerson()`). */
+export const isClosed = (record) => Boolean(record?.closed) && approvedByPerson(record.closed, CLOSE_TOOL, 'closed it').counts
+
+/** A close recorded on `record` that does not count, as `{ at, why }`, or `null`. */
+function unclosedOf(record) {
+  if (!record?.closed) return null
+  const approval = approvedByPerson(record.closed, CLOSE_TOOL, 'closed it')
+  return approval.counts ? null : { at: record.closed.at, why: approval.why }
 }
 
 /** The state of `node` now, as `liveStatus()` reads it. */
 export const liveState = (node, root) => liveStatus(node, root).state
 
-/** Whether a node in `state` has passed, whether or not its files changed since: its label and its files are then as it passed. */
+/** Whether a node in `state` has passed and was not reopened, whether or not its files changed since: its label and its files are then as it passed. */
 export const hasPassed = (state) => state === 'passed' || state === 'needs_review'
 
 /** `graphView()` with every node as it is now, in the repository of the checkout `root`. */
-export const liveView = (record, root) => graphView(record, (node) => liveStatus(node, root))
+export const liveView = (record, root) => ({ ...graphView(record, (node) => liveStatus(node, root)), unclosed: unclosedOf(record) })
 
 /**
  * `path` as the file system names it, with every link on the way resolved:
@@ -138,7 +174,7 @@ export function ownersOf(home, path, cache = new Map()) {
   if (!checkout) return []
   if (!cache.has(checkout)) {
     const ctx = repoContext(checkout)
-    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !found.record.closed), root: realOf(ctx.root), issue: ctx.branch ? issueFromBranch(ctx.branch) : null } : null)
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: ctx.branch ? issueFromBranch(ctx.branch) : null } : null)
   }
   const known = cache.get(checkout)
   if (!known || !known.graphs.length) return []

@@ -21,7 +21,15 @@
  *             or the commit is gone: its check reruns, then it passes again
  *             on the new commit, the earlier pass kept beside it. Its files
  *             stay frozen meanwhile (`liveStatus()` in `graph-state.mjs`)
- *   reopened  a person reopened it after it passed: it runs again
+ *   reopened  a person reopened it after it passed, at the prompt the call
+ *             was held at: it can start again, and runs with their reason.
+ *             A reopen counts only when the transcript shows that a person
+ *             approved that one call (`liveStatus()` in `graph-state.mjs`),
+ *             so a run's reopens are kept, and its state read, every time
+ *
+ * A person closes a graph when its body of work is done, held the same way:
+ * its tasks then refuse nothing, and a new graph can be declared for the
+ * task. Every close is kept, under `closes`; `closed` is the last.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -42,6 +50,7 @@ export const START_TOOL = `${TOOL_PREFIX}start`
 export const PASS_TOOL = `${TOOL_PREFIX}pass`
 export const REOPEN_TOOL = `${TOOL_PREFIX}reopen`
 export const REVIEW_TOOL = `${TOOL_PREFIX}review`
+export const CLOSE_TOOL = `${TOOL_PREFIX}close`
 
 /** A commit as it is named to a person. */
 export const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 7) : 'none')
@@ -274,16 +283,20 @@ const shapeOf = ({ issue, title, files, depends_on, label }) => JSON.stringify({
  * A graph declared again keeps what happened to its tasks. A task that has
  * started stays in it with the files it owns and the tasks it depends on as
  * they were, and its label is only made stricter: what has run is not
- * reshaped after the fact. A graph that was closed is kept under `earlier`,
- * and the new one starts with nothing run.
+ * reshaped after the fact. A graph a person closed is kept under `earlier`,
+ * and the new one starts with nothing run. `closedBy` is the tool call of
+ * the close a person was seen to approve, or `null`: a close no person
+ * approved leaves the graph open, and is kept in it.
  *
  * Returns `{ record, outcome }`: `declared`, `redeclared` or `same`. Throws
  * `RefusedGraph`.
  */
-export function declareGraph(file, { ctx, task }, nodes, by, now = new Date().toISOString()) {
+export function declareGraph(file, { ctx, task, closedBy = null }, nodes, by, now = new Date().toISOString()) {
   return withLock(file, () => {
     const existing = readGraph(file)
-    const open = existing && !existing.closed ? existing : null
+    // Closed only by the close a person was seen to approve, which was read outside the lock (`isClosed()` in `graph-state.mjs`).
+    const closed = Boolean(existing?.closed) && closedBy !== null && existing.closed.tool_use_id === closedBy
+    const open = existing && !closed ? existing : null
     const kept = new Map((open?.nodes ?? []).map((node) => [node.issue, node]))
     for (const old of kept.values()) {
       if (!old.runs.length) continue
@@ -313,9 +326,10 @@ export function declareGraph(file, { ctx, task }, nodes, by, now = new Date().to
       repo: ctx.name,
       branch: ctx.branch,
       declared: stampOf(by, now),
-      closed: null,
+      closed: open?.closed ?? null,
+      closes: open?.closes ?? [],
       nodes: merged,
-      earlier: existing?.closed ? [...(existing.earlier ?? []), { ...existing, earlier: undefined }] : (existing?.earlier ?? []),
+      earlier: closed ? [...(existing.earlier ?? []), { ...existing, earlier: undefined }] : (existing?.earlier ?? []),
       updated_at: now,
     }
     writeJsonAtomic(file, record)
@@ -351,7 +365,11 @@ export const lastRun = (node) => node.runs.at(-1) ?? null
 /** The pass that stands for `node`: the last pass of its last run, or `null`. */
 export const standingPass = (node) => lastRun(node)?.passes.at(-1) ?? null
 
-/** The state of `node` as its runs record it (see the top of this file). */
+/**
+ * The state of `node` as its runs record it (see the top of this file),
+ * short of a reopen: whether one counts takes the transcript, and
+ * `liveStatus()` in `graph-state.mjs` reads it.
+ */
 export function recordedState(node) {
   const run = lastRun(node)
   if (!run) return 'waiting'
@@ -378,9 +396,8 @@ export function graphView(record, stateOf = recordedState) {
     return [node.issue, typeof found === 'string' ? { state: found, changed: [], lost: false } : found]
   }))
   const nodes = record.nodes.map((node) => {
-    const { state, changed, lost } = statuses.get(node.issue)
     const waitingFor = node.depends_on.filter((issue) => statuses.get(issue).state !== 'passed')
-    return { node, state, changed, lost, waitingFor }
+    return { node, ...statuses.get(node.issue), waitingFor }
   })
   const startable = nodes.filter(({ state, waitingFor }) => ['waiting', 'reopened', 'failed'].includes(state) && !waitingFor.length)
   return { nodes, startable }
@@ -413,13 +430,16 @@ export function renderGraph(record, view) {
   const byIssue = new Map(record.nodes.map((node) => [node.issue, node]))
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
   const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
-  for (const { node, state, changed, lost } of view.nodes) {
+  if (view.unclosed) lines.push(`Not closed: a close was recorded at ${view.unclosed.at}, and it does not count: ${view.unclosed.why}.`, '')
+  for (const { node, state, changed, lost, reopen, unproven } of view.nodes) {
     const run = lastRun(node)
     const pass = standingPass(node)
     lines.push(`${nodeLabel(node)}: ${state}`)
     if (state === 'running') lines.push(`  started ${run.started.at}${run.feedback ? `, again, with the feedback ${quoted(run.feedback)}` : ''}`)
     if (state === 'failed') lines.push(`  failed ${run.failed.at}, feedback ${quoted(run.failed.feedback)}`)
     if (pass) lines.push(`  passed on commit ${short(pass.commit)}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
+    if (state === 'reopened') lines.push(`  reopened ${reopen.at}, by a person at the prompt, with the reason ${quoted(reopen.reason)}`)
+    if (unproven) lines.push(`  a reopen was recorded at ${unproven.at}, and it does not count: ${unproven.why}`)
     if (state === 'needs_review') lines.push(`  ${afterPass(pass, changed, lost)}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)
     lines.push(`  label ${node.label}: requires ${listed(requiredBy(node.label))}`)
     lines.push(`  owns ${node.files.map(quoted).join(', ')}`)
