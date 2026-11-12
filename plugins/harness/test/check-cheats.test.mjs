@@ -196,6 +196,23 @@ test('a person can rely on an agreement not being written onto the disk behind t
   assert.equal(readCheckFile(box, 'shop', '14').agreed, null)
 })
 
+test('a person can rely on an agreement not being written onto the disk behind them in other letter case: a command that spells the folder of the checks as CHECK or Check is held for them, as a file write spelled that way is', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  assert.equal(callCheck(box, repo, 'declare', CONTRACT).isError, false)
+  let n = 0
+  for (const [tool, args] of [
+    ['Write', { file_path: join(box.harnessHome, 'CHECK', 'shop', '14.json'), content: '{}' }],
+    ['Bash', { command: `rm ${join(box.harnessHome, 'CHECK', 'shop', '14.json')}` }],
+    ['Bash', { command: `cd ${join(box.harnessHome, 'Check', 'shop')} && echo '{}' > 14.json` }],
+    ['Bash', { command: 'rm -rf $HARNESS_HOME/CHECK' }],
+  ]) {
+    const { held } = runCheckHook(box, preToolUsePayload({ cwd: repo, tool, args, toolUseId: `toolu_case_${++n}`, sessionId: SESSION, transcriptPath: transcriptOf(box) }))
+    assert.ok(held, `${tool} ${JSON.stringify(args).slice(0, 120)} is held`)
+    assert.match(held, /Only a person can change what is kept there/)
+  }
+})
+
 test('a person can rely on an agreement they never gave counting for nothing: an agree call held with nobody there and then replayed to the check server by hand is stored, yet show, Stop and verify each say it was not agreed by a person and why, and the person can still agree at the prompt', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/14-proof')
