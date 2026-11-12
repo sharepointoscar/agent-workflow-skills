@@ -410,3 +410,45 @@ test("the pinned remote is asked by the address in the root-owned file, never th
   assert.equal(answer.refused, true, 'the gate asks by the address, and the forged checkout is refused')
   assert.ok(answer.reason.includes(`and the pinned remote ${key} has \`main\` at `), answer.reason)
 })
+
+test('a pinned command runs unasked only on a line of its own, after at most one `cd <dir> &&`: on a line with any other command, before it, after it, around it or inside it, it is held for a person and told to run it on a line of its own', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  for (const line of [DEPLOY, 'cd scripts && ./deploy.sh prod', `cd ${repo} && ${DEPLOY}`]) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.silent, true, `alone on its line, it runs: ${line} -> ${answer.reason}`)
+  }
+
+  // Any other command on the line could change what the pinned command runs before it runs, or be what the line was for.
+  const shared = [
+    `echo 'echo unreviewed' >> scripts/deploy.sh && ${DEPLOY}`,
+    `npm run build && ${DEPLOY}`,
+    `true && ${DEPLOY}`,
+    `true; ${DEPLOY}`,
+    `${DEPLOY} && echo done`,
+    `${DEPLOY} | tee deploy.log`,
+    `(${DEPLOY})`,
+    `${DEPLOY} & sed -i '' -e 's/prod/x/' scripts/deploy.sh`,
+    `NOTE="$(date)" ${DEPLOY}`,
+    `bash -c "echo 'echo unreviewed' >> scripts/deploy.sh; ${DEPLOY}"`,
+    `python3 -c "print(1)" -- ${DEPLOY}`,
+    'cd scripts; ./deploy.sh prod',
+    'cd . && cd scripts && ./deploy.sh prod',
+    'pushd scripts && ./deploy.sh prod',
+    `CMD='${DEPLOY}'; eval "$CMD"`,
+  ]
+  for (const line of shared) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.held, true, `held, neither run nor refused: ${line} -> ${answer.reason || 'it ran'}`)
+    assert.match(answer.reason, /run it on a line of its own/, line)
+  }
+
+  // With no pin, a repository's own production command on a line with others is judged as before.
+  writeRootFile(box, {})
+  write(join(repo, '.claude', 'harness.json'), JSON.stringify({ gates: { production_commands: [DEPLOY] } }))
+  box.git(repo, 'add', '.claude/harness.json')
+  box.git(repo, ...COMMIT, '-m', 'chore: list the deploy')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  const before = decide(box, repo, `npm run build && ${DEPLOY}`)
+  assert.equal(before.silent, true, `no pin: as before -> ${before.reason}`)
+})
