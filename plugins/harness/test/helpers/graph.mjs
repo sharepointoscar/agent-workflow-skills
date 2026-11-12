@@ -188,14 +188,17 @@ export const nodeContract = (name) => ({
  * (#14): a person agrees to it, a builder sees the test fail, edits
  * `src/<name>/index.mjs`, sees the test and the suite pass and commits, and a
  * verifying agent of another session records a pass for its one acceptance
- * check on that commit. Returns `{ commit, builder, verifier, contract }`.
+ * check on that commit. `also` are more files the builder edits, inside the
+ * files of the check. Returns `{ commit, builder, verifier, contract }`.
  */
-export function verified(box, dir, name) {
+export function verified(box, dir, name, { also = [] } = {}) {
   const branch = box.git(dir, 'rev-parse', '--abbrev-ref', 'HEAD')
   const contract = nodeContract(name)
   agreedCheck(box, dir, contract, { sessionId: BUILDER })
   const builder = new Work(box, dir, { sessionId: BUILDER, branch })
-  builder.run(contract.test_command, { ok: false }).edit(`src/${name}/index.mjs`).run(contract.test_command).run(contract.suite_command)
+  builder.run(contract.test_command, { ok: false }).edit(`src/${name}/index.mjs`)
+  for (const file of also) builder.edit(file)
+  builder.run(contract.test_command).run(contract.suite_command)
   const commit = builder.commit(`feat: the ${name}`)
   const verifier = reVerify(box, dir, name)
   return { commit, builder, verifier, contract }
