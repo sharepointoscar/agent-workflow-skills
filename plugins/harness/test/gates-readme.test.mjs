@@ -334,3 +334,26 @@ test("the README says what the orchestrator's settlements of 2026-11-12 on #16 Â
   said(production, 'the checkout is set not to see exec bits or links', 'as the production gate says it')
   said(unseen, 'With nothing pinned, `core.fileMode=false` and `core.symlinks=false`', 'what they still hide')
 })
+
+test("the README says what the orchestrator's rulings of 2026-11-12 on #16 Â· [Task] Only a root-owned file can soften an approval gate changed, in the words the hook uses: the refusal of an unseen exec bit or link says how to put it back, and a pinned checkout the gates hook cannot compare within `HARNESS_GIT_BUDGET_MS` is held for a person", () => {
+  const production = readFileSync(join(PLUGIN_ROOT, 'lib', 'gates', 'production.mjs'), 'utf8')
+  const asker = readFileSync(join(PLUGIN_ROOT, 'lib', 'git.mjs'), 'utf8')
+  const pinning = PART.slice(PART.indexOf('\n**Pinning production.**'), PART.indexOf('\n**Changing a gate.**'))
+  const limits = pinning.slice(pinning.indexOf('\nWhat listing a command in a pin costs:\n'))
+  const said = (text, words, what) => assert.ok(text.includes(words), `${what}: "${words}"`)
+
+  const index = pinning.slice(pinning.indexOf('\nWith a pin, "nothing uncommitted" is judged on an index'), pinning.indexOf('\nWhat git can be made to say of a checkout'))
+  for (const words of ['`git config core.fileMode true`', '`git config core.symlinks true`', '`git checkout --`', 'a file that also holds an edit']) said(index, words, 'how the refusal says to put them back')
+
+  const start = limits.indexOf('\n- **A checkout that cannot be compared in time.**')
+  assert.ok(start !== -1, 'a limit of its own, beside the others')
+  const after = limits.slice(start + 1).search(/\n(?:- |\n)/)
+  const bullet = limits.slice(start, after === -1 ? undefined : start + 1 + after)
+  said(bullet, 'the checkout could not be compared to the pinned commit in time', 'the README quotes the hook')
+  said(production, 'the checkout could not be compared to the pinned commit in time', 'as the production gate says it')
+  for (const words of ['`HARNESS_GIT_BUDGET_MS`', '15 seconds', 'held for a person', 'the remote is not asked']) said(bullet, words, 'what the budget is, and what it costs')
+  said(asker, 'BUDGET_MS = 15000', 'as `git.mjs` sets it')
+
+  const row = README.split('\n').find((line) => line.startsWith('| `HARNESS_GIT_BUDGET_MS` |'))
+  assert.ok(row?.includes('the rules hooks and the gates hook'), `the settings row covers both hooks: ${row}`)
+})
