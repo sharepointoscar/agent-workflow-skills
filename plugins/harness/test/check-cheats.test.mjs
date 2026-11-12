@@ -12,9 +12,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { sandbox } from './helpers/sandbox.mjs'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 import { preToolUsePayload } from './helpers/state-server.mjs'
 import { CONTRACT, OTHER_SESSION, SESSION, Work, agreedCheck, callCheck, checkFile, readCheckFile, runCheckHook, transcriptOf } from './helpers/check.mjs'
 
@@ -270,4 +270,19 @@ test('a person can rely on a pass being backed by a command that worked: a verif
   const fail = other.call('verify', { check: 'total-shown', result: 'fail', evidence: failed })
   assert.equal(fail.isError, false, fail.text)
   assert.equal(stateOf(box, repo), 'failed')
+})
+
+test('the README tells a person where a run of the declared command counts, what may stand in front of it, that a pass needs a call that worked, and which shortcuts the proof still cannot see', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
+  for (const said of [
+    'A run counts only at the top of the checkout, with nothing but a `cd` in front of it on its line.',
+    'which follows a `cd` made in an earlier',
+    'is declared with its own `cd` (`cd api && npm test`)',
+    '`false && npm test`',
+    'a call that failed does not show a pass',
+    'A variable set in front of the declared command is read as part of the same command',
+    "The plugin's own check server, run by hand with",
+  ]) assert.ok(part.includes(said), `the README says: ${said}`)
+  assert.ok(!part.includes('It is recognised after a `cd`'), 'the README no longer says that a run after any cd counts')
 })
