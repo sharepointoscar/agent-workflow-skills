@@ -18,6 +18,7 @@
 import { DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, noteTranscript, quoted, readCheck } from './check.mjs'
 import { checksSummary, evaluate, sameAgent } from './check-state.mjs'
 import { harnessHome } from './home.mjs'
+import { checkLessonsSaid, lessonsForNaming } from './lesson.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 
@@ -129,11 +130,15 @@ export function stopFinding(input) {
 
   const missing = evaluation.missing.map((item) => item.text)
   if (!missing.length) {
+    // A check a lesson points at is named with the lesson, so the refusal says which failure it is there to stop (#15).
+    const lessons = lessonsForNaming()
+    const lessonsOf = (id) => checkLessonsSaid(lessons, ctx.name, task.key, id)
     for (const check of evaluation.checks.filter((each) => each.result === 'fail')) {
-      missing.push(`The acceptance check ${quoted(check.id)} failed when a different agent ran it (tool call ${check.recorded.evidence?.tool_use_id ?? 'not named'}, commit ${String(check.recorded.commit).slice(0, 7)}): do ${quoted(check.action)}, and see ${quoted(check.observation)}.`)
+      const lesson = lessonsOf(check.id)
+      missing.push(`The acceptance check ${quoted(check.id)} failed when a different agent ran it (tool call ${check.recorded.evidence?.tool_use_id ?? 'not named'}, commit ${String(check.recorded.commit).slice(0, 7)}): do ${quoted(check.action)}, and see ${quoted(check.observation)}.${lesson ? ` ${lesson.charAt(0).toUpperCase()}${lesson.slice(1)}.` : ''}`)
     }
     if (claim.verified && evaluation.state === 'needs_review') {
-      const open = evaluation.checks.filter((check) => check.result === 'unverified').map((check) => `${quoted(check.id)} (${check.why})`)
+      const open = evaluation.checks.filter((check) => check.result === 'unverified').map((check) => `${quoted(check.id)} (${[check.why, lessonsOf(check.id)].filter(Boolean).join('; ')})`)
       missing.push(
         `The task is not verified: ${checksSummary(evaluation.checks)}. ${built ? 'This agent built the work, so it cannot verify it: a different agent must' : 'A different agent than the one that built the work must'} run every agreed check and record each result with the ${VERIFY_TOOL} tool. Without a result that counts: ${open.join(', ')}.`,
       )
