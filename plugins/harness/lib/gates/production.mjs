@@ -291,17 +291,17 @@ const OFF = new Set(['false', 'no', 'off', '0', ''])
  * told to convert it with: the attributes set on it, and `core.autocrlf` and
  * `core.eol` when they are set. Every committed file is read again for this,
  * as it is, with no conversion; links and submodules hold no bytes of their
- * own and are left out.
+ * own and are left out. The index is listed once, whole: handed names, git
+ * matches every file it holds against each of them, which on a large
+ * checkout takes seconds a call.
  */
 function convertedOn(ask, settings) {
-  for (const files of callsOf(ask('ls-files', '-z').split('\0').filter(Boolean))) {
-    const committed = new Map()
-    for (const entry of ask('--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...files).split('\0')) {
-      const listed = /^(100644|100755) ([0-9a-f]+) 0\t(.*)$/s.exec(entry)
-      if (listed) committed.set(listed[3], listed[2])
-    }
-    const plain = [...committed.keys()]
-    if (plain.length === 0) continue
+  const committed = new Map()
+  for (const entry of ask('ls-files', '-s', '-z').split('\0')) {
+    const listed = /^(100644|100755) ([0-9a-f]+) 0\t(.*)$/s.exec(entry)
+    if (listed) committed.set(listed[3], listed[2])
+  }
+  for (const plain of callsOf([...committed.keys()])) {
     const onDisk = ask('hash-object', '--no-filters', '--', ...plain).split('\n')
     const file = plain.find((name, i) => onDisk[i] !== committed.get(name))
     if (file === undefined) continue
