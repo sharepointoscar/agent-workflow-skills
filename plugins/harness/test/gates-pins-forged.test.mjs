@@ -21,7 +21,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
@@ -807,4 +807,56 @@ test('under a pin, a checkout set not to see exec bits or links (`core.fileMode=
   const scratch = join(box.harnessHome, 'scratch')
   assert.deepEqual(existsSync(scratch) ? readdirSync(scratch) : [], [], 'nothing is left behind in the scratch folder')
   assert.deepEqual(readdirSync(join(repo, '.git')).sort(), gitDirBefore, 'nothing is left behind in `.git`')
+})
+
+test("the refusal of a pinned checkout set not to see exec bits or links says how to put them back (the orchestrator, 2026-11-12): its Instead line names each file and the setting that hides it, `git config core.fileMode true` or `git config core.symlinks true`, then `git checkout --` those files, never a file that also holds an edit, and doing what it says lets the pinned command run", (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  // A name a shell would split and a quote would end, so the command is proven to be one a person can paste.
+  const note = "scripts/it's a note.txt"
+  const edited = join(repo, 'scripts', 'edited.txt')
+  const link = join(repo, 'scripts', 'current')
+  write(join(repo, note), 'read me\n')
+  chmodSync(join(repo, note), 0o644)
+  write(edited, 'as committed\n')
+  chmodSync(edited, 0o644)
+  symlinkSync('deploy.sh', link)
+  box.git(repo, 'add', '.')
+  box.git(repo, ...COMMIT, '-m', 'feat: a note, a file and a link to the deploy script')
+  box.git(repo, 'push', '-q', 'origin', 'main')
+  box.git(repo, 'config', 'core.fileMode', 'false')
+  box.git(repo, 'config', 'core.symlinks', 'false')
+
+  chmodSync(join(repo, note), 0o755)
+  rmSync(link)
+  writeFileSync(link, 'deploy.sh')
+  // An exec bit and an edit on one file: putting the file back as committed would throw the edit away.
+  chmodSync(edited, 0o755)
+  appendFileSync(edited, 'an edit\n')
+
+  const answer = decide(box, repo, DEPLOY)
+  assert.equal(answer.refused, true, `the pinned command is stopped -> ${answer.silent ? 'it ran' : answer.reason}`)
+  const instead = /^Instead: (.*)$/m.exec(answer.reason)?.[1] ?? ''
+  const commands = [...instead.matchAll(/`(git [^`]*)`/g)].map((match) => match[1])
+  assert.ok(commands.includes('git config core.fileMode true'), `the setting that hides the exec bit -> ${instead}`)
+  assert.ok(commands.includes('git config core.symlinks true'), `the setting that hides the link -> ${instead}`)
+  assert.ok(commands.includes(`git checkout -- 'scripts/it'\\''s a note.txt'`), `the file whose exec bit changed, quoted for a shell -> ${instead}`)
+  assert.ok(commands.includes("git checkout -- 'scripts/current'"), `the link that is a plain file -> ${instead}`)
+  assert.ok(commands.indexOf('git config core.fileMode true') < commands.indexOf(`git checkout -- 'scripts/it'\\''s a note.txt'`), `the setting first, then the checkout -> ${instead}`)
+  assert.ok(commands.indexOf('git config core.symlinks true') < commands.indexOf("git checkout -- 'scripts/current'"), `the setting first, then the checkout -> ${instead}`)
+  assert.ok(!commands.some((command) => command.includes('edited.txt')), `a file that holds an edit is never put back -> ${instead}`)
+  assert.match(instead, /merge the work into the default branch/, 'the edit is still work to commit')
+
+  // Doing what it says, each command as it is written there.
+  for (const command of commands) {
+    const done = spawnSync('/bin/sh', ['-c', command], { cwd: repo, env: box.env, encoding: 'utf8' })
+    assert.equal(done.status, 0, `${command}: ${done.stderr}`)
+  }
+  assert.equal(statSync(join(repo, note)).mode & 0o111, 0, 'the exec bit is as committed again')
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link is a link again')
+  assert.equal(readFileSync(edited, 'utf8'), 'as committed\nan edit\n', 'the edit was left alone')
+  writeFileSync(edited, 'as committed\n')
+  chmodSync(edited, 0o644)
+  const after = decide(box, repo, DEPLOY)
+  assert.equal(after.silent, true, `every file as committed again, so the pinned command runs -> ${after.reason}`)
 })
