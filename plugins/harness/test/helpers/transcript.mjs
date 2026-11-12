@@ -251,6 +251,38 @@ export class Transcript {
     return this.interrupt(INTERRUPT_FOR_TOOL_USE)
   }
 
+  /**
+   * A Bash call refused before it ran with no person asked: by a hook's
+   * `deny` (`by: 'hook'`) or by a deny rule of the permission settings
+   * (`by: 'rule'`). Both lines are as Claude Code 2.1.311 wrote them in a
+   * headless session on 2026-11-11, when this plugin's rules hook refused
+   * `git add -A` and a project deny rule refused `rm -rf notes`: the result
+   * is an error, the line is marked `toolDenialKind: "permission-rule"`,
+   * `permissionDecision` says who decided, and no interrupt marker follows.
+   */
+  deniedBash(command, { by = 'hook' } = {}) {
+    const toolUseId = id('toolu')
+    const call = this.#assistant([{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command, description: 'run a command' }, caller: { type: 'direct' } }], 'tool_use')
+    const said =
+      by === 'hook'
+        ? `PreToolUse:Bash hook error: Refused by the harness: this command was not run.\n\nRule \`git-add-all\`: "Files are added by explicit path."\nFound: ${command}`
+        : `Permission to use Bash with command ${command} has been denied.`
+    const decidedBy =
+      by === 'hook'
+        ? { decision: 'reject', source: 'hook', reasonType: 'hook', reasonCode: 'hook:PreToolUse' }
+        : { decision: 'reject', source: 'config', reasonType: 'rule', ruleSource: 'projectSettings', reasonCode: 'rule:projectSettings' }
+    return this.#push({
+      ...this.#common(),
+      type: 'user',
+      promptId: this.promptId,
+      message: { role: 'user', content: [{ type: 'tool_result', content: said, is_error: true, tool_use_id: toolUseId }] },
+      toolUseResult: `Error: ${said}`,
+      toolDenialKind: 'permission-rule',
+      permissionDecision: decidedBy,
+      sourceToolAssistantUUID: call.uuid,
+    })
+  }
+
   /** The marker Claude Code writes when a person interrupts a turn. */
   interrupt(text = INTERRUPT) {
     return this.#push({ ...this.#common(), type: 'user', promptId: this.promptId, message: { role: 'user', content: [{ type: 'text', text }] } })

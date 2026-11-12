@@ -2141,3 +2141,39 @@ test('a person reading a receipt can tell how each agent came to be filed in it:
   assert.deepEqual(byWhom, { [OTHER_SESSION]: ['directory', null, null], [SESSION]: ['own_line', 'harness_home', 'not_found'] }, 'the agent seen in the checkout is told from the one that only named the repository')
   assert.match(box.command(worktree, ['--offline']).stdout, /^- Filed by: own HARNESS-TASK line ×1 \(1 claimed, no checkout seen\), directory ×2; host taken from the harness home ×1$/m)
 })
+
+test('a person comparing two runs counts only the tests that ran and the calls a person refused: a command refused by a hook of this plugin, or by a deny rule of the settings, did not run', (t) => {
+  // Seen live on Claude Code 2.1.311, headless, 2026-11-11: this plugin's rules
+  // hook refused `git add -A`, a project deny rule refused `rm -rf notes`, and
+  // both were written with `toolDenialKind: "permission-rule"`, not as a
+  // person's refusal. Nobody refused them, and neither ran: read as calls that
+  // ran and failed, a refused test command was a failed test run, and the same
+  // command sent again, or run once it was allowed, was a retry.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('stage the work and run the tests')
+    .deniedBash('git add -A && npm test', { by: 'hook' })
+    .deniedBash('git add -A && npm test', { by: 'hook' })
+    .deniedBash('npm test', { by: 'rule' })
+    .bash('npm test', { result: 'all passing' })
+    .say('Done.')
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.test_commands, [{ command: 'npm test', runner: 'npm test', result: 'passed' }], 'the one test run is the one that ran')
+  assert.deepEqual([receipt.counts.test_commands, receipt.counts.tests_passed, receipt.counts.tests_failed, receipt.counts.tests_unknown], [1, 1, 0, 0], 'no refused command is a failed test run, or one with an unknown result')
+  assert.deepEqual(main.retries, [], 'a refused command is no attempt: sent again, or run once it is allowed, it is no retry')
+  assert.equal(receipt.counts.retries, 0)
+  assert.deepEqual(main.tools, { Bash: 4 }, 'all four are calls the agent made')
+  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 0, total: 0 }, 'and nobody corrected the agent: a hook and a rule refused, not a person')
+  assert.equal(receipt.counts.user_corrections, 0)
+  const summary = box.command(repo, ['--offline']).stdout
+  assert.match(summary, /^- Tests: 1 run, 1 passed, 0 failed \(npm test\)$/m, summary)
+  assert.match(summary, /^- Retries: 0$/m, summary)
+  assert.match(summary, /^- User prompts: 1, user corrections: 0$/m, summary)
+})
