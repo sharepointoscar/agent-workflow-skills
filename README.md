@@ -1201,6 +1201,16 @@ What listing a command in a pin costs:
   `it would run outside any checkout`.
 - **When git itself gives no answer**, which folder is a checkout of what is not known, and a
   command a pin lists is held for a person wherever it is typed.
+- **A checkout that uses filters.** A filter is a program git hands a file to and compares what
+  it hands back, so it can make an edited file read as the committed one. Where git would run one
+  on a file the pinned commit holds (a `filter.<name>.clean` or `filter.<name>.process` setting,
+  in the checkout's settings or your own, for a file `.git/info/attributes`, a `.gitattributes` or
+  the file `core.attributesFile` names sets it on), the tree is not compared, and the pinned command
+  is held for a person. The prompt reads `the checkout uses filters: git would run …`, names the
+  filter and a file, and gives the reason: a filter can hand git the committed bytes for an edited
+  file, so it cannot be compared to the pinned commit.
+  A Git LFS checkout is one, so it does not meet a pin. The gate never starts the filter, and it
+  still asks the remote, so a commit the remote does not hold is still refused.
 
 **A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
 A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
@@ -1439,15 +1449,14 @@ What the gates do not see:
   were and runs with the changed one. A `git apply`, `git stash pop` or `git cherry-pick` earlier on
   the line is held for a person. `git checkout <branch> -- <file>` is not, and neither is a write by
   any other program.
-- **What the checkout's own git is told to do with a file's contents.** Under a pin the gate builds
-  its own index (see "Pinning production"), and git still runs, on each file it reads, the filter
-  the checkout's settings name for it: a `filter.<name>.clean` command, picked for a file by
-  `.git/info/attributes`, by the file `core.attributesFile` names, or by a committed
-  `.gitattributes`. A filter that hands git the committed bytes makes an edited file read as
-  unchanged, and the pinned command runs with the edit. With nothing pinned, whether anything is
-  uncommitted is asked of the checkout's own index, and the account sets what that git looks at:
+- **What the checkout's own git is told to do with a file's contents.** Under a pin none of this
+  hides a change (see "Pinning production"). With nothing pinned, whether anything is uncommitted
+  is asked of the checkout's own index, and the account sets what that git looks at:
   `git update-index --skip-worktree` or `--assume-unchanged` keeps a changed file from being
   counted, and `.git/info/exclude` or the file `core.excludesFile` names keeps a new one.
+  With nothing pinned, a filter git runs on a file also counts: a `filter.<name>.clean` command,
+  picked for a file by `.git/info/attributes`, by the file `core.attributesFile` names, or by a
+  `.gitattributes`, that hands git the committed bytes makes an edited file read as unchanged.
 - **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
   hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
   `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
