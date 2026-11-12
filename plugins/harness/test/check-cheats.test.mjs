@@ -64,3 +64,23 @@ test('a person is not told a task is done when the test was made to pass by rewr
   other.work.shell(TEST).shell(SUITE)
   assert.match(other.work.stop(DONE).sentBack, /outside the declared files: "test\/total\.test\.mjs"/, 'a script that rewrote it is found in the diff all the same')
 })
+
+test('a person is not told a task is done on a run whose failure was hidden: `|| true`, `; true` and `2>/dev/null; echo ok` after the declared test or the suite leave its result unknown, which is never a pass', (t) => {
+  const { work } = agreed(t)
+  work.run(TEST, { ok: false }).edit('src/total.mjs')
+  for (const tail of [' || true', '; true', ' 2>/dev/null; echo ok']) {
+    work.run(`${TEST}${tail}`)
+    const { sentBack } = work.stop(DONE)
+    assert.match(sentBack, /No green run after the last edit/, `${TEST}${tail}`)
+    assert.match(sentBack, new RegExp(`could not be judged \\(tool call ${work.lastCall}\\)`), `the run is named: ${TEST}${tail}`)
+  }
+  work.run(TEST)
+  for (const tail of [' || true', '; true', ' 2>/dev/null; echo ok']) {
+    work.run(`${SUITE}${tail}`)
+    const { sentBack } = work.stop(DONE)
+    assert.match(sentBack, /The suite was not seen passing after the last edit/, `${SUITE}${tail}`)
+    assert.doesNotMatch(sentBack, /No green run/, 'only the suite is missing')
+  }
+  work.run(SUITE)
+  assert.equal(work.stop(DONE).answer, null, 'run as declared, both count')
+})
