@@ -9,11 +9,16 @@
  * `tools/call` that follows carries the same id. When the hook answers that
  * the call is held for a person, the call reaches the server only when the
  * test says a person approved it. Nothing is mocked.
+ *
+ * A call that was held is also written into the transcript of the agent that
+ * made it, as Claude Code writes it: the `tool_use`, and the line of its
+ * result with `permissionDecision`, which says who let the call through. An
+ * agreement counts only when that line says a person approved the call.
  */
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, stopPayload, subagentStopPayload } from './sandbox.mjs'
 import { INITIALIZE, INITIALIZED, preToolUsePayload, serve } from './state-server.mjs'
@@ -31,6 +36,57 @@ const AUTHOR = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.
 const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
 
 export const transcriptOf = (box, sessionId = SESSION) => join(box.projects, 'project', `${sessionId}.jsonl`)
+
+/**
+ * What Claude Code 2.1.311 writes as `permissionDecision` on the line of a
+ * tool call's result, each seen in a real transcript: a call a person
+ * approved at the prompt (interactive session, 2026-11-12), one the
+ * permission mode let through, one the classifier let through, and one a
+ * person refused. `NOBODY` is the refusal of a call that needed approval in a
+ * headless session with nobody to ask, as `lib/receipt.mjs` records it was
+ * seen. `ALWAYS` and `NO_SCOPE` were not seen: they are a person's approval
+ * with a `grantScope` other than `once`, as a grant that outlives the call
+ * would be, which must not count as an approval of this call until its real
+ * shape is seen and ruled on. Only `grantScope` differs from `PERSON_ONCE`.
+ */
+export const DECIDED = {
+  PERSON_ONCE: { decision: 'accept', source: 'user_temporary', grantScope: 'once', reasonCode: 'unknown' },
+  MODE: { decision: 'accept', source: 'config', reasonType: 'mode' },
+  CLASSIFIER: { decision: 'accept', source: 'config', reasonType: 'classifier' },
+  PERSON_REFUSED: { decision: 'reject', source: 'user_reject' },
+  NOBODY: { decision: 'reject', source: 'config' },
+  ALWAYS: { decision: 'accept', source: 'user_temporary', grantScope: 'session', reasonCode: 'unknown' },
+  NO_SCOPE: { decision: 'accept', source: 'user_temporary', reasonCode: 'unknown' },
+}
+
+/**
+ * Write a call of a check tool into the transcript of the agent that made
+ * it, in the shape Claude Code gives a tool call: the assistant line with the
+ * `tool_use`, and the user line with its result and `decided` as
+ * `permissionDecision`. `text` is what the server answered, or `null` for a
+ * call that was refused and never made.
+ */
+export function recordCall(box, { cwd, sessionId = SESSION, agentId = null }, { toolUseId, tool, args = {}, text = null, isError = false, decided }) {
+  const paths = transcriptPaths(join(box.projects, 'project'), sessionId)
+  const path = agentId ? paths.subagent(agentId) : paths.main
+  box.clock = Math.max(box.clock ?? 0, Date.now()) + 1000
+  const line = (at) => ({ parentUuid: null, isSidechain: agentId !== null, uuid: `uuid_check_${process.pid}_${++serial}`, timestamp: new Date(at).toISOString(), userType: 'external', entrypoint: 'sdk-cli', cwd, sessionId, version: '2.1.311', gitBranch: 'feat/14-proof', ...(agentId ? { agentId } : {}) })
+  const call = { ...line(box.clock), type: 'assistant', message: { role: 'assistant', type: 'message', content: [{ type: 'tool_use', id: toolUseId, name: `${CHECK_PREFIX}${tool}`, input: args, caller: { type: 'direct' } }], stop_reason: 'tool_use' } }
+  box.clock += 1000
+  const refused = text === null
+  const said = refused ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : text
+  const result = {
+    ...line(box.clock),
+    type: 'user',
+    message: { role: 'user', content: [{ tool_use_id: toolUseId, type: 'tool_result', content: refused ? said : [{ type: 'text', text: said }], ...(refused || isError ? { is_error: true } : {}) }] },
+    toolUseResult: refused ? 'User rejected tool use' : [{ type: 'text', text: said }],
+    ...(refused ? { toolDenialKind: 'user-rejected' } : {}),
+    sourceToolAssistantUUID: call.uuid,
+    ...(decided ? { permissionDecision: decided } : {}),
+  }
+  mkdirSync(dirname(path), { recursive: true })
+  appendFileSync(path, `${JSON.stringify(call)}\n${JSON.stringify(result)}\n`)
+}
 
 /** Run the check hook the way Claude Code does: the payload on stdin. Returns its parsed answer, or `null` for none. */
 export function runCheckHook(box, payload) {
@@ -58,8 +114,15 @@ let serial = 0
  * `between` runs after the hook and before the call arrives, as something
  * another agent does while the call waits at the prompt. With `hook: false`
  * the hook is not run, as when hooks are turned off.
+ *
+ * A held call is written into the transcript of the calling agent
+ * (`recordCall()`): approved, as a person's approval of that one call;
+ * with nobody there, as the refusal Claude Code writes. `decided` puts
+ * another `permissionDecision` on an approved call, as when the permission
+ * mode let it through, and `decided: false` leaves the call out of the
+ * transcript altogether. The id of the call is returned as `toolUseId`.
  */
-export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agentId = null, agentType = null, person = 'approves', hook = true, between = null } = {}) {
+export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agentId = null, agentType = null, person = 'approves', hook = true, between = null, decided = undefined } = {}) {
   const toolUseId = `toolu_check_${process.pid}_${++serial}`
   let held = null
   if (hook) {
@@ -68,7 +131,10 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
     const before = runCheckHook(box, payload)
     assert.equal(before.denied, null, `the hook refuses no check tool: ${before.denied}`)
     held = before.held
-    if (held !== null && person !== 'approves') return { text: null, isError: false, held }
+    if (held !== null && person !== 'approves') {
+      if (decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, decided: decided ?? DECIDED.NOBODY })
+      return { text: null, isError: false, held, toolUseId }
+    }
   }
   between?.() // what happens while the call waits at the prompt
   const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId, progressToken: 2 } } }
@@ -77,7 +143,10 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
   const response = answer(2)
   assert.ok(response, `the server answered the call; stdout: ${run.stdout}`)
   assert.ok(response.result, `the call got a result, not a protocol error: ${JSON.stringify(response.error)}`)
-  return { text: response.result.content.map((part) => part.text).join('\n'), isError: response.result.isError === true, held }
+  const text = response.result.content.map((part) => part.text).join('\n')
+  const isError = response.result.isError === true
+  if (held !== null && decided !== false) recordCall(box, { cwd, sessionId, agentId }, { toolUseId, tool, args, text, isError, decided: decided ?? DECIDED.PERSON_ONCE })
+  return { text, isError, held, toolUseId }
 }
 
 /**
@@ -139,6 +208,8 @@ export class Work {
   }
 
   #save() {
+    // What the file already holds stays: a check-tool call this agent made before its first line here is in it (`recordCall()`).
+    if (this.t.written === undefined && existsSync(this.path)) this.t.written = 0
     if (this.t.written === undefined) this.t.write(this.path)
     else this.t.flush(this.path)
     this.box.clock = this.t.clock
