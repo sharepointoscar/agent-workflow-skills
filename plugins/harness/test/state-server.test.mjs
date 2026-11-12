@@ -11,10 +11,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { INITIALIZE, INITIALIZED, STATE_SERVER, TOOL_PREFIX, callTool, preToolUsePayload, recordState, runHook, serve } from './helpers/state-server.mjs'
+import { INITIALIZE, INITIALIZED, STATE_HOOK, STATE_SERVER, TOOL_PREFIX, callTool, preToolUsePayload, recordState, runHook, serve } from './helpers/state-server.mjs'
 
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 const stateFile = (box, repo, task) => join(box.harnessHome, 'state', repo, `${task}.json`)
@@ -266,16 +266,52 @@ test('a call whose note was left for another tool, was used once already, or is 
  * started in `serverCwd`, handed all of them. `meta` is added to what each
  * call carries about itself. Returns `{ text, isError }` for each, in order.
  */
-function callAll(box, cwd, calls, { serverCwd = cwd, meta = {} } = {}) {
+/**
+ * A megabyte is handed to the hook and to the server as a file on their
+ * stdin, not over the pipe `spawnSync` makes for `input`. On a busy machine
+ * that pipe was seen not to deliver two megabytes whole: to the hook in 2 runs
+ * of 1,500, and to `/bin/cat` more often than that, so it is the pipe and not
+ * the reader. The reader then waits on its input for good, and a test with no
+ * limit waits with it. The hook and the server read their stdin the same way
+ * whatever it is, and each is given a limit here all the same.
+ */
+function onFile(box, name, text, run) {
+  const file = join(box.root, `${name}-${process.pid}.json`)
+  writeFileSync(file, text)
+  const stdin = openSync(file, 'r')
+  try {
+    return run({ stdio: [stdin, 'pipe', 'pipe'], env: box.env, encoding: 'utf8', killSignal: 'SIGKILL' })
+  } finally {
+    closeSync(stdin)
+    rmSync(file)
+  }
+}
+
+/** `runHook`, with what the hook is told handed over as a file, and half a minute to end in. */
+function runHookOnFile(box, payload) {
+  return onFile(box, 'told-to-the-hook', JSON.stringify(payload), (options) => spawnSync(process.execPath, [STATE_HOOK], { ...options, cwd: payload.cwd, timeout: 30000 }))
+}
+
+/** `serve`, with what the server is told handed over as a file, and a minute to end in. */
+function serveOnFile(box, cwd, messages) {
+  const run = onFile(box, 'told-to-the-server', `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`, (options) => spawnSync(process.execPath, [STATE_SERVER], { ...options, cwd, timeout: 60000 }))
+  const responses = run.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  return { run, answer: (id) => responses.find((response) => response.id === id) }
+}
+
+function callAll(box, cwd, calls, { serverCwd = cwd, meta = {}, hook = runHook, server = serve } = {}) {
   const transcriptPath = join(box.projects, 'project', 'session.jsonl')
   const messages = calls.map(([tool, args], i) => {
     const toolUseId = `toolu_all_${process.pid}_${++callAll.serial}`
-    const before = runHook(box, preToolUsePayload({ cwd, tool: `${TOOL_PREFIX}${tool}`, args, toolUseId, transcriptPath }))
-    assert.equal(before.status, 0, before.stderr)
+    const before = hook(box, preToolUsePayload({ cwd, tool: `${TOOL_PREFIX}${tool}`, args, toolUseId, transcriptPath }))
+    assert.equal(before.status, 0, `the hook before call ${i} ended by itself: ${before.signal ?? before.stderr}`)
+    const note = join(box.harnessHome, 'state-tickets', 'calls', `${toolUseId}.json`)
+    assert.ok(existsSync(note), `the hook left its note of call ${i}`)
+    assert.ok(statSync(note).size < 2000, `the note of call ${i} is short however much the call carries, not ${statSync(note).size} bytes`)
     return { jsonrpc: '2.0', id: 10 + i, method: 'tools/call', params: { name: tool, arguments: args, _meta: { ...meta, 'claudecode/toolUseId': toolUseId } } }
   })
-  const { run, answer } = serve(box, serverCwd, [INITIALIZE, INITIALIZED, ...messages])
-  assert.equal(run.status, 0, run.stderr)
+  const { run, answer } = server(box, serverCwd, [INITIALIZE, INITIALIZED, ...messages])
+  assert.equal(run.status, 0, `the server ended by itself: ${run.signal ?? run.stderr}`)
   return messages.map(({ id }) => {
     const { result } = answer(id)
     assert.ok(result, `call ${id - 10} was answered with a result`)
@@ -343,8 +379,9 @@ test('an agent that names another task, branch or repository in an argument, or 
 })
 
 test('a call with arguments of the wrong type, with fields missing, or a megabyte long is answered with an error of a few lines, and nothing is written', (t) => {
-  // Independent QA, 2026-11-11. Every call here was seen by the hook, so each
-  // is refused for what it carries, not for want of a note.
+  // Independent QA, 2026-11-11. Every call here was seen by the hook, which
+  // left a short note of it however much the call carries, so each is refused
+  // for what it carries, not for want of a note.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/10-state-probe')
   box.fakeGh({ issue: null })
@@ -383,7 +420,7 @@ test('a call with arguments of the wrong type, with fields missing, or a megabyt
     ['show', [MEGABYTE]],
   ]
 
-  const answers = callAll(box, repo, calls)
+  const answers = callAll(box, repo, calls, { hook: runHookOnFile, server: serveOnFile })
 
   calls.forEach(([tool, args], i) => {
     const what = `${tool} ${JSON.stringify(args).slice(0, 60)}`
@@ -401,7 +438,7 @@ test('a call with arguments of the wrong type, with fields missing, or a megabyt
     { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: ['record'], arguments: {} } },
     { jsonrpc: '2.0', id: 5, method: MEGABYTE },
   ]
-  const { run, answer } = serve(box, repo, [INITIALIZE, INITIALIZED, ...unreadable])
+  const { run, answer } = serveOnFile(box, repo, [INITIALIZE, INITIALIZED, ...unreadable])
   assert.equal(run.status, 0, 'the server is still there after all of them')
   assert.equal(run.stderr, '')
   for (const { id } of unreadable) {
