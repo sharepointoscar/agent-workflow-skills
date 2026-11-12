@@ -69,7 +69,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { git } from '../git.mjs'
+import { git, gitOrWhy } from '../git.mjs'
 import { mayBe, oneWord } from './commands.mjs'
 import { Unsure, found, judged, unjudged } from './finding.mjs'
 import { UNKNOWN, copiesOnRemotes, defaultBranches } from './git.mjs'
@@ -239,6 +239,28 @@ function pinOf(root, branch, pins) {
   return { pin }
 }
 
+/** How much of what git said a refusal quotes. */
+const SAID_SHOWN_MAX = 200
+/** `scheme://name:password@`, as far as the last `@` before the host. */
+const LOGS_IN_WITH = /([a-z][a-z0-9+.-]*:\/\/)[^/\s]*@/gi
+
+/**
+ * What git said when it could not read from a remote, fit to be quoted on
+ * one line of a refusal, or `''` when it said nothing. It is the first line
+ * that is git's own: not one the remote sent along, a hint or a warning.
+ * Git names the remote in it by its address, and writes an address without
+ * the name and password that log in. That is not relied on: what logs in is
+ * cut from every address in the line. The text may still hold words a
+ * remote chose, so it is cut short, and nothing in it can end the quote or
+ * start a line.
+ */
+function gitsWords(said) {
+  const lines = said.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const line = lines.find((candidate) => !/^(?:remote|hint|warning):/i.test(candidate)) ?? lines[0] ?? ''
+  const plain = line.replace(LOGS_IN_WITH, '$1').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/g, '?')
+  return plain.length > SAID_SHOWN_MAX ? `${plain.slice(0, SAID_SHOWN_MAX - 1)}…` : plain
+}
+
 /**
  * What keeps the repository at `root`, on the pinned branch `branch`, from
  * being at the commit the pinned remote has as that branch: a sentence, or
@@ -247,7 +269,9 @@ function pinOf(root, branch, pins) {
  * The remote is asked now, by the address the root-owned file gives for it.
  * The address is handed to git and to nothing else: the sentences name the
  * remote by its key, which holds no password and no token. No answer is a
- * refusal, whatever kept the answer away.
+ * refusal, whatever kept the answer away, and it says why in git's own
+ * words, which name the remote the way git does: see `gitsWords` for what
+ * is shown of them.
  */
 function offRemote(root, branch, pin, file) {
   const remote = `the pinned remote ${pin.key}`
@@ -255,18 +279,23 @@ function offRemote(root, branch, pin, file) {
   const ref = `refs/heads/${pin.branch}`
   let goesTo
   let said
+  let why
   try {
     // Git's settings can answer for an address from another place: a `url.<base>.insteadOf` rule, or a remote set up
     // under the address as its name. `--get-url` says where git would really go for it, and talks to nobody.
-    goesTo = git(root, 'ls-remote', '--get-url', '--', pin.address)
+    ;({ out: goesTo, said: why } = gitOrWhy(root, 'ls-remote', '--get-url', '--', pin.address))
     if (goesTo !== null && remoteKey(goesTo) !== pin.key) {
       return `git on this machine is set to ask another place than ${remote} when it is given that remote's address (a \`url.<base>.insteadOf\` rule, or a remote set up under that address), so its answer would not be the pinned remote's. Take that setting out, then run the production command again`
     }
-    said = goesTo === null ? null : git(root, 'ls-remote', '--', pin.address, ref)
+    if (goesTo !== null) ({ out: said, said: why } = gitOrWhy(root, 'ls-remote', '--', pin.address, ref))
+    else said = null
   } catch (error) {
     return silent(error.message)
   }
-  if (said === null) return silent('git could not read from it: it cannot be reached from here, or this account may not read it')
+  if (said === null) {
+    const words = gitsWords(why)
+    return silent(words ? `git said: \`${words}\`` : 'git could not read from it, and did not say why')
+  }
   // Asked for `refs/heads/main`, git also answers with any branch whose name ends that way. Only the branch of that exact name counts.
   const held = said.split('\n').map((line) => line.split('\t')).find(([, name]) => name === ref)?.[0]
   if (held === undefined) return `${remote} has no branch \`${pin.branch}\`, the branch ${file} pins for it`

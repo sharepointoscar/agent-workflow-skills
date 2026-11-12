@@ -27,10 +27,18 @@ function waitMs() {
  * finish in time, or it was killed. Silence is never read as an answer, or a
  * stalled machine would file work under the wrong task. Messages are asked
  * for in English so they can be told apart.
+ *
+ * Git is never let ask for a password. A remote that wants one would stop a
+ * hook on a question nobody is there to answer, on the terminal or in the
+ * window of a program that asks in the person's place. With prompts off and
+ * no such program (an empty `GIT_ASKPASS` also keeps git from `core.askPass`
+ * and `SSH_ASKPASS`), git says that it could not ask and exits. A credential
+ * helper is not a prompt, and still answers. Only a call that reaches a
+ * remote can want a password, so this changes nothing for one that does not.
  */
 function run(cwd, args) {
   const wait = waitMs()
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, env: { ...process.env, LC_ALL: 'C' } })
+  const done = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: wait, env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
   if (done.error?.code === 'ENOENT') throw new Error('git could not be started: it is not on PATH')
   if (done.error?.code === 'ETIMEDOUT') throw new Error(`git ${args[0]} did not answer within ${wait} ms`)
   if (done.error) throw new Error(`git ${args[0]} could not be run: ${done.error.message}`)
@@ -46,6 +54,19 @@ function run(cwd, args) {
 export function git(cwd, ...args) {
   const { status, stdout } = run(cwd, args)
   return status === 0 ? stdout : null
+}
+
+/**
+ * Run git in `cwd` and keep what it says when it answers "no": `{ out, said }`.
+ * `out` is what `git()` gives. `said` is what git wrote to its error output
+ * when `out` is `null`, and `''` when it wrote nothing or `out` is an answer.
+ * It is git's text as it came, which may hold whatever a remote sent along:
+ * the caller cuts and cleans what it shows of it. Throws when git gave no
+ * answer at all, as `git()` does.
+ */
+export function gitOrWhy(cwd, ...args) {
+  const { status, stdout, stderr } = run(cwd, args)
+  return status === 0 ? { out: stdout, said: '' } : { out: null, said: stderr }
 }
 
 /**
