@@ -253,3 +253,21 @@ test('a person is not told a task is done on a test that failed or passed somewh
   work.run(`cd .. && ${SUITE}`)
   assert.equal(work.stop(DONE).answer, null, 'a session that moved into a subfolder gets back with a cd')
 })
+
+test('a person can rely on a pass being backed by a command that worked: a verifier that cites a command that exited non-zero as its evidence for a pass is refused and nothing is recorded, and the same command is taken as evidence of a fail', (t) => {
+  const { box, repo } = built(t)
+  const other = new Work(box, repo, { sessionId: OTHER_SESSION, prompt: 'verify the agreed checks' })
+  other.run('node scripts/open-basket.mjs --items 2', { ok: false, result: 'Error: Cannot find module scripts/open-basket.mjs' })
+  const failed = other.lastCall
+
+  const pass = other.call('verify', { check: 'total-shown', result: 'pass', evidence: failed })
+  assert.equal(pass.isError, true, `a pass on a failed command was recorded: ${pass.text}`)
+  assert.match(pass.text, new RegExp(`The tool call ${failed} failed \\(it exited 1\\)`))
+  assert.match(pass.text, /Nothing was recorded\./)
+  assert.deepEqual(readCheckFile(box, 'shop', '14').verifications, [])
+  assert.equal(stateOf(box, repo), 'needs_review')
+
+  const fail = other.call('verify', { check: 'total-shown', result: 'fail', evidence: failed })
+  assert.equal(fail.isError, false, fail.text)
+  assert.equal(stateOf(box, repo), 'failed')
+})
