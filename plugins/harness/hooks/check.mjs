@@ -13,12 +13,17 @@
  * The ticket says the call was held and which contract the person was shown,
  * and the server agrees to nothing else.
  *
+ * So is a declaration that would replace a check a person agreed to, and so
+ * is a shell command or a file write that would write into the folder the
+ * checks are kept in (`lib/check-hold.mjs`): once a check is agreed, only a
+ * person changes it.
+ *
  * If the hook breaks, the call proceeds with no ticket and the server does
  * nothing for it; the reason is one line in `<harness home>/logs/errors.log`.
  */
 
-import { AGREE_TOOL, TOOL_PREFIX, UnreadableCheck, checkPath, readCheck } from '../lib/check.mjs'
-import { heldAgree } from '../lib/check-hold.mjs'
+import { AGREE_TOOL, DECLARE_TOOL, RefusedContract, TOOL_PREFIX, UnreadableCheck, checkContract, checkPath, contractDigest, readCheck } from '../lib/check.mjs'
+import { checkFileCommand, checkFileWrite, heldAgree, heldReplace } from '../lib/check-hold.mjs'
 import { harnessHome } from '../lib/home.mjs'
 import { askToolCall, guard, pass } from '../lib/hook.mjs'
 import { NoPlace, placeOf } from '../lib/state-place.mjs'
@@ -64,13 +69,40 @@ function beforeCheckTool(input) {
       return askToolCall(heldAgree(found.record, found.label, found.ctx.name))
     }
   }
+  if (input.tool_name === DECLARE_TOOL) {
+    const found = checkOf(input)
+    const contract = found?.record?.agreed ? contractIn(input.tool_input) : null
+    // An agreed check is replaced only by a person. One the server would refuse anyway, or that changes nothing, is not put to them.
+    if (contract && contractDigest(contract) !== found.record.digest) {
+      leaveTicket(harnessHome(), input.tool_use_id, { ...caller, held: 'replace', digest: contractDigest(contract) })
+      return askToolCall(heldReplace(found.record, contract, found.label, found.ctx.name))
+    }
+  }
   leaveTicket(harnessHome(), input.tool_use_id, caller)
   return pass()
+}
+
+/** The contract a `declare` call holds, or `null` when the server would refuse it. */
+function contractIn(args) {
+  try {
+    return checkContract(args ?? {})
+  } catch (error) {
+    if (error instanceof RefusedContract) return null
+    throw error
+  }
+}
+
+/** Before a shell command or a file write: hold one that would write where the checks are kept. */
+function beforeWrite(input) {
+  const cwd = input.cwd ?? process.cwd()
+  const held = input.tool_name === 'Bash' ? checkFileCommand(input.tool_input?.command, cwd) : checkFileWrite(input.tool_name, input.tool_input, cwd)
+  return held ? askToolCall(held) : pass()
 }
 
 guard('check', (input) => {
   const event = input.hook_event_name
   const tool = typeof input.tool_name === 'string' ? input.tool_name : ''
   if (event === 'PreToolUse' && tool.startsWith(TOOL_PREFIX)) return beforeCheckTool(input)
+  if (event === 'PreToolUse') return beforeWrite(input)
   return pass()
 })
