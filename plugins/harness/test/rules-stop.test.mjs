@@ -10,10 +10,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { sandbox, stopPayload, subagentStopPayload } from './helpers/sandbox.mjs'
-import { sandboxedHook } from './root-owned.mjs'
+import { rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
 /** The rules hook for the end of a turn as the tests start it: the function `hooks/rules-stop.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
 const STOP_HOOK = sandboxedHook('rules-stop', ['lib', 'rules', 'hook.mjs'], 'rulesStopHook')
@@ -324,4 +325,35 @@ test('a turn still broken after it was sent back once ends, and the person is to
 
   commitAll(box, repo, 'new.txt', 'other.txt')
   assert.equal(endTurn(box, repo, { message: 'fixed #12 · Upload endpoint', again: true }).silent, true, 'a turn put right after being sent back ends with nothing said')
+})
+
+// #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: a person who has set mechanical rules
+// can rely on them, because nothing an agent runs under their own account can switch a rule off. At the end of a turn as at a tool call.
+
+test('a person who finds an end-of-turn rule switched off in the person-wide file still has the turn sent back, and the reason names the ignored value and the root-owned file', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  write(join(repo, 'new.txt'))
+  set(personSettings(box), { rules: { 'uncommitted-files': 'off', 'bare-issue-number': 'warn' } })
+
+  const turn = endTurn(box, repo, { message: 'fixed #12' })
+  assert.equal(turn.sentBack, true, 'both rules still hold the turn')
+  assert.match(turn.reason, /`uncommitted-files`[\s\S]*`bare-issue-number`/)
+  for (const [rule, mode] of [['uncommitted-files', 'off'], ['bare-issue-number', 'warn']]) {
+    assert.ok(turn.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "${rule}" to "${mode}", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), turn.reason)
+  }
+})
+
+test('a person who switched an end-of-turn rule off in the root-owned file has the turn end; a root-owned file others can write switches nothing off', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  write(join(repo, 'new.txt'))
+
+  const file = writeRootFile(box, { rules: { 'uncommitted-files': 'off' } })
+  assert.equal(endTurn(box, repo).silent, true, 'off in the root-owned file: the turn ends and nothing is said')
+
+  chmodSync(file, 0o666)
+  const ignored = endTurn(box, repo)
+  assert.equal(ignored.sentBack, true, 'a file others can write is ignored, and the rule stays on')
+  assert.ok(ignored.reason.includes(`${file} can be written by its group or by others (mode 666), so it was ignored.`), ignored.reason)
 })

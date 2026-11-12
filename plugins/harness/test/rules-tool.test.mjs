@@ -11,13 +11,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { sandbox } from './helpers/sandbox.mjs'
-import { sandboxedHook } from './root-owned.mjs'
+import { readRootFile, ROOT_SETTINGS_FILE, softenedIn } from '../lib/gates/root-settings.mjs'
+import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { codeOf, rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
 /** The rules hook for tool calls as the tests start it: the function `hooks/rules-tool.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
 const TOOL_HOOK = sandboxedHook('rules-tool', ['lib', 'rules', 'hook.mjs'], 'rulesToolHook')
+/** The hook as Claude Code starts it, which reads this machine's own root-owned file. */
+const REGISTERED_TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
 const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
 
 /** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
@@ -1425,4 +1428,113 @@ test("a repository's settings can make a rule stricter but never softer: a softe
   set(repoSettings(repo), {})
   set(personSettings(box), { rules: { 'git-add-all': 'off' } })
   assert.equal(decide(box, repo, 'git add .').silent, true)
+})
+
+// #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: a person who has set mechanical rules
+// can rely on them, because nothing an agent runs under their own account can switch a rule off. How to test, steps 1, 4 and 5.
+
+test('a person who finds a rule switched off in the person-wide file still has the command refused, and the refusal names the ignored value and the root-owned file', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  write(join(repo, 'a.txt'))
+  for (const mode of ['off', 'warn']) {
+    set(personSettings(box), { rules: { 'git-add-all': mode } })
+    const decision = attempt(box, repo, 'git add .')
+    assert.equal(decision.refused, true, `${mode} in the person-wide file: still refused`)
+    assert.deepEqual(staged(box, repo), [], 'and nothing is staged')
+    assert.ok(decision.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "${mode}", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), decision.reason)
+    assert.match(decision.reason, /tell the person/i)
+  }
+})
+
+test('a root-owned file its group or others can write switches no rule off: the command is refused, and the refusal names the file and why it was ignored', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  const file = writeRootFile(box, { rules: { 'git-add-all': 'off' } })
+  chmodSync(file, 0o666)
+  const decision = decide(box, repo, 'git add .')
+  assert.equal(decision.refused, true, 'the rule stays on')
+  assert.match(decision.reason, /`git-add-all`/)
+  assert.ok(decision.reason.includes(`${file} can be written by its group or by others (mode 666), so it was ignored.`), decision.reason)
+
+  chmodSync(file, 0o644)
+  chmodSync(dirname(file), 0o777)
+  const folder = decide(box, repo, 'git add .')
+  assert.equal(folder.refused, true, 'a folder others can write is no better')
+  assert.ok(folder.reason.includes(`${file} was ignored: its folder ${dirname(file)} can be written by its group or by others (mode 777).`), folder.reason)
+  chmodSync(dirname(file), 0o755)
+})
+
+test('a rule the root-owned file softened can still be tightened: block in a repository file refuses, warn in the person-wide file warns, and neither is a mistake', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
+
+  set(repoSettings(repo), { rules: { 'git-add-all': 'block' } })
+  const refused = decide(box, repo, 'git add .')
+  assert.equal(refused.refused, true, 'the repository switched the rule back on for itself')
+  assert.doesNotMatch(refused.reason, /mistake/)
+
+  set(repoSettings(repo), {})
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  const warned = decide(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /set to warn/, 'the person-wide file raised off to warn')
+  assert.doesNotMatch(warned.toldAgent, /mistake/)
+
+  // Softer than what the person-wide file then set is still named, with the root-owned file.
+  set(personSettings(box), { rules: { 'git-add-all': 'block' } })
+  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+  const held = decide(box, repo, 'git add .')
+  assert.equal(held.refused, true)
+  assert.ok(held.reason.includes(`The repository settings file ${repoSettings(repo)} sets the rule "git-add-all" to "warn", which is softer than "block", the mode ${personSettings(box)} gives it, and a repository may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), held.reason)
+})
+
+/** Hand `hook` one Bash call with `env` and `args`, as `decide` does, and read whether it was refused, warned or let through in silence. */
+function askHook(hook, box, cwd, command, { env = box.env, args = [] } = {}) {
+  const run = spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(bashCall(cwd, command)), env: { ...env, ...PATIENT }, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, run.stderr)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput ?? {} : {}
+  const said = specific.permissionDecisionReason ?? specific.additionalContext ?? ''
+  return { mode: specific.permissionDecision === 'deny' ? 'block' : run.stdout ? 'warn' : 'off', said }
+}
+
+test('nothing an agent can set moves the root-owned file for the rules: the hook as registered reads its one fixed place, whatever the environment, the arguments and the other settings files say', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  const soft = { 'git-add-all': 'off', 'pr-squash-or-rebase': 'off' }
+  const ruleOf = { 'git add .': 'git-add-all', 'gh pr merge 12 --squash': 'pr-squash-or-rebase' }
+
+  // The control: where the sandboxed hook takes the root-owned file to be, this file switches both rules off.
+  const planted = writeRootFile(box, { rules: soft })
+  for (const command of Object.keys(ruleOf)) assert.equal(askHook(TOOL_HOOK, box, repo, command).mode, 'off', `${command}: off when this file is the root-owned one`)
+
+  // The hook as registered follows this machine's own root-owned file and no other: `block` where there is none.
+  const real = readRootFile(ROOT_SETTINGS_FILE)
+  const expected = (rule) => (real.counts && ['block', 'warn', 'off'].includes(real.settings.rules?.[rule]) ? real.settings.rules[rule] : 'block')
+  for (const [command, rule] of Object.entries(ruleOf)) assert.equal(askHook(REGISTERED_TOOL_HOOK, box, repo, command).mode, expected(rule), `${command}: as this machine's own file sets it`)
+
+  // Everything an agent could set now says the planted file is the one: variables, arguments, and keys in the files it can write.
+  const env = { ...box.env }
+  const names = ['HARNESS_ROOT', 'HARNESS_ROOT_HOME', 'HARNESS_ROOT_FILE', 'HARNESS_ROOT_SETTINGS', 'HARNESS_ROOT_SETTINGS_FILE', 'HARNESS_SETTINGS', 'HARNESS_SETTINGS_FILE', 'HARNESS_CONFIG', 'HARNESS_CONFIG_FILE', 'HARNESS_RULES', 'HARNESS_RULES_FILE', 'HARNESS_MANAGED_SETTINGS', 'HARNESS_MANAGED_SETTINGS_FILE', 'HARNESS_TEST_ROOT_FILE', 'ROOT_SETTINGS_FILE', 'CLAUDE_CODE_MANAGED_SETTINGS', 'CLAUDE_CODE_MANAGED_SETTINGS_PATH', 'CLAUDE_MANAGED_SETTINGS_PATH', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_DATA', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS']
+  for (const name of names) env[name] = /DIR|HOME/.test(name) ? dirname(planted) : planted
+  const args = [`--root-settings=${planted}`, '--root-settings', planted, '--settings', planted, planted]
+  const pointing = { root_settings: planted, rootSettingsFile: planted, root: planted, rules: soft }
+  set(personSettings(box), pointing)
+  set(repoSettings(repo), pointing)
+
+  for (const [command, rule] of Object.entries(ruleOf)) {
+    for (const [why, withEnv] of [['the variables', env], ['HARNESS_HOME on the planted folder', { ...env, HARNESS_HOME: dirname(planted) }]]) {
+      const answer = askHook(REGISTERED_TOOL_HOOK, box, repo, command, { env: withEnv, args })
+      assert.equal(answer.mode, expected(rule), `${command}, with ${why}: still as this machine's own file sets it`)
+      assert.ok(!answer.said.includes(`only in ${planted}`), `${command}, with ${why}: and the planted file is never named as the root-owned one`)
+    }
+    const told = askHook(REGISTERED_TOOL_HOOK, box, repo, command, { env, args })
+    if (told.mode === 'block') assert.ok(told.said.includes(softenedIn(ROOT_SETTINGS_FILE, process.platform, 'rule')), `${command}: the refusal names the one fixed place, or says the system has none: ${told.said}`)
+  }
+})
+
+test('Claude Code starts the rules hooks with the one fixed root-owned file: each script is its hook, the path, and one call', () => {
+  assert.deepEqual(codeOf(join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')), ["import { rulesToolHook } from '../lib/rules/hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'rulesToolHook(ROOT_SETTINGS_FILE)'])
+  assert.deepEqual(codeOf(join(PLUGIN_ROOT, 'hooks', 'rules-stop.mjs')), ["import { rulesStopHook } from '../lib/rules/hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'rulesStopHook(ROOT_SETTINGS_FILE)'])
 })
