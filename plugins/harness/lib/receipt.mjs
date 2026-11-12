@@ -33,6 +33,17 @@ const INTERRUPT_MARKER = '[Request interrupted by user'
 /** How a transcript records a person typing this plugin's receipt command. */
 const RECEIPT_COMMAND = /<command-name>\/harness:receipt<\/command-name>/
 
+/**
+ * What refuses a tool call without a person: the permission settings
+ * (`config`, seen live on Claude Code 2.1.311 in a headless session, where
+ * nobody is asked) and a hook. Claude Code writes such a refusal to the
+ * transcript like a person's, and says who decided in `permissionDecision`.
+ */
+const NOT_A_PERSON = ['config', 'hook']
+
+/** Whether the refusal on transcript line `entry` was made by the settings or a hook, not by a person. */
+const refusedByNobody = (entry) => entry.permissionDecision?.decision === 'reject' && NOT_A_PERSON.includes(entry.permissionDecision.source)
+
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const clip = (text, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text)
 const sortKeys = (object) => Object.fromEntries(Object.entries(object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
@@ -128,7 +139,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const calls = [] // every tool call, in order: { id, name, input, cwd, at, line }
   const seenCalls = new Set()
   const failed = new Map() // tool call id -> whether its result was an error
-  const refused = new Set() // tool call ids the person refused
+  const refused = new Set() // tool call ids that were refused, by a person, the settings or a hook, and so did not run
   const instructions = new Map()
   const prompts = new Map() // prompt id -> where its first line is
   const unnumberedPrompts = [] // where each prompt with no id is
@@ -188,9 +199,14 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
         if (looking) return
         for (const result of results) failed.set(result.tool_use_id, result.is_error === true)
         if (entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use') {
+          // Refused, so it did not run, whoever refused it.
           for (const result of results) refused.add(result.tool_use_id)
-          rejectedAt.push(at)
-          open.push(at)
+          if (refusedByNobody(entry)) {
+            settle()
+          } else {
+            rejectedAt.push(at)
+            open.push(at)
+          }
         } else {
           settle()
         }
@@ -248,8 +264,8 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const shell = []
   const touched = []
   for (const call of calls) {
-    // A call the person refused did not run: its path is no sign of where the
-    // agent worked, and its command is neither a test run nor an attempt.
+    // A refused call did not run: its path is no sign of where the agent
+    // worked, and its command is neither a test run nor an attempt.
     if (refused.has(call.id)) continue
     for (const key of ['file_path', 'notebook_path', 'path']) if (typeof call.input[key] === 'string' && isAbsolute(call.input[key])) touched.push(call.input[key])
     if (!failed.has(call.id)) continue

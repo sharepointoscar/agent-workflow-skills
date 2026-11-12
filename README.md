@@ -426,9 +426,11 @@ thing:
   retry.
 - **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
   notice that a background subagent has finished, is not one. **User corrections** are the times a
-  person interrupted a turn or refused a tool call. In a headless session nobody is asked: a call
-  the permission settings refuse is written to the transcript the same way (seen on Claude Code
-  2.1.311), and is counted as a refused tool call too.
+  person interrupted a turn or refused a tool call. A call refused by the permission settings or by
+  a hook, not by a person, is not a user correction: in a headless session nobody is asked, and
+  Claude Code writes such a refusal like a person's, naming who decided (`permissionDecision.source`
+  is `config` for the settings, seen on Claude Code 2.1.311). It did not run, so it is still a tool
+  call, no test run and no attempt.
 - **Malformed lines** are transcript lines that could not be read. They are skipped and counted, and
   the receipt is still written.
 
