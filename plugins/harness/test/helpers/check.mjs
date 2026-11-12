@@ -80,6 +80,17 @@ export function callCheck(box, cwd, tool, args = {}, { sessionId = SESSION, agen
   return { text: response.result.content.map((part) => part.text).join('\n'), isError: response.result.isError === true, held }
 }
 
+/**
+ * Wait until the time of day has passed everything the agents of `box` did.
+ * A transcript built here moves its clock on a second for every line, so it
+ * runs ahead of the time of day; a check declared after the wait is declared
+ * after all of it, as it would be in a live session.
+ */
+export function catchUp(box) {
+  const ahead = (box.clock ?? 0) - Date.now()
+  if (ahead >= 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ahead + 50)
+}
+
 /** A contract as an agent declares it. */
 export const CONTRACT = {
   test_command: 'node --test test/total.test.mjs',
@@ -124,7 +135,7 @@ export class Work {
 
   /** The agents of one sandbox share a clock: what one does next comes after what any of them did before. */
   #next() {
-    this.t.clock = Math.max(this.t.clock, this.box.clock ?? 0)
+    this.t.clock = Math.max(this.t.clock, this.box.clock ?? 0, Date.now())
   }
 
   #save() {
