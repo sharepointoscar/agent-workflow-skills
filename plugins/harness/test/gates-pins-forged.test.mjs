@@ -452,3 +452,40 @@ test('a pinned command runs unasked only on a line of its own, after at most one
   const before = decide(box, repo, `npm run build && ${DEPLOY}`)
   assert.equal(before.silent, true, `no pin: as before -> ${before.reason}`)
 })
+
+test('once the root-owned file pins anything, a command whose program is named by a pattern, a variable or a substitution is held for a person, in a checkout and outside one; a pattern among its arguments changes nothing', (t) => {
+  const box = sandbox(t)
+  const { repo } = pinned(box)
+  const named = [
+    './scripts/deploy.s[h] prod',
+    './scripts/deploy.* prod',
+    './scripts/deplo?.sh prod',
+    'S=./scripts/deploy.sh; $S prod',
+    '"$DEPLOY_SCRIPT" prod',
+    '$(echo ./scripts/deploy.sh) prod',
+    '`echo ./scripts/deploy.sh` prod',
+    'env "$S" prod',
+    `bash -c '$S prod'`,
+    'bash "$SCRIPT" prod',
+    './scripts/deploy.{sh,} prod',
+  ]
+  for (const line of named) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.held, true, `held, neither run nor refused: ${line} -> ${answer.reason || 'it ran'}`)
+    assert.match(answer.reason, /its program is named only when the line runs/, line)
+  }
+  const outside = decide(box, box.root, './shop/scripts/deploy.s[h] prod')
+  assert.equal(outside.held, true, `outside any checkout too -> ${outside.reason || 'it ran'}`)
+
+  for (const line of ['ls *.md', 'ls scripts/*.sh', 'cat ./scripts/[d]eploy.sh', 'echo "$HOME"', `'./scripts/deploy.s[h]' prod`]) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.silent, true, `the program is typed in full: ${line} -> ${answer.reason}`)
+  }
+
+  // With nothing pinned, a program named when the line runs is as before.
+  writeRootFile(box, {})
+  for (const line of ['./scripts/deploy.* prod', '"$TOOL" destroy']) {
+    const answer = decide(box, repo, line)
+    assert.equal(answer.silent, true, `no pin: as before: ${line} -> ${answer.reason}`)
+  }
+})
