@@ -482,14 +482,23 @@ file the Write, Edit, MultiEdit and NotebookEdit tools are about to write, for o
 | `pr-merge` | `ask` | `gh pr merge` |
 | `issue-close` | `ask` | `gh issue close` |
 | `pr-create` | `ask` | `gh pr create`, and `gh pr new`, which gh takes for it |
+| `pr-close` | `ask` | `gh pr close` |
+| `pr-ready` | `ask` | `gh pr ready`, unless `--undo` takes the pull request back to a draft |
+| `pr-approve` | `ask` | `gh pr review` with `--approve` or `-a`, and a review with no kind typed, which gh asks about at a prompt |
+| `issue-delete` | `ask` | `gh issue delete` |
+| `repo-delete` | `ask` | `gh repo delete` |
 | `card-done` | `ask` | a project card moved to a column whose name holds the word Done |
 | `force-push` | `ask` | `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror` or a `+refspec` |
 | `reset-hard-default-branch` | `ask` | `git reset --hard` when the repository is on its default branch |
 | `terraform-destroy` | `ask` | `terraform destroy`, and `terraform apply` made a destroy by `-destroy`, `-destroy=true`, or `-destroy` in `TF_CLI_ARGS` or `TF_CLI_ARGS_apply` set on the line |
 | `terraform-state-rm` | `ask` | `terraform state rm` |
+| `terraform-workspace-delete` | `ask` | `terraform workspace delete`, and `terraform env delete`, the name older versions take for it |
 | `kubectl-delete-namespace` | `ask` | `kubectl delete` of a `namespace`, `namespaces` or `ns`, and `kubectl delete --raw` of a namespace's address in the API |
+| `kubectl-delete-all` | `ask` | `kubectl delete all --all`, in the current namespace, one named with `-n`, or every namespace with `-A` |
+| `kubectl-delete-file` | `ask` | `kubectl delete` handed a file or a kustomization: `-f`, `--filename`, `-k`, `--kustomize` |
+| `remote-repoint` | `ask` | in a repository that lists production commands: `git remote add`, `set-url`, `rename`, `remove` and `set-branches`, a `git config` that writes `remote.*`, `url.*` or `include.*`, and a fetch or pull handed such a setting with `-c` |
 | `push-default-branch` | `block` | a `git push`, `git send-pack` or `git subtree push` that would land on the repository's default branch, and a git command that rewrites or removes the record of which branch that is |
-| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with its upstream, with everything committed |
+| `production-deploy` | `block` | a command the repository lists as production, unless it is on its default branch, level with what its remote holds of that branch, with everything committed |
 | `harness-settings` | `block` | a write to the person-wide settings file below, by a file tool or a Bash line, and a Bash line that moves, removes or replaces the harness home |
 
 The default branch is the one `origin` names (`main`, `master`, or anything else), read from the
@@ -507,13 +516,20 @@ origin --auto`, which asks the remote, runs. A record kept under another remote'
 counts, as after `git remote rename`. The same goes for what the clone remembers of each branch
 on its remote, which is what says whether a push would move the default branch and whether a
 branch is level: `git update-ref refs/remotes/origin/main HEAD` is refused, and `git fetch origin`
-runs.
+runs. A fetch from the remote itself may file a branch under its own name and no other: `git fetch
+origin main:refs/remotes/origin/main` runs, `git fetch origin side:refs/remotes/origin/main` is
+refused.
 
 A card is moved by ids, which do not say which column they stand for. For `gh project item-edit
 --field-id … --single-select-option-id …`, and for `gh api graphql` with the mutation
 `updateProjectV2ItemFieldValue` typed on the line, the hook asks GitHub which options the field
 has, with one read, and holds the command when the option is a Done column. A move to In progress
 or In review runs.
+
+`gh pr ready --undo`, which takes a pull request back to a draft, runs, and so does a `gh pr
+review` that only comments or requests changes. gh's flags are read as gh reads them: a flag that
+takes a value takes the next word whatever it looks like, so `gh pr review 1 -c -b "--approve is
+not earned yet"` is a comment, and `-ab "LGTM"` is an approval.
 
 The same spellings are read as for the mechanical rules: behind `cd`, in a chain, under `rtk`,
 `env`, `command`, `bash -c`, `eval`, inside `$(…)`, with `git -C` and `gh -R`. The gates also read
@@ -525,6 +541,19 @@ shell would build from braces, as in `git push origin {main,}`, is not the word 
 the command is held as not judged. Text that only mentions a command, in an `echo`, a commit
 message or a heredoc no shell is reading, is not a command.
 
+**Help and dry runs.** A command asked for its help runs nothing and is not held: `gh pr merge
+--help`, `terraform destroy -help`, `kubectl delete ns x --help`, `git push --help`. Two dry runs
+are let through, because the tool promises they change nothing: `git push --dry-run` or `-n`,
+which does everything except send the update, and `kubectl delete --dry-run=client` or
+`--dry-run=server`, which prints what it would send or sends it marked as a dry run. A help or
+dry-run word the tool would not read as one is held like the command without it: after `--`, as
+the value of another flag (`gh pr merge 1 --body --help`, `kubectl delete ns x -n
+--dry-run=client`), taken back (`git push --dry-run --no-dry-run`, a second `--dry-run=none`),
+beside `kubectl delete --raw`, which does not look at it, or after a word made when the line
+runs. Held as before: `terraform state rm -dry-run`, `gh pr create --dry-run`, which may still
+push the branch, a bare `kubectl --dry-run`, and `gh … -h`. A production command asked for its
+help is judged like the command without it.
+
 **Production commands** differ by project, so each repository lists its own, in
 `.claude/harness.json`. With no list, nothing is treated as a deploy.
 
@@ -535,7 +564,10 @@ message or a heredoc no shell is reading, is not a command.
 A command is an entry of the list when it runs the same program and carries the entry's other
 words, in order: `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`, and
 `bash scripts/deploy.sh prod` and `bash -s prod < scripts/deploy.sh` are the entry
-`./scripts/deploy.sh prod`.
+`./scripts/deploy.sh prod`. A word made when the line runs that could stand for one of the entry's
+words has the command held as not judged: `npm run "$X"` and `npm "$X" deploy run` where `npm run
+deploy` is listed. A word in double quotes stands for one word and no more, so `npm test
+"$FILTER"` runs there.
 
 The list is read from the working copy and from the file as the default branch has it committed,
 and an entry on either counts. An agent on a branch can edit, empty or delete the working copy;
@@ -548,10 +580,31 @@ one its program file is in, and the one of any folder it is handed, as with `ter
 path from another folder is refused like the same script started from its repository.
 
 A production command runs on three conditions: the repository is on its default branch, the branch
-is level with its upstream, and nothing in the tree is uncommitted. A tracked file that is changed,
+is level with what its remote holds of that branch (`origin/main`, as last fetched), and nothing in
+the tree is uncommitted. What the local branch is set to track does not count: `git branch -u
+origin/side` moves nothing on the remote, and the deploy is still refused as not level with
+`origin/main`. A tracked file that is changed,
 staged or removed counts, and so does a new file the repository does not ignore, because a build
 takes its files from the disk and not from the branch. The refusal names the first eight files and
 counts the rest. An ignored file does not count.
+
+"Level" is read from what the clone holds of its remote, which is only as good as where the remote
+points. So in a repository that lists production commands a person is asked before that changes,
+under `remote-repoint`: `git remote add`, `set-url`, `rename`, `remove` and `set-branches`; a `git
+config` that writes `remote.*`, `url.*.insteadOf`, `include.path` or `includeIf.*`, renames or
+removes such a section, or opens the settings in an editor; and a fetch, pull or `git remote`
+command handed such a setting for the one run (`-c`, `--config-env`, a `GIT_CONFIG_…` variable).
+The hook keeps nothing from one command to the next, which is why the change is what is held. On
+one line it sees the change itself, so `git remote set-url origin <path> && git fetch &&
+./scripts/deploy.sh prod` has the deploy refused. Reading the remotes and the settings, fetching
+and pulling run, and a repository that lists no production commands has its remotes left alone.
+
+A shell handed a script that only exists once the line runs cannot be read: `sh -c "$(cat
+scripts/deploy.sh)" x prod`, `bash -c "$CMD"`, `eval "$CMD"`, `bash <(cat scripts/deploy.sh)`, and
+a here-document, a here-string or an `echo … | sh` the outer shell fills in first. Where
+production commands are listed and one would not be let through now, such a line is held as not
+judged. A script that is spelled out is read as before, and so is one the inner shell fills in
+itself (`sh -c 'echo $HOME'`).
 
 **Changing a gate.** Only the person-wide file, `~/.claude/harness/config.json`, can soften a gate
 or switch it off:
@@ -617,31 +670,38 @@ Claude Code takes the refusal: the person sees the rule's refusal and no prompt.
 What the gates do not see:
 
 - **What a script, a Makefile target, an alias, `xargs`, `sudo` or `ssh` goes on to run**, a script
-  that reaches a shell as text made when the line runs (`sh -c "$(cat deploy.sh)"`, `curl … | sh`),
-  and a program whose name is made when the line runs. Only what is spelled out on the command
-  line is read.
+  a shell reads from another program (`curl … | sh`, `awk 1 deploy.sh | sh`), and a program whose
+  name is made when the line runs (`G=gh; $G pr merge 1`, `"$(which gh)" pr merge 1`). Only what
+  is spelled out on the command line is read. A shell handed a script made when the line runs
+  (`bash -c "$CMD"`) is held for the production gate alone, as above: the other gates do not see
+  what is in it.
 - **How the commands of a line are joined.** `a; b` and `a && b` are read alike. So `git checkout
   feat/y && git reset --hard`, on the default branch with changes in the tree, is held like the
   same line joined with `;`, though with `&&` the reset would not run after a failed checkout.
-- **GitHub reached any other way:** `gh api` used to merge, close or open a pull request, `curl`,
+- **GitHub reached any other way:** `gh api` used to merge, close, approve, delete or open, `curl`,
   a GitHub tool from an MCP server, the website. Branch protection on the server is the control
   that holds whatever the client does.
 - **A write to the person-wide settings that is not spelled out.** In a Bash line: a path put
   together inside a program's own text (`python3 -c`, `node -e`) or from a variable set before the
   session, a pattern such as `harness/*`, a prepared folder copied over one that holds the harness
   home, and what a script goes on to write. Outside Bash: a tool from an MCP server that writes
-  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path.
+  files. Write, Edit, MultiEdit and NotebookEdit are held whatever the path. These are closed by
+  #16 · [Task] Only a root-owned file can soften an approval gate, after which nothing an agent
+  runs under a person's own account can switch a gate off.
 - **What the clone remembers of its remote, changed some other way.** Whether a push would move
   the default branch, and whether a branch is level with its upstream, are read from
   `refs/remotes/…` as the last fetch left it. The git commands that write those refs by hand are
   refused (`git update-ref`, `git symbolic-ref`, a `git fetch` or `git push` refspec that ends in
-  `refs/remotes/…` from anywhere but the remote of that name). Not seen: the files under `.git`
-  edited as files, and a remote's URL or a branch's upstream pointed at a repository the agent
-  made. A deploy pipeline that builds from the server's branch is the control that holds here.
+  `refs/remotes/…` from anywhere but the remote of that name, or from it under another branch's
+  name), and repointing a remote is held where production commands are listed. Not seen: the
+  files under `.git` edited as files (its `config`, its refs), and a copy of the repository made
+  with `git clone` or `cp`, whose `origin` is whatever it was copied from, so that a feature
+  branch is its default and level there. A deploy pipeline that builds from the server's branch is
+  the control that holds here.
 - **Terraform options set before the session started.** `TF_CLI_ARGS` is read where the line sets
   it.
-- **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, `kubectl delete
-  -f` on a manifest that holds a namespace, a plan file saved by `terraform plan -destroy`.
+- **The same tools under another name:** `tofu`, `terragrunt`, a `kubectl` alias, a plan file
+  saved by `terraform plan -destroy`.
 - **A gates hook that cannot start, on Claude Code older than 2.1.295.** The fail-closed setting
   is not available there, and what such a version does with it has not been tried.
 
@@ -654,7 +714,19 @@ Things that look wrong and aren't:
   the id was a shell variable. Type the id itself on the line.
 - **`git pull && ./scripts/deploy.sh prod` was held, and each command on its own runs.** Before
   the line runs, nothing can know that the pull will leave the branch level.
-- **"Level with its upstream" is as of the last fetch.** The hook does not fetch.
+- **"Level with its upstream" means level with `origin/<default>` as of the last fetch.** The hook
+  does not fetch, and what the local branch is set to track does not count.
+- **`git push --dry-run origin main` runs.** A dry run sends nothing. `git push --dry-run
+  --no-dry-run origin main` is refused.
+- **`kubectl delete ns x --dry-run` was held, and with `--dry-run=client` it runs.** Only the two
+  values with which kubectl changes nothing are let through, typed in full.
+- **`gh pr review 1` with no flags was held.** With no kind typed gh asks at a prompt, and the
+  answer may be an approval. Type `--comment` or `--request-changes`.
+- **`git remote add upstream …` was held in one repository and runs in another.** The first lists
+  production commands, and what its clone holds of its remotes is what says `main` is level.
+- **`bash -c "$CMD"` was held on a feature branch.** The repository lists production commands, the
+  script is made when the line runs, and a production command would be refused there. Spell the
+  command out.
 - **Every command is refused with `hook error … blocking because onFailure is "block"`.** The gates
   hook could not start or did not answer in time, and a gate that cannot run stops the call. See
   "When the gates hook cannot start" above.
