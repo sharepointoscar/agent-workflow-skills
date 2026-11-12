@@ -35,18 +35,32 @@ const INTERRUPT_MARKER = '[Request interrupted by user'
 const RECEIPT_COMMAND = /<command-name>\/harness:receipt<\/command-name>/
 
 /**
- * What refuses a tool call without a person: the permission settings
- * (`config`, seen live on Claude Code 2.1.311 in a headless session, where
- * nobody is asked). Claude Code writes such a refusal to the transcript like
- * a person's, and says who decided in `permissionDecision`. Only a source
- * seen in a real transcript is listed: how a hook's refusal is written was
- * not seen, so none is guessed, and a refusal marked like a person's with
- * any other source is counted as a person's.
+ * How Claude Code marks a tool call that a rule refused before it ran, with
+ * no person asked: `toolDenialKind` is `permission-rule`. Seen live on Claude
+ * Code 2.1.311 in a headless session (2026-11-11) for a hook's `deny`
+ * (`permissionDecision.source` is `hook`) and for a deny rule of the
+ * permission settings (`source` is `config`). The result is written as an
+ * error, but the call did not run.
+ */
+const REFUSED_BY_A_RULE = 'permission-rule'
+
+/**
+ * What refuses a tool call without a person, among the refusals Claude Code
+ * writes like a person's (`toolDenialKind` is `user-rejected`): the
+ * permission settings (`config`, seen live on Claude Code 2.1.311 in a
+ * headless session, where a call that needs approval has nobody to ask).
+ * `permissionDecision` says who decided. Only a source seen in a real
+ * transcript is listed: a refusal marked like a person's with any other
+ * source is counted as a person's. How a gate set to `ask` is written when
+ * nobody is there to answer was not seen, so it is not guessed.
  */
 const NOT_A_PERSON = ['config']
 
-/** Whether the refusal on transcript line `entry` was made by the settings, not by a person. */
-const refusedByNobody = (entry) => entry.permissionDecision?.decision === 'reject' && NOT_A_PERSON.includes(entry.permissionDecision.source)
+/** Whether transcript line `entry` holds the result of a tool call that was refused, by a person or by a rule, and so did not run. */
+const wasRefused = (entry) => entry.toolDenialKind === 'user-rejected' || entry.toolDenialKind === REFUSED_BY_A_RULE || entry.toolUseResult === 'User rejected tool use'
+
+/** Whether the refusal on transcript line `entry` was made by a hook or by the settings, not by a person. */
+const refusedByNobody = (entry) => entry.toolDenialKind === REFUSED_BY_A_RULE || (entry.permissionDecision?.decision === 'reject' && NOT_A_PERSON.includes(entry.permissionDecision.source))
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const clip = (text, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text)
@@ -145,7 +159,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
   const calls = [] // every tool call, in order: { id, name, input, cwd, at, line }
   const seenCalls = new Set()
   const failed = new Map() // tool call id -> whether its result was an error
-  const refused = new Set() // tool call ids that were refused, by a person or the settings, and so did not run
+  const refused = new Set() // tool call ids that were refused, by a person, a hook or the settings, and so did not run
   const instructions = new Map()
   const prompts = new Map() // prompt id -> where its first line is
   const unnumberedPrompts = [] // where each prompt with no id is
@@ -204,7 +218,7 @@ export function buildRun({ transcriptPath, role, sessionId, agentId = null, agen
       if (results.length) {
         if (looking) return
         for (const result of results) failed.set(result.tool_use_id, result.is_error === true)
-        if (entry.toolDenialKind === 'user-rejected' || entry.toolUseResult === 'User rejected tool use') {
+        if (wasRefused(entry)) {
           // Refused, so it did not run, whoever refused it.
           for (const result of results) refused.add(result.tool_use_id)
           if (refusedByNobody(entry)) {
