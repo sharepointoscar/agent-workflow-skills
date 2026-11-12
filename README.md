@@ -2109,6 +2109,10 @@ person's approval of them leaves were tested with the transcript shape seen live
   with no branch nothing can be compared.
 - `show` says `Not closed` or that a reopen `does not count`. The transcript does not show a person
   approving that call at the prompt, and the line says why. A person approves it again.
+- A task a person reopened, or a graph they closed, is frozen again a month or so later. The
+  approval is read from the transcript every time and never stored, so once Claude Code deletes
+  that transcript (`cleanupPeriodDays`, 30 days by default) it no longer counts. A person approves
+  it again. Kept so by Bear, 2026-11-12: a stored approval is one a script could copy.
 
 ### Settings
 

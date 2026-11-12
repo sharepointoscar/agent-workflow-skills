@@ -102,8 +102,9 @@ function leadsIn(path, base) {
  * The path a call of a file tool names, when it leads to the folder `dir` or
  * into it by any way it may be read, else `null`, as for any other tool.
  * `cwd` is where a relative path starts. Used for the folder of the checks
- * here, for the folder of the repair rounds, and for the work tree of a task
- * (`lib/rounds-hold.mjs`).
+ * here, for the folder of the repair rounds and the work tree of a task
+ * (`hooks/rounds.mjs`), and for the folder of the task graphs
+ * (`lib/graph-hold.mjs`).
  */
 export function fileToolInto(tool, input, cwd, dir) {
   const path = input?.[WRITES[tool]]
