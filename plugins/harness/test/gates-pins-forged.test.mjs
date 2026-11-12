@@ -590,6 +590,7 @@ test("under a pin, no filter takes part in judging the tree (Bear's ruling, 2026
     assert.match(answer.reason, /the checkout uses filters/, what)
     assert.match(answer.reason, /so it cannot be compared to the pinned commit/, what)
     assert.ok(answer.reason.includes(`\`filter.${name}\``) && answer.reason.includes(`\`${file}\``), `${what}: names filter.${name} and ${file} -> ${answer.reason}`)
+    assert.match(answer.reason, /a person decides\. A gate that cannot tell/, `${what}: the reason ends its sentence before the next one starts`)
     assert.equal(existsSync(marker), false, `${what}: the gate never makes git start the filter`)
   }
   const runs = (what) => {
@@ -659,6 +660,7 @@ test("under a pin, the tree is compared as the bytes on disk, so nothing git is 
     assert.match(answer.reason, /the checkout converts files/, what)
     assert.match(answer.reason, /so it cannot be compared to the pinned commit/, what)
     assert.ok(answer.reason.includes(`\`${file}\``) && answer.reason.includes(`\`${how}\``), `${what}: names ${file} and ${how} -> ${answer.reason}`)
+    assert.match(answer.reason, /a person decides\. A gate that cannot tell/, `${what}: the reason ends its sentence before the next one starts`)
   }
   const runs = (what) => {
     const answer = decide(box, repo, DEPLOY)
