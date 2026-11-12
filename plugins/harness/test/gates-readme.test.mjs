@@ -17,7 +17,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { GATES, MODES } from '../lib/gates/catalog.mjs'
 import { pinsOf, remoteKey } from '../lib/gates/pins.mjs'
-import { readRootSettings, rootSettingsFile } from '../lib/gates/root-settings.mjs'
+import { readRootSettings, rootSettingsFile, softenedIn } from '../lib/gates/root-settings.mjs'
 import { writeRootFile } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -34,7 +34,12 @@ test('the README says where the root-owned file is on each system and that Windo
   assert.ok(PART.length > 1000, 'the part "Approval gates" is there')
   assert.ok(PART.includes(`| macOS | \`${MAC}\` |`), 'the place on macOS')
   assert.ok(PART.includes(`| Linux and WSL | \`${LINUX}\` |`), 'the place on Linux and WSL')
-  assert.ok(PART.includes('| Windows | none: no gate can be softened and no repository pinned |'), 'and that Windows has none')
+  // #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit made the file the one place a rule
+  // is softened and a retry or round limit raised, so a person on Windows reads that none of those can be, as the code says.
+  const windows = PART.split('\n').filter((line) => line.startsWith('| Windows |'))
+  assert.deepEqual(windows, ['| Windows | none: no gate or rule can be softened, no retry limit, backstop or round limit raised, and no repository pinned |'], 'and that Windows has none, for every thing the file softens, raises or pins')
+  for (const what of ['gate', 'rule', 'retry', 'rounds']) assert.match(softenedIn(null, 'win32', what), /^No \w+ can be softened|cannot be raised/, `the code agrees for ${what}: ${softenedIn(null, 'win32', what)}`)
+  assert.match(PART, /On Windows the hook has no owner and no mode to\s+check a file by, so it reads no such file there: every gate and every rule stays at least as strict as\s+it ships, and the retry limit, its backstop and the round limit never rise above theirs\./, 'and the sentence under the table says the same')
   assert.match(PART, /No environment variable, argument or settings key moves it, `HARNESS_HOME`\s+included/)
 
   // The commands, as a person pastes them: the folder and the file made root's, with a mode only root can write through.
