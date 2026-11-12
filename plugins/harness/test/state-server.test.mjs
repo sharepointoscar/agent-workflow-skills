@@ -89,7 +89,8 @@ test('an argument a state tool cannot use is refused with what to send instead, 
     [{ kind: 'y'.repeat(1_000_000), text: 'x' }, /^`kind` is one of step, decision, failure, artifact, approval, and "y{79}…" is none of them\. Nothing was recorded\.$/],
   ]
   for (const [args, message] of refusals) {
-    const refused = callTool(box, repo, 'record', args)
+    // The megabyte is handed over as a file: over the pipe of `callTool` it was seen not to arrive (see `onFile`).
+    const refused = (JSON.stringify(args).length > 100_000 ? callToolOnFile : callTool)(box, repo, 'record', args)
     assert.equal(refused.error, null, 'a bad argument is a result the agent reads, not a protocol error')
     assert.equal(refused.isError, true, JSON.stringify(args).slice(0, 80))
     assert.match(refused.text, message)
@@ -297,6 +298,22 @@ function serveOnFile(box, cwd, messages) {
   const run = onFile(box, 'told-to-the-server', `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`, (options) => spawnSync(process.execPath, [STATE_SERVER], { ...options, cwd, timeout: 60000 }))
   const responses = run.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line))
   return { run, answer: (id) => responses.find((response) => response.id === id) }
+}
+
+/** `callTool`, for one call that carries a megabyte: the hook and the server are handed it as a file. */
+function callToolOnFile(box, cwd, tool, args) {
+  if (!existsSync(join(box.bin, 'gh'))) box.fakeGh({ issue: null })
+  const toolUseId = `toolu_file_${process.pid}_${++callAll.serial}`
+  const before = runHookOnFile(box, preToolUsePayload({ cwd, tool: `${TOOL_PREFIX}${tool}`, args, toolUseId, transcriptPath: join(box.projects, 'project', 'session.jsonl') }))
+  assert.equal(before.status, 0, `the hook before the call ended by itself: ${before.signal ?? before.stderr}`)
+  assert.equal(before.stdout, '', 'and says nothing: it never decides whether the call may go ahead')
+  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId, progressToken: 2 } } }
+  const { run, answer } = serveOnFile(box, cwd, [INITIALIZE, INITIALIZED, call])
+  assert.equal(run.status, 0, `the server ended by itself once its input ended: ${run.signal ?? run.stderr}`)
+  const response = answer(2)
+  assert.ok(response, `the server answered the call; stdout: ${run.stdout}`)
+  const text = response.result ? response.result.content.map((part) => part.text).join('\n') : null
+  return { text, isError: response.result?.isError === true, error: response.error ?? null }
 }
 
 function callAll(box, cwd, calls, { serverCwd = cwd, meta = {}, hook = runHook, server = serve } = {}) {
