@@ -416,7 +416,7 @@ test('a person can rely on a pass being backed by a command that worked: a verif
   assert.equal(stateOf(box, repo), 'failed')
 })
 
-test('the README tells a person where a run of the declared command counts, what may stand in front of it, that a pass needs a call that worked, and which shortcuts the proof still cannot see', () => {
+test('the README tells a person where a run of the declared command counts, what may stand in front of it, that a pass needs a call that worked, that an agreement counts only when the transcript shows they approved that one call, and which shortcuts the proof still cannot see', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
   const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
   for (const said of [
@@ -429,9 +429,18 @@ test('the README tells a person where a run of the declared command counts, what
     'Declare the command exactly as it will be run',
     '`PATH= npm test`',
     'only when the declared command is all that is inside',
-    "The plugin's own check server, run by hand with",
+    'An agreement counts only when the transcript shows that a person approved that one call at the prompt',
+    'checked every time the agreement is read',
+    '`"source":"user_temporary"`',
+    '`"source":"config"`',
+    'replayed to the check server by hand',
+    'only `grantScope: "once"` is accepted until another value is seen and ruled on',
+    'the source value of an "always allow" grant has not been seen, and such a grant must not count',
+    'What the transcript records for an `agree` call a person approved at the prompt',
   ]) assert.ok(part.includes(said), `the README says: ${said}`)
   assert.ok(!part.includes('It is recognised after a `cd`'), 'the README no longer says that a run after any cd counts')
   // Settled by the owner on 2026-11-12: a variable in front makes it another command, so the README no longer says it counts.
   for (const gone of ['It is recognised with variables set in front', 'A variable set in front of the declared command is read as part of the same command', 'count as a red run']) assert.ok(!part.includes(gone), `the README no longer says: ${gone}`)
+  // Settled by the owner on 2026-11-12: an agreement is cross-checked against the transcript, so a replay by hand no longer counts.
+  for (const gone of ["The plugin's own check server, run by hand with", 'is left until that record has been seen']) assert.ok(!part.includes(gone), `the README no longer says: ${gone}`)
 })
