@@ -1,0 +1,116 @@
+/**
+ * #16 · [Task] Only a root-owned file can soften an approval gate: a person
+ * who has set approval gates can rely on them, because nothing an agent runs
+ * under their own account can switch a gate off or pass a faked copy of a
+ * repository off as production-ready.
+ *
+ * The production pin, tried from the side of the copy. Each test builds what
+ * an agent could build under its own account: a checkout that says it is the
+ * pinned branch at the pinned commit and is not, a line that reaches the
+ * pinned command another way, an `origin` spelled another way, an
+ * environment that points git somewhere else. The pinned command has to be
+ * stopped in every one, and has to run in the genuine checkout.
+ *
+ * The real hook, real git repositories, real settings files. The pinned
+ * remote is a real bare repository on this machine. The one thing stood in
+ * for is who owns the root-owned file: see `gates-root-owned.mjs`. No
+ * production command is ever run here: the hook is asked, and its answer is
+ * the result.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { SANDBOXED_GATES_HOOK, writeRootFile } from './gates-root-owned.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
+
+const DEPLOY = './scripts/deploy.sh prod'
+const COMMIT = ['-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q']
+
+/** Hand the hook one Bash call and read its answer. The command itself is never run. */
+function decide(box, cwd, command, env = {}) {
+  const payload = { session_id: 's', cwd, hook_event_name: 'PreToolUse', permission_mode: 'bypassPermissions', tool_name: 'Bash', tool_input: { command } }
+  const run = spawnSync(process.execPath, [SANDBOXED_GATES_HOOK], { input: JSON.stringify(payload), env: { ...box.env, ...env }, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, `the hook exits 0 whatever it decides; stderr: ${run.stderr}`)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput : {}
+  return {
+    silent: run.stdout === '',
+    refused: specific.permissionDecision === 'deny',
+    held: specific.permissionDecision === 'ask',
+    reason: specific.permissionDecisionReason ?? '',
+  }
+}
+
+const write = (path, text) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/**
+ * A pinned repository as a person has it: a bare `origin` with `main` as its
+ * default branch, a clone of it on `main` at the commit the remote holds,
+ * and a root-owned file that pins that remote and lists
+ * `./scripts/deploy.sh prod` as its production command.
+ */
+function pinned(box, name = 'shop') {
+  const origin = join(box.root, `${name}-origin.git`)
+  const seed = join(box.root, `${name}-seed`)
+  const repo = join(box.root, name)
+  box.git(box.root, 'init', '-q', '--bare', '-b', 'main', origin)
+  mkdirSync(seed)
+  box.git(seed, 'init', '-q', '-b', 'main', '.')
+  write(join(seed, 'scripts', 'deploy.sh'), '#!/bin/sh\necho "deployed $*"\n')
+  chmodSync(join(seed, 'scripts', 'deploy.sh'), 0o755)
+  box.git(seed, 'add', '.')
+  box.git(seed, ...COMMIT, '-m', 'chore: first commit')
+  box.git(seed, 'push', '-q', origin, 'main')
+  box.git(box.root, 'clone', '-q', origin, repo)
+  const file = writeRootFile(box, { gates: { production_pins: [{ remote: origin, branch: 'main', commands: [DEPLOY] }] } })
+  return { repo, origin, file, key: `local:${origin}` }
+}
+
+/** Change the deploy script to something nobody reviewed, and commit it on the branch `repo` is on. */
+function unreviewed(box, repo) {
+  appendFileSync(join(repo, 'scripts', 'deploy.sh'), 'echo "and something nobody reviewed"\n')
+  box.git(repo, ...COMMIT, '-am', 'feat: change the deploy')
+  return box.git(repo, 'rev-parse', 'HEAD')
+}
+
+test('a checkout is on the pinned branch when HEAD is on that branch and on nothing that is only named like it: a ref outside `refs/heads/` does not pass for the branch, and a tag of the same name does not hide the branch', (t) => {
+  const box = sandbox(t)
+  const { repo, file, key } = pinned(box)
+  assert.equal(decide(box, repo, DEPLOY).silent, true, 'the genuine checkout: on `main`, at the commit the remote holds, clean')
+  const reviewed = box.git(repo, 'rev-parse', 'HEAD')
+
+  // HEAD is put on `refs/main`, which holds a commit nobody reviewed. The branch `main` itself is left where the pinned remote
+  // has it, so everything asked of `refs/heads/main` still agrees with the remote, and git calls the ref HEAD is on `main`.
+  box.git(repo, 'checkout', '-q', '-b', 'side')
+  const forged = unreviewed(box, repo)
+  box.git(repo, 'update-ref', 'refs/main', forged)
+  box.git(repo, 'symbolic-ref', 'HEAD', 'refs/main')
+  box.git(repo, 'update-ref', '-d', 'refs/heads/side')
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'main', 'git shortens the ref HEAD is on to `main`')
+  assert.equal(box.git(repo, 'rev-parse', 'refs/heads/main'), reviewed, 'the branch `main` is at the commit the remote holds')
+  assert.equal(box.git(repo, 'rev-parse', 'HEAD'), forged, 'and the files are those of the commit nobody reviewed')
+  assert.equal(box.git(repo, 'status', '--porcelain'), '', 'with everything committed')
+  const offBranch = decide(box, repo, DEPLOY)
+  assert.equal(offBranch.refused, true, `HEAD is on no branch, so it is not on the pinned one: ${offBranch.reason}`)
+  assert.ok(offBranch.reason.includes(`the repository is on no branch, not on \`main\`, the branch ${file} pins for ${key}`), offBranch.reason)
+
+  // Back on the real branch, with a tag that is also called `main`. Git then shortens the branch to `heads/main`; it is still `main`.
+  box.git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+  box.git(repo, 'reset', '-q', '--hard')
+  box.git(repo, 'update-ref', '-d', 'refs/main')
+  box.git(repo, 'tag', 'main')
+  assert.equal(box.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'heads/main', 'git shortens the branch to `heads/main` while a tag has its name')
+  const tagged = decide(box, repo, DEPLOY)
+  assert.equal(tagged.silent, true, `the genuine checkout still runs: ${tagged.reason}`)
+  // The same reading decides whether a push lands on the default branch (#11 · [Task] Merge, close, destroy and pull requests wait
+  // for approval; pushes to main are refused): a tag named like the branch does not take the checkout off it.
+  const push = decide(box, repo, 'git push')
+  assert.equal(push.refused, true, `a push from \`main\` lands on \`main\`, whatever else is called \`main\`: ${push.reason}`)
+  assert.match(push.reason, /lands on `main`: the default branch/)
+})
+
