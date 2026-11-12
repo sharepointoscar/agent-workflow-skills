@@ -961,15 +961,22 @@ The backstop is another, `retry.backstop`, with the same values, and both can st
 ```
 
 Each is read each time a command that has failed before is asked for again, so a change holds at
-once. A repository's `.claude/harness.json` can lower either for that repository and can never raise
-one or switch it off, because it is a file an agent working there can write. A setting that cannot be
-used leaves the number where it was: a repository asking for more, a value that is neither a whole
-number of 1 or more nor `"off"`, a mistyped key, a file that is not JSON. The next refusal says what
-was not used and tells the agent to tell you.
+once. Either line in `~/.claude/harness/config.json`, or in a repository's `.claude/harness.json` for
+that repository, can lower the number and can never raise it or switch it off, because an agent
+runs as the account that can write both files. Either is raised or switched off only in the
+root-owned `harness.json` that "Changing a gate" under "Approval gates" describes, read through the
+same checks; the two files above may then lower it again. A setting that cannot be used leaves the
+number where it was: a person-wide or a repository file asking for more, a value that is neither a
+whole number of 1 or more nor `"off"`, a mistyped key, a file that is not JSON, a root-owned file
+others can write. The next refusal says what was not used and tells the agent to tell you:
+
+```text
+- ~/.claude/harness/config.json sets "retry.limit" to 5. The person-wide settings can lower the limit, and never raise it or switch it off, so the limit stays at 3. The retry limit and its backstop are raised or switched off only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
 
 **To let a stopped command run again** in the same session, reply in it. Without replying, raise
-`retry.limit` in `~/.claude/harness/config.json`, or `retry.backstop` when that is what stopped it,
-or delete the session's record.
+`retry.limit` in the root-owned file, or `retry.backstop` when that is what stopped it, or delete the
+session's record.
 
 **The record** of a session is one file, `~/.claude/harness/retry/<session>.json`, readable by you
 alone; nothing is written in the repository. It keeps the first 240 characters of each command and

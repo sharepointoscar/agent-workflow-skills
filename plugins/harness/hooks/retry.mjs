@@ -32,8 +32,13 @@
  * in `<harness home>/logs/errors.log`. When that home cannot be written in,
  * the log is lost too, so the person is told once per session, in a message
  * for them that the agent does not read.
+ *
+ * The limit and the backstop are raised or switched off only in the
+ * root-owned settings file, `ROOT_SETTINGS_FILE`: one fixed place, which no
+ * environment variable, argument or settings key moves.
  */
 
 import { retryHook } from '../lib/retry-hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-retryHook()
+retryHook(ROOT_SETTINGS_FILE)

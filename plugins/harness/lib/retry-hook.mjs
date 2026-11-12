@@ -3,8 +3,11 @@
  * What the hook is for is said there.
  *
  * It is a function so that the tests can start the same hook with the one
- * thing a test cannot have for real handed in. Nothing here reads an
- * environment variable or an argument of the process.
+ * thing a test cannot have for real handed in: the root-owned settings file
+ * (`lib/gates/root-settings.mjs`), the only place the limit and the backstop
+ * are raised or switched off. The script hands it the one fixed path,
+ * `ROOT_SETTINGS_FILE`. Nothing here reads an environment variable or an
+ * argument of the process.
  */
 
 import { createHash } from 'node:crypto'
@@ -13,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { denyToolCall, guard, pass, tellPerson } from './hook.mjs'
 import { harnessHome, logError, tildify } from './home.mjs'
+import { readRootFile } from './gates/root-settings.mjs'
 import { attemptRefused, failed, forgetAttempt, noteReply, recordFailure, recordSuccess, releasedByReply, rememberAttempt, retryLimit, stoppedBy } from './retry.mjs'
 
 /** The error a command that ran out of time is counted with. */
@@ -41,11 +45,18 @@ const ranOutOfTime = (response) => isResult(response) && typeof response.timedOu
 const interrupted = (response) => isResult(response) && response.interrupted === true
 const unfinished = (response) => isResult(response) && Boolean(response.backgroundTaskId)
 
-/** Read one hook event from stdin, answer it, and exit 0. */
-export function retryHook() {
+/**
+ * Read one hook event from stdin, answer it, and exit 0. `rootFile` is the
+ * root-owned settings file, read through the checks the gates use, and only
+ * for a command that has failed before; `null` reads none, so nothing raises
+ * the limit or the backstop. `ownerOf` is that file's owner check, left to
+ * the system's but for a test.
+ */
+export function retryHook(rootFile = null, ownerOf = undefined) {
+  const root = () => readRootFile(rootFile, ownerOf)
   guard('retry', (input) => {
     try {
-      return answer(input)
+      return answer(input, root)
     } catch (error) {
       // A prompt's output would be added to what the agent reads, so a prompt never says it; the next Bash call does.
       if (!fromFileSystem(error) || input.hook_event_name === 'UserPromptSubmit') throw error
@@ -55,7 +66,7 @@ export function retryHook() {
 }
 
 /** What the hook answers Claude Code with, for one event. */
-function answer(input) {
+function answer(input, root) {
   if (input.hook_event_name === 'UserPromptSubmit') {
     // A prompt that arrives inside a subagent comes from the agent that started it, never from the person.
     if (!input.agent_id) noteReply({ sessionId: input.session_id, promptId: input.prompt_id, transcript: input.transcript_path })
@@ -70,7 +81,7 @@ function answer(input) {
     const entry = failed(call)
     if (entry) {
       // The settings are read only now, so a command that has never failed costs no more than looking it up.
-      const settings = retryLimit(call.cwd)
+      const settings = retryLimit(call.cwd, root())
       if (stoppedBy(entry, settings) && !releasedByReply(call)) return denyToolCall(attemptRefused({ entry, typed: command, ...settings }))
     }
     rememberAttempt(call)
