@@ -256,7 +256,8 @@ export function limitOf({ person = null, repo = null, root = null } = {}, files 
     for (const key of Object.keys(rounds)) if (key !== 'limit') problems.push(`${named} has "rounds.${key}", which is not a setting, so it does nothing. The setting is "rounds.limit".`)
     if (!Object.hasOwn(rounds, 'limit')) continue
     const asked = rounds.limit
-    if (!Number.isSafeInteger(asked) || asked < 0) problems.push(`${named} sets "rounds.limit" to ${JSON.stringify(asked)}, which is not a whole number of 0 or more, so it was ignored.`)
+    // A number too large for JSON to hold reads as `Infinity`, which `JSON.stringify` would print as `null`, a value the person never wrote.
+    if (!Number.isSafeInteger(asked) || asked < 0) problems.push(`${named} sets "rounds.limit" to ${typeof asked === 'number' && !Number.isFinite(asked) ? String(asked) : JSON.stringify(asked)}, which is not a whole number of 0 or more, so it was ignored.`)
     else if (which === 'root' || asked <= limit) limit = asked
     else problems.push(`${named} sets "rounds.limit" to ${asked}. ${LOWERS[which]} can lower the limit and never raise it, so the limit stays at ${limit}. ${softenedIn(files.root ?? null, process.platform, 'rounds')}`)
   }
