@@ -1130,6 +1130,14 @@ the file `core.excludesFile` names. A new file counts unless a `.gitignore` the 
 ignores it, and a `.gitignore` nobody committed counts as a new file itself. Git reads every file
 to build the index, so in a very large checkout that can take longer than one `git` call is given
 (`HARNESS_GIT_TIMEOUT_MS`), and the command is then held for a person.
+A checkout set not to see exec bits or links, with `core.fileMode=false` or `core.symlinks=false`,
+is compared with them seen wherever its filesystem keeps them. The gate tries that filesystem
+the way `git init` does, in a folder it makes there and removes after: the harness scratch folder,
+or the repository's git folder when the scratch folder is on another disk. Where it keeps them,
+a changed exec bit, or a link replaced by a file that holds its target, counts as a change, and
+the command is refused as not committed. On one that keeps neither (FAT, a Windows checkout),
+the checkout's setting stands. Where no folder can be made on it, the command is held for a person,
+and the prompt reads `the checkout is set not to see exec bits or links …`.
 
 What git can be made to say of a checkout is not taken from it either. The branch a checkout is on
 is read from the full name of the ref `HEAD` is on. A ref outside `refs/heads/` is not a
@@ -1227,6 +1235,11 @@ What listing a command in a pin costs:
   `core.autocrlf=true` or `eol=crlf` writes CRLF endings, and `ident` writes the file's blob id
   into `$Id$`. The gate still asks the remote,
   so a commit the remote does not hold is still refused.
+- **A checkout too large to compare.** The harness reads up to 64 MiB of one `git` answer, and
+  the list of every file in a checkout of 30,000 files fits well inside it. Where git's answer is
+  larger, the tree is not compared, and the pinned command is held for a person. The prompt reads
+  `the checkout is too large to compare to the pinned commit: …` and names the git command. The
+  gate still asks the remote, so a commit the remote does not hold is still refused.
 
 **A copy with a changed `origin`.** A copy whose `origin` is not a pinned remote matches no pin.
 A command a pin lists is refused there as in the first refusal above, whatever the copy's own list
@@ -1476,6 +1489,8 @@ What the gates do not see:
   With nothing pinned, a conversion git is told to make counts too, once the edit is staged: a
   script given CRLF endings under `text` or `core.autocrlf`, or an edit inside `$Id: … $` under
   `ident`, then `git add`, reads as unchanged.
+  With nothing pinned, `core.fileMode=false` and `core.symlinks=false` count as well: a changed
+  exec bit, or a link replaced by a file that holds its target, reads as unchanged.
 - **The programs the hook itself starts with.** Claude Code starts the hook as `node`, and the
   hook starts `git`, each found through `PATH` in the environment Claude Code hands the hook, and
   `node` reads `NODE_OPTIONS` from it. With another `git` first on that `PATH`, what a pin asks
