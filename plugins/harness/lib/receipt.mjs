@@ -18,7 +18,8 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { cdTargets, gitCommands, workTreeOf } from './git.mjs'
 import { parseHandoff, totalHandoffs } from './handoff.mjs'
 import { tildify } from './home.mjs'
-import { fileSafe, repoFolders } from './task.mjs'
+import { taskFolder } from './receipt-place.mjs'
+import { fileSafe } from './task.mjs'
 import { testRunner, unknownResultReason } from './test-commands.mjs'
 import { readTranscript } from './transcript.mjs'
 
@@ -54,12 +55,14 @@ const stable = (value) =>
   JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? sortKeys(v) : v))
 
 /**
- * `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`, or
- * `receipts/<folder>/<task>.json` for a repository with no remote.
- * `repoName` is the repository's name from `repoContext()`.
+ * `<harness home>/receipts/<host>/<owner>/<repo>/<task>.json`, host, owner
+ * and name in lower case, or `receipts/<folder>/<task>.json` for a
+ * repository with no remote. `repoName` is the repository's name from
+ * `repoContext()`. A folder made in mixed case before is still the one
+ * (`taskFolder()`).
  */
 export function receiptPath(home, repoName, taskKey) {
-  return join(home, 'receipts', ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+  return join(taskFolder(home, 'receipts', repoName), `${fileSafe(taskKey)}.json`)
 }
 
 /** The version of the global rules: the SHA-256 of `~/.claude/CLAUDE.md`, or `null` when there is no such file. */

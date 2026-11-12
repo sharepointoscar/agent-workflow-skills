@@ -270,9 +270,14 @@ and never adds a second one:
 repository files into the same place, and neither two repositories of the same name under two
 owners nor one owner and name on two hosts ever share a file. The remote is only read, never
 fetched. The host is the name alone, in lower case: a user name, a token or a port in the remote is
-never part of it and is never written anywhere. A repository with no remote has no host and no
-owner and keeps one folder, named for the folder that holds its git directory:
-`receipts/<repo>/<task>.json`.
+never part of it and is never written anywhere. The owner and the name are filed in lower case too,
+since GitHub treats `Acme/Shop` and `acme/shop` as one repository: however a remote or a
+`HARNESS-TASK` line spells them, they are one task and one file. A folder made in mixed case before
+names were folded is still the repository's: it is read and added to, and nothing is filed beside
+it (`taskFolder()` in `plugins/harness/lib/receipt-place.mjs`). The state of a task is filed the
+same way. A repository with no remote has no host and no
+owner and keeps one folder, named for the folder that holds its git directory, spelled as that
+folder is: `receipts/<repo>/<task>.json`.
 
 The task is the issue the branch is named for. The issue number is the run of digits right after a
 work prefix: `build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix/`, `perf/`, `refactor/`, `revert/`,
@@ -427,7 +432,7 @@ thing:
 - **User prompts** are the prompts a person typed. A turn Claude Code starts itself, such as the
   notice that a background subagent has finished, is not one. **User corrections** are the times a
   person interrupted a turn or refused a tool call. A call refused by the permission settings or by
-  a hook, not by a person, is not a user correction: in a headless session nobody is asked, and
+  a hook, not by a person, is not a user correction. In a headless session nobody is asked, and
   Claude Code writes such a refusal like a person's, naming who decided (`permissionDecision.source`
   is `config` for the settings, seen on Claude Code 2.1.311). It did not run, so it is still a tool
   call, no test run and no attempt.

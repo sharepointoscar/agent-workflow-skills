@@ -1,12 +1,54 @@
 /**
- * Where the work a `HARNESS-TASK` line names is filed. The receipt and the
- * state of a task are filed the same way, so both ask here: the receipt hook
- * (`hooks/receipt.mjs`) and the state's place (`state-place.mjs`).
+ * Where work is filed: the folder of a repository's tasks, and the task a
+ * `HARNESS-TASK` line names. The receipt and the state of a task are filed
+ * the same way, so both ask here: the receipt (`receipt.mjs`,
+ * `hooks/receipt.mjs`) and the state (`state.mjs`, `state-place.mjs`).
  */
 
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { branchTip, repoContext, workTreeOf } from './git.mjs'
 import { foldersHolding, harnessHome } from './home.mjs'
-import { issueFromBranch, taskFor } from './task.mjs'
+import { issueFromBranch, repoFolders, taskFor } from './task.mjs'
+
+/** The folder in `dir` called `folder`: that one when it is there, else one of the same name in other letter case, else `folder` itself. */
+function heldAs(dir, folder) {
+  let names
+  try {
+    names = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+  } catch {
+    return folder
+  }
+  if (names.includes(folder)) return folder
+  const wanted = folder.toLowerCase()
+  return names.filter((name) => name.toLowerCase() === wanted).sort()[0] ?? folder
+}
+
+/**
+ * The folder the files of a repository's tasks are kept in under
+ * `<home>/<kind>/`, `kind` being `receipts` or `state`, given the
+ * repository's name from `repoContext()` or as a `HARNESS-TASK` line spells
+ * it.
+ *
+ * A repository with an owner is filed in lower case, host, owner and name:
+ * GitHub treats `Acme/Shop` and `acme/shop` as one repository, so they are
+ * one task and one file, however a remote or a line spells them. A
+ * repository with no remote is named for its folder on this machine, and
+ * keeps that folder's spelling.
+ *
+ * No data is orphaned by that. A folder made in mixed case, before names
+ * were folded, is still the repository's: at each level the folder of the
+ * lower-case name is taken when it is there, else the one of the same name
+ * in other letter case, and a new one is made in lower case only when there
+ * is neither. The names are read from the disk, so this is the same on a
+ * disk that tells letter case apart and on one that does not.
+ */
+export function taskFolder(home, kind, repoName) {
+  const name = String(repoName)
+  const hasOwner = name.split('/').filter(Boolean).length > 1
+  if (!hasOwner) return join(home, kind, ...repoFolders(name))
+  return repoFolders(name.toLowerCase()).reduce((dir, folder) => join(dir, heldAs(dir, folder)), join(home, kind))
+}
 
 /** How many checkouts are looked at to find the repository a line names. */
 export const MAX_CHECKOUTS = 24

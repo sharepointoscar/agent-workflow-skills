@@ -16,8 +16,9 @@
 
 import { readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import { taskFolder } from './receipt-place.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { featureFromBranch, fileSafe, isFeatureNumber, repoFolders } from './task.mjs'
+import { featureFromBranch, fileSafe, isFeatureNumber } from './task.mjs'
 
 export const SCHEMA = 'harness-state/1'
 
@@ -78,10 +79,10 @@ const isStep = (value) => value === null || (isRecord(value) && typeof value.tex
 /**
  * `<harness home>/state/<host>/<owner>/<repo>/<task>.json`, or
  * `state/<folder>/<task>.json` for a repository with no remote: beside the
- * receipts and filed the same way.
+ * receipts and filed the same way, in lower case (`taskFolder()`).
  */
 export function statePath(home, repoName, taskKey) {
-  return join(home, 'state', ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+  return join(taskFolder(home, 'state', repoName), `${fileSafe(taskKey)}.json`)
 }
 
 /**
