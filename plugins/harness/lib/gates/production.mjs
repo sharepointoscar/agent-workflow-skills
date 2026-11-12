@@ -11,16 +11,22 @@
  * The list is read from the working copy and from the file as the default
  * branch has it committed, and an entry on either counts: see `settings.mjs`.
  * A repository that is pinned in the root-owned file has its production
- * commands listed there too, in its pin, and those count in every checkout
- * of the pinned remote whatever the repository's own file says: see
- * `pins.mjs`. With no list, nothing is a deploy. An entry is a command as it is typed. A
+ * commands listed there too, in its pin: see `pins.mjs`. A command a pin
+ * lists is a production command in every folder on the machine, in any
+ * checkout and outside all of them, whatever a repository's own file says
+ * and wherever a copy says it came from. It runs only in a checkout of the
+ * remote whose pin lists it, where that pin is met, and is refused anywhere
+ * else, naming that remote and the root-owned file. When two pins list the
+ * same command it runs where either is met. With no list, nothing is a
+ * deploy. An entry is a command as it is typed. A
  * command on a line is that entry when it runs the same program and carries
  * the entry's other words, in the entry's order, anywhere among its own: so
  * `terraform -chdir=live apply -auto-approve` is the entry `terraform apply`.
  * A program written with a `/` is the file it names, from the repository's
  * root, however the line reaches it (`bash scripts/deploy.sh`, `cd scripts &&
  * ./deploy.sh`, an absolute path). A program written without one is matched
- * by name.
+ * by name. Outside any checkout there is no root to find a file from, so
+ * there a program written with a `/` is also that entry by its name.
  *
  * A command is looked up in the list of every repository it reaches: the one
  * the line stands in when it starts, the one its program file is in, and the
@@ -84,16 +90,17 @@ const quoted = (names) => [...names].map((name) => `\`${name}\``).join(' or ')
 
 /**
  * Whether `command` is the production command `entry`: `'yes'`, `'no'`, or
- * the word made when the line runs that may make it so.
+ * the word made when the line runs that may make it so. `root` is where a
+ * program written with a `/` is found from. `rooted` is false when that is
+ * no repository's root, and the program is then the entry's by its name too.
  */
-function isEntry(entry, command, root) {
+function isEntry(entry, command, root, rooted = true) {
   const [program, ...rest] = entry.words
   const typed = command.words[0].text
+  const followed = command.dirRead || isAbsolute(typed)
   const sameProgram = !program.includes('/')
     ? command.program === program
-    : command.dirRead || isAbsolute(typed)
-      ? real(resolve(command.dir, typed)) === real(resolve(root, program))
-      : command.program === basename(program)
+    : (followed && real(resolve(command.dir, typed)) === real(resolve(root, program))) || ((!followed || !rooted) && command.program === basename(program))
   if (!sameProgram) return 'no'
 
   const { args } = command
@@ -185,6 +192,31 @@ const COMMIT_SHOWN = 12
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const shown = (commit) => commit.slice(0, COMMIT_SHOWN)
 
+/** What the `origin` of a checkout is, as a refusal says it: `address` is what git gives for it, `key` the remote that names. */
+const originSaid = (address, key) => (address === null ? 'this checkout has no `origin`' : key === null ? "this checkout's `origin` is not an address the harness can read" : `this checkout's \`origin\` is ${key}`)
+
+/** The pinned remotes `keys`, named in a sentence: the first few, and how many more. */
+function remotesNamed(keys) {
+  const named = keys.slice(0, PINS_NAMED_MAX)
+  const more = keys.length - named.length
+  if (more > 0) return `${named.join(', ')} and ${more} more`
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0]
+}
+
+/** Where alone a command runs that the pins of the remotes `keys` list, and the pin of the checkout it would run in does not. */
+const onlyWhere = (keys) => `the command runs only in a checkout of ${keys.length > 1 ? 'one of the remotes whose pins list it' : 'the remote whose pin lists it'}, on the branch pinned for it, at the commit that remote holds`
+
+/**
+ * Why a command the pins of the remotes `keys` list is refused in the
+ * repository at `root`, whose `origin` is none of them: a sentence. The
+ * checkout cannot meet a pin it is no checkout of, whatever branch it is on
+ * and whatever it holds.
+ */
+function notItsRemote(root, keys) {
+  const address = git(root, 'remote', 'get-url', 'origin')
+  return `${originSaid(address, remoteKey(address))}: ${onlyWhere(keys)}`
+}
+
 /**
  * The pin the repository at `root`, on `branch`, has to meet: `{ pin }`, or
  * `{ refusal }` when its `origin` is no pinned remote or it is not on the
@@ -201,8 +233,7 @@ function pinOf(root, branch, pins) {
     const named = pins.pins.slice(0, PINS_NAMED_MAX).map((candidate) => `\`${candidate.branch}\` of ${candidate.key}`)
     const more = pins.pins.length - named.length
     const pinned = named.length ? `${pins.file} pins production to ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : `${pins.file} pins production, and none of its pins can be used`
-    const origin = address === null ? 'this checkout has no `origin`' : key === null ? "this checkout's `origin` is not an address the harness can read" : `this checkout's \`origin\` is ${key}`
-    return { refusal: `${origin}, and ${pinned}: a production command runs only in a checkout of a pinned remote, on its pinned branch` }
+    return { refusal: `${originSaid(address, key)}, and ${pinned}: a production command runs only in a checkout of a pinned remote, on its pinned branch` }
   }
   if (branch !== pin.branch) return { refusal: `the repository is on ${branch ? `\`${branch}\`` : 'no branch'}, not on \`${pin.branch}\`, the branch ${pins.file} pins for ${pin.key}` }
   return { pin }
@@ -259,12 +290,16 @@ function notCommitted(root) {
  * What stands in the way of a production command run in the repository at
  * `root` now: a sentence, or `null` when nothing does. `pins` is what the
  * root-owned file pins (`Settings.pins`), and has to be handed in: there is
- * no pin, and no absence of pins, that this assumes.
+ * no pin, and no absence of pins, that this assumes. `elsewhere` is the
+ * entry's, when it has one: the remotes whose pins list the command, none of
+ * which this repository is a checkout of.
  */
-function obstacle(root, repos, pins) {
+function obstacle(root, repos, pins, elsewhere = undefined) {
   if (!['none', 'pins', 'unknown'].includes(pins?.state)) throw new Error('the production gate was not told what the root-owned file pins')
   // The hook saw the change itself, so this is a refusal and not a question.
   if (repos.repointed || repos.left(root).repointed) return 'an earlier command on the line changes where a remote points or what is fetched from it, so what this clone holds of its remote cannot be taken for the default branch. Run the production command on its own, with the remote as a person set it'
+  // No branch and no commit makes this a checkout of the remote whose pin lists the command, so nothing else is asked.
+  if (elsewhere) return notItsRemote(root, elsewhere)
   const branch = repos.branchAt(root)
   if (repos.lost || repos.left(root).disturbed || branch === UNKNOWN) {
     throw new Unsure('an earlier command on the line changes the repository, so the branch it will be on, and whether that branch will be level with its upstream, cannot be known before the line runs. Run the production command as a command of its own.')
@@ -357,8 +392,10 @@ export function productionGate(command, repos, settings) {
  * The finding for a shell handed a script that is made when the line runs
  * (`sh -c "$(cat deploy.sh)"`, `eval "$CMD"`): the script may be a
  * production command, and nothing on the line says it is not. It is held as
- * not judged where the repository lists production commands and a production
- * command would not be let through now. Never throws.
+ * not judged where production commands are listed and one of them would not
+ * be let through now: in a repository that lists some, and, once a pin lists
+ * any, in every folder but a checkout that meets the pin of each. Never
+ * throws.
  */
 export function unreadScriptGate(command, repos, settings) {
   // Where the line stands, or where it stood before when that folder is not there yet.
@@ -366,16 +403,27 @@ export function unreadScriptGate(command, repos, settings) {
   for (const folder of folders) {
     const production = settings.productionFor(folder)
     if (!production.length) continue
+    // The script may be any command on the list. One that a pin lists for another remote is never let through here, so
+    // it is looked for first. The others are all let through, or all not, by the same checks.
+    const entry = production.find((listed) => listed.elsewhere) ?? production[0]
     return judged(GATE, command, () => {
+      if (entry.unsure) throw new Unsure(notRead(entry))
       const top = repos.rootOf(folder)
-      if (top === null) return []
-      const problem = command.dirRead && folder === command.dir ? obstacle(top, repos, settings.pins) : 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
+      if (top === null && !entry.elsewhere) return []
+      const problem =
+        !(command.dirRead && folder === command.dir) ? 'the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read'
+        : top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}`
+        : obstacle(top, repos, settings.pins, entry.elsewhere)
       if (problem === null) return []
-      return unjudged(GATE, { ...command, dir: top }, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command this repository lists, such as \`${production[0].text}\`, and ${problem}.`)
+      const lists = entry.elsewhere ? `${settings.pins.file} lists for ${remotesNamed(entry.elsewhere)}` : 'this repository lists'
+      return unjudged(GATE, top === null ? command : { ...command, dir: top }, `the script it hands a shell is made when the line runs, so it cannot be told apart from a production command ${lists}, such as \`${entry.text}\`, and ${problem}.`)
     })
   }
   return []
 }
+
+/** Why a command a pin lists cannot be judged when git gave no answer about the folder it would run in. */
+const notRead = (entry) => `it is a production command the pins of ${remotesNamed(entry.elsewhere)} list (\`${entry.text}\`), and git gave no answer about the folder it would run in (${entry.unsure}), so whether that folder is a checkout of that remote is not known.`
 
 /** The finding for `command` by the list of the repository `folder` is in. `folder` is where the command runs, or a folder of another repository it reaches. */
 function listedIn(folder, command, repos, settings) {
@@ -395,24 +443,29 @@ function listedIn(folder, command, repos, settings) {
   let entry
   for (entry of production) {
     // In a folder that is not there yet, a program written with a `/` cannot be followed to its file, and is matched by name.
-    match = isEntry(entry, stoodHere ? { ...command, dirRead: false } : command, root ?? folder)
+    // So is one in a folder that is in no repository, which has no root to find the file from.
+    match = isEntry(entry, stoodHere ? { ...command, dirRead: false } : command, root ?? folder, root !== null)
     if (match !== 'no') break
   }
   if (match === 'no') return []
 
-  // An entry of the repository's pin is named with the pinned remote and the file that pins it. An entry the working copy no
+  // An entry of a pin is named with the pinned remote, or remotes, and the file that pins them. An entry the working copy no
   // longer has is one the default branch still lists.
-  const by = entry.pin ? ` of ${entry.pin} in ${settings.pins.file}` : entry.on ? ` on \`${entry.on()}\`` : ''
-  const listed = `listed as a production command${by}${runsHere ? '' : entry.pin ? `, which ${root ?? folder} is a checkout of` : ` of ${root ?? folder}`}: \`${entry.text}\``
+  const pinned = entry.pin ?? (entry.elsewhere ? remotesNamed(entry.elsewhere) : null)
+  const by = pinned ? ` of ${pinned} in ${settings.pins.file}` : entry.on ? ` on \`${entry.on()}\`` : ''
+  const reached = runsHere ? '' : entry.elsewhere ? `, and it reaches ${root ?? folder}` : entry.pin ? `, which ${root ?? folder} is a checkout of` : ` of ${root ?? folder}`
+  const listed = `listed as a production command${by}${reached}: \`${entry.text}\``
   return judged(GATE, command, () => {
     if (stoodHere) throw new Unsure(`the directory it runs in, ${command.dir}, is not there yet, so the branch it would deploy from cannot be read: an earlier command on the line may make it, and if none does it runs in ${folder}. It is ${listed}.`)
     if (runsHere && !command.dirRead) throw new Unsure('the directory it runs in is not spelled out on the line, so the branch it would deploy from cannot be read.')
+    if (entry.unsure) throw new Unsure(notRead(entry))
     const top = repos.rootOf(folder)
-    if (top === null) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
-    const problem = obstacle(top, repos, settings.pins)
+    if (top === null && !entry.elsewhere) return found(GATE, command, `${listed}; it would run outside the repository, where there is no default branch to be on`)
+    const problem = top === null ? `it would run outside any checkout: ${onlyWhere(entry.elsewhere)}` : obstacle(top, repos, settings.pins, entry.elsewhere)
     if (problem === null) return []
-    // The finding is filed under the repository that lists the command, whose settings are the ones that speak.
-    const filed = runsHere ? command : { ...command, dir: top }
+    // The finding is filed under the repository that lists the command, whose settings are the ones that speak. Outside any
+    // repository it is filed where the command would run.
+    const filed = runsHere || top === null ? command : { ...command, dir: top }
     if (match === 'yes') return found(GATE, filed, `${listed}; ${problem}`)
     return unjudged(GATE, filed, `\`${match.arg.raw}\` is made when the line runs and may be \`${match.word}\`, which would make this the production command \`${entry.text}\`, and ${problem}.`)
   })

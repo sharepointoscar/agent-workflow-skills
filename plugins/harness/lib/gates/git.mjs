@@ -732,7 +732,9 @@ function repoints(call) {
  * branch" is read from what the clone holds of its remote; a repository with
  * no such list has nothing to be level for, and its remotes are left alone.
  * It is also noted for the rest of the line, where a production command is
- * then refused: see `obstacle` in `production.mjs`.
+ * then refused: see `obstacle` in `production.mjs`. A command that only the
+ * pin of another remote lists does not make a repository one that lists
+ * production commands: it is refused there whatever the remotes say.
  */
 function repointed(call, repos, settings) {
   const change = repoints(call)
@@ -750,7 +752,7 @@ function repointed(call, repos, settings) {
   else if (root !== null) repos.left(root).repointed = true
 
   return judged('remote-repoint', call, () => {
-    const lists = (dir) => settings.productionFor(dir).length > 0
+    const lists = (dir) => settings.listsProduction(dir)
     if (!change.everywhere) {
       if (!known) throw new Unsure(`${change.unsure ?? `${change.why}.`} The repository it runs in is not spelled out on the line, so whether that repository lists production commands cannot be read.`)
       if (root === null) {
