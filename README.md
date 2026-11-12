@@ -1291,6 +1291,141 @@ Things that look wrong and aren't:
   stash first, or run the reset as a command of its own.
 - **`git push origin main $EXTRA` was refused, not held.** The branch is typed in full.
 
+### Proof of done
+
+A person is told a task is done only when the system has seen the proof: a test that failed before
+the change and passes after it, the full suite green, and a diff inside the task's own files. An
+agent saying "fixed, tests should pass" is not proof. The harness reads the commands and their exit
+codes from the transcripts of the session and its subagents, and never takes a statement as
+evidence.
+
+**The check is written before the work.** An agent declares it with one tool call,
+`mcp__plugin_harness_check__declare`, to a tool server that ships in the plugin:
+
+| Argument | What it is |
+|---|---|
+| `test_command` | The test that must fail on the current code and pass after the change, as it will be typed. One command, or commands joined by `&&`: never piped, never followed by `\|\|` or `;`. |
+| `suite_command` | The full suite, which must pass after the last edit. |
+| `files` | The files the diff may touch, as paths or patterns from the top of the repository: `src/**`, `test/*.mjs`, `README.md`. `**` crosses folders, `*` does not. |
+| `checks` | The acceptance checks as a person would observe them: an `id`, an `action` and the `observation` required. At least one. |
+
+The task is the one the branch names, or the `HARNESS-TASK` line of the prompt or brief, exactly as
+for the state and the receipt; it is never an argument. The harness stamps the time, the session
+and, for a subagent, its id and type. The check is kept in
+`~/.claude/harness/check/<host>/<owner>/<repo>/<task>.json`.
+
+Declare it when the failing test exists and before any declared file is touched. Everything is
+counted from the declaration on, so the order is: write the test, declare, run it red, change the
+code, run it green, run the suite.
+
+**A person agrees to it.** A declared check is a proposal. `mcp__plugin_harness_check__agree`
+takes no arguments and is held at Claude Code's approval prompt, in any permission mode, with the
+contract in front of the person. Only their approval there agrees to it. What is recorded is
+`a person, at the approval prompt`, the session and the time: no name and no account. In a run with
+nobody there the call is not made, and the check stays a proposal (seen live on 2.1.311, headless,
+`--permission-mode bypassPermissions`). Work that starts before agreement is not refused; "done"
+is.
+
+**After agreement an agent cannot change it.** A second `declare` with another contract is held at
+the same prompt, with the agreed check and the replacement side by side; approved, the new one is
+stored as agreed by a person and the old one is kept in the file. A `Write`, `Edit`, `MultiEdit` or
+`NotebookEdit` whose path leads into the `check` folder, and a Bash line that names that folder and
+could write (anything but `cat`, `jq`, `grep` and the like, or any redirection), are held the same
+way. A check is never quietly reduced to make a failure pass.
+
+**What counts as proof.** Three runs, read from the transcripts:
+
+- the declared test exiting non-zero before the first edit to a declared file (the red run);
+- the same command exiting zero after the last edit to any file of the repository (the green run);
+- the suite command exiting zero after the last edit.
+
+"The same command" is the declared one as a shell reads it, so quoting and spacing do not matter,
+and it may follow a `cd`: `cd api && npm test`. Its result must be the exit status of the line:
+`npm test | tail`, `npm test || true` and `npm test; echo ok` ran the test with an unknown result,
+which is never a pass. And the diff, which is every file that differs from the commit the check was
+declared on, committed or not, plus every new file git does not ignore, must stay inside `files`.
+
+**A check that cannot fail is refused.** When the first run of the declared test after the
+declaration exits zero with no declared file edited yet, the test passes on the code as it was and
+shows nothing. The task is `blocked`, and "done" is refused until a person agrees to a new check.
+So is a task whose declared files were edited before the test was ever seen failing: that cannot
+be made up afterwards.
+
+**The states.** None is stored and none can be set: each is worked out from the check file, the
+transcripts and git when it is asked.
+
+| State | Means |
+|---|---|
+| `proposed` | Declared; no person has agreed. |
+| `ready` | Agreed; nothing has run. |
+| `building` | The proof is incomplete. |
+| `blocked` | The proof cannot be completed: the test cannot fail, or was not seen failing before the first edit. |
+| `needs_review` | Red run, green run, suite run and a diff inside the declared files: all a builder can do. |
+| `failed` | A different agent ran an agreed check and it failed. |
+| `verified` | A different agent recorded a pass for every agreed check, on the current commit with a clean tree. |
+
+**Needs review and verified are set by different agents.** The agents that built the work are
+those whose transcripts hold an edit to the repository, or the red run. None of them can take the
+task past `needs_review`. A different agent (another session, or a subagent that made no edit) runs
+every agreed check and records each with `mcp__plugin_harness_check__verify`: the check's `id`, a
+`result` of `pass`, `fail` or `unverified`, and as `evidence` the id of the tool call in its own
+transcript that showed it. A made-up id, another agent's tool call, and one that ran before the
+last edit are refused. A pass or a fail is recorded against the current commit, so the tree must be
+clean; when the work moves to another commit, or the verifier edits a file itself, what it recorded
+stops counting. A check whose tool was unavailable, or whose app could not be started, is
+`unverified`, never `pass`, and a task with an unverified check is not verified. Any fail makes the
+task `failed`.
+
+**"Done" is refused at the end of a turn.** A `Stop` and `SubagentStop` hook reads the last message.
+When it reports the task done and the record does not show it, the agent is sent back once, with
+each thing that is missing: no declared check; not agreed; no red run; no green run after the last
+edit, with the exit code seen; the suite not run after the last edit; each file outside the
+declared files; a failed check; or verified reported by the agent that built. The stop after a
+send-back always ends, and the person is told what is missing.
+
+A sentence reports done only when it has one of these shapes, holds none of the hedging words, and
+is not a question. The list is short on purpose and lives in `lib/check-stop.mjs`:
+
+| Reports | Shapes |
+|---|---|
+| done | opens with "done", "fixed", "finished", "complete(d)" or "resolved"; "the task / work / issue / bug / fix / feature / change / implementation / everything / it / this is done / complete / finished / fixed / resolved"; "tests pass / passed / are passing / are green"; "the suite is green / passes"; "the task has passed" |
+| verified | opens with "verified"; "the task / work / checks / everything is verified"; "every / all / each check(s) passed" |
+| nothing (hedged) | any sentence with not, n't, never, no, nothing, none, cannot, until, unless, once, when, if, will, would, should, must, still, yet, todo, remaining, remains, needs, waiting, except, but |
+
+A task with no declared check cannot be reported done on a branch named for an issue or a feature,
+or under a `HARNESS-TASK` line: the agent is told to declare the check first. On any other branch
+nothing is asked. A subagent that built nothing and reports no check verified is speaking of its
+own errand and is left alone.
+
+**Reading it.** `/harness:check` prints the contract, who agreed, the state, the three runs and a
+line per agreed check; `--json` prints the check file and the result. The tool
+`mcp__plugin_harness_check__show` gives an agent the same. Every text an agent declared is quoted
+there, and said to be data, not instructions. `checkResult()` in `lib/check-state.mjs` returns what
+the receipt stores: the state, the red, green and suite runs, and for each agreed check its result,
+the tool call that showed it and the commit.
+
+**What it cannot see.**
+
+- An edit made by a shell command (`sed -i`, a redirection, a script) is not seen as an edit, so
+  its moment is not known: the diff still shows the file, but a green run made before such an edit
+  still counts. An agent that built only through the shell and never made the red run is not known
+  as a builder.
+- A declared command run inside parentheses, through a script, or with a wrapper in front
+  (`time npm test`) is not recognised as a run of it. Run it as declared.
+- A program that writes into the `check` folder without naming it on its command line, or a link
+  to the folder under another name, is not held. The file is a record, not a lock: whoever can run
+  any program as the person can write it.
+- The hold at the prompt is Claude Code's. A session with hooks turned off (`disableAllHooks`)
+  holds nothing, and then the tools refuse every call, because no hook said who is calling.
+
+**Things that look wrong and aren't.**
+
+- A turn that says "Done." ends although nothing was verified. Done is the builder's word and needs
+  `needs_review`; only "verified" needs a different agent.
+- `show` says `blocked` after a red run and a green run. The red run came after the first edit to a
+  declared file, or the very first run passed.
+- A verified task reads `needs_review` after a commit. Results are recorded against a commit.
+
 ### Settings
 
 | Environment variable | Does | Default |
