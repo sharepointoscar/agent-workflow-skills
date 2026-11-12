@@ -53,7 +53,7 @@ test('an agent records the step, a decision, a failure, an artifact and a pendin
 
   const shown = callTool(box, repo, 'show')
   assert.equal(shown.isError, false)
-  assert.match(shown.text, /^State of #10\n/)
+  assert.match(shown.text, /^State of #10 \(its title and use case are not known: gh could not read the issue when this record was started\)\n\n/)
   assert.match(shown.text, /- Current step: Waiting for the merge to be approved \(set \d{4}-/)
   assert.match(shown.text, /- Waiting for a person's approval: 1\n {4}1\. Merging the branch into main \(\d{4}-/)
   // Ruling of 2026-11-11: the first record asked GitHub for the issue's title, once.
@@ -387,7 +387,7 @@ test('an agent that names another task, branch or repository in an argument, or 
   const carried = { cwd: other, task: '99', repo: 'other', agent_id: 'a1b2c3d4e5f6a7b8c', 'harness/task': 'other#99' }
   const [fromShop, shown] = callAll(box, shop, [['record', { kind: 'step', text: 'Recorded by the agent the hook saw in shop' }], ['show', {}]], { serverCwd: other, meta: carried })
   assert.deepEqual(fromShop, { text: 'Step set for issue #10 (its title and use case are not known: gh could not read the issue when this record was started) in shop.', isError: false })
-  assert.match(shown.text, /^State of #10\n/)
+  assert.match(shown.text, /^State of #10 \(its title and use case are not known: gh could not read the issue when this record was started\)\n\n/)
   assert.match(shown.text, /^- Current step: Recorded by the agent the hook saw in shop /m)
   assert.ok(!shown.text.includes('belongs to issue 99'), 'the agent is shown its own task, not the one of the directory the server runs in')
 
