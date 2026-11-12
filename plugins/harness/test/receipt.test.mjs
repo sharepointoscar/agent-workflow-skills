@@ -2034,7 +2034,40 @@ test('a test command a person refused to let run is no test run, and running it 
   assert.deepEqual(main.retries, [], 'the command that ran was not tried twice: the first was refused')
   assert.equal(receipt.counts.retries, 0)
   assert.deepEqual(main.tools, { Bash: 4 }, 'all four are calls the agent made')
-  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 3, total: 3 }, 'and each refusal is a correction')
+  // Settled at the default, 2026-11-11: a call refused by settings, not by a person, is not a user correction.
+  assert.deepEqual(main.user_corrections, { interrupts: 1, rejected_tool_calls: 1, total: 1 }, 'and only the refusal by the person is a correction: nobody refused the two the settings refused')
+  assert.equal(receipt.counts.user_corrections, 1)
   const summary = box.command(repo, ['--offline']).stdout
   assert.match(summary, /^- Tests: 1 run, 1 passed/m, summary)
+})
+
+test('a person comparing two runs counts only what a person corrected: a tool call refused by the settings or by a hook is not a user correction', (t) => {
+  // Settled at the default, 2026-11-11. In a headless run nobody is asked, and
+  // every call the settings refuse was counted as if a person had refused it,
+  // so two runs of one task differed by how they were permitted, not by how
+  // often a person stepped in.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/7-receipt-probe')
+  const paths = transcriptPaths(join(box.projects, 'project'), SESSION)
+  // As Claude Code 2.1.311 writes a call that its settings refuse with nobody to ask (seen live, headless).
+  const bySettings = { ok: false, result: '', toolUseResult: 'Error: This command requires approval', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'bashMiss:no-rule-match' } } }
+  // A call a hook refuses, written the same way with the hook as its source. Not seen live: the source is as the default names it.
+  const byHook = { ok: false, result: '', toolUseResult: 'Error: refused by a PreToolUse hook', extra: { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'hook' } } }
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/7-receipt-probe' })
+    .prompt('tidy the notes')
+    .bash('rm -rf notes', bySettings)
+    .bash('git push --force', byHook)
+    .read(join(repo, 'note.txt'))
+    .say('Done.')
+    .write(paths.main)
+
+  ended(box.hook(stopPayload({ sessionId: SESSION, transcriptPath: paths.main, cwd: repo })))
+
+  const receipt = box.readReceipt('receipts/shop/7.json')
+  const main = receipt.agents.find((a) => a.role === 'main')
+  assert.deepEqual(main.user_corrections, { interrupts: 0, rejected_tool_calls: 0, total: 0 }, 'no person interrupted or refused anything')
+  assert.equal(receipt.counts.user_corrections, 0)
+  assert.deepEqual(main.tools, { Bash: 2, Read: 1 }, 'the two refused calls are still calls the agent made')
+  assert.deepEqual(main.retries, [], 'and a refused call is no attempt')
+  assert.match(box.command(repo, ['--offline']).stdout, /^- User prompts: 1, user corrections: 0$/m)
 })
