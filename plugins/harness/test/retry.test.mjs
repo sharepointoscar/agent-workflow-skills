@@ -16,9 +16,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
+import { sandboxedHook } from './root-owned.mjs'
 
-const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
+/** The retry hook as the tests start it: the function `hooks/retry.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
+const RETRY_HOOK = sandboxedHook('retry', ['lib', 'retry-hook.mjs'], 'retryHook')
 const SESSION = '11111111-2222-4333-8444-555555555555'
 let calls = 0
 
