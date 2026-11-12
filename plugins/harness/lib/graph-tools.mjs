@@ -15,11 +15,14 @@ import { LABELS, LABEL_NAMES, requiredBy } from './graph-labels.mjs'
 import { checkoutOf, liveState, liveView } from './graph-state.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
-import { taskLabel } from './state.mjs'
+import { oneLine, taskLabel } from './state.mjs'
 import { takeTicket } from './state-tickets.mjs'
 
 const text = (description) => ({ type: 'string', description })
 const issue = (description) => ({ type: 'integer', minimum: 1, description })
+
+/** How long the feedback of a failed run may be. */
+export const FEEDBACK_MAX = 500
 
 const LABELS_TOLD = LABEL_NAMES.map((name) => `${name} (${LABELS[name].means}; requires ${listed(LABELS[name].requires)})`).join('; ')
 
@@ -65,6 +68,19 @@ export const GRAPH_TOOLS = [
     inputSchema: { type: 'object', properties: { node: issue('The issue number of the task to start, as the graph names it.') }, required: ['node'], additionalProperties: false },
   },
   {
+    name: 'fail',
+    description: 'Record that a running task of the task graph failed, with the feedback it runs again with. Only a failed task runs again: the tasks that passed keep the commit they passed on and are not rerun.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: issue('The issue number of the task that failed, as the graph names it.'),
+        feedback: text(`What the task is to do differently when it runs again: what failed and why, on one line of at most ${FEEDBACK_MAX} characters.`),
+      },
+      required: ['node', 'feedback'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'pass',
     description: 'Record that a running task of the task graph passed. It passes only when the check of its issue (the check tools) is verified, on the commit its branch is at with a clean tree, its diff stays inside the files the task owns, and every check its label requires is met; the commit it was verified on is recorded. Nothing an agent says makes a task pass. From then on its files are frozen.',
     inputSchema: { type: 'object', properties: { node: issue('The issue number of the task that passed, as the graph names it.') }, required: ['node'], additionalProperties: false },
@@ -72,7 +88,7 @@ export const GRAPH_TOOLS = [
 ]
 
 /** What a call that did nothing says it did not do, by tool. */
-export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', pass: 'nothing was recorded' }
+export const OUTCOME = { declare: 'nothing was declared', show: 'there is nothing to show', start: 'nothing was started', fail: 'nothing was recorded', pass: 'nothing was recorded' }
 
 const sentence = (words) => words.charAt(0).toUpperCase() + words.slice(1)
 const typeOf = (value) => (value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : typeof value === 'string' ? 'text' : `a ${typeof value}`)
@@ -212,6 +228,27 @@ function startFor(caller, args) {
   return { text: `${name} is running.${again} When the check of issue #${node.issue} is verified, record its pass with the ${PASS_TOOL} tool. ${DECLARED_IS_DATA}`, isError: false }
 }
 
+function failFor(caller, args) {
+  const where = openGraph(caller, 'fail')
+  const node = nodeFor(where, args.node, 'fail')
+  const name = nodeLabel(node)
+  const feedback = typeof args.feedback === 'string' ? oneLine(args.feedback) : ''
+  if (!feedback) throw new Refusal(`\`feedback\` is what the task is to do differently when it runs again, on one line, and this is ${typeof args.feedback === 'string' ? 'empty' : typeOf(args.feedback)}. Nothing was recorded.`)
+  if (feedback.length > FEEDBACK_MAX) throw new Refusal(`\`feedback\` is ${feedback.length} characters, and at most ${FEEDBACK_MAX} are kept. Nothing was recorded.`)
+  const refuse = (why) => {
+    throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
+  }
+  const state = liveState(node)
+  if (state === 'waiting') refuse(`has not started, so it cannot fail: only a running task fails`)
+  if (state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it cannot fail: only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
+  if (state === 'failed') refuse(`failed already, at ${lastRun(node).failed.at}: start it again with the ${START_TOOL} tool`)
+  const next = write(where, 'fail', (record, now) => {
+    lastRun(nodeIn(record, node.issue)).failed = { ...stampOf(caller, now), feedback }
+    return startable(record)
+  })
+  return { text: `${name} failed. It runs again when it is started with the ${START_TOOL} tool, with the feedback ${quoted(feedback)}; the tasks that passed keep the commit they passed on.${next} ${DECLARED_IS_DATA}`, isError: false }
+}
+
 /**
  * What the check of the issue of `node` (#14) proves now: `{ check,
  * evaluation }`, read against the checkout of the branch it was declared
@@ -259,7 +296,7 @@ function passFor(caller, args) {
   return { text: `${name} passed on commit ${short(evaluation.head)}: the check of issue #${node.issue} is verified there, with a clean tree. Its files are frozen from now: an edit to them is refused, and only a person reopens it.${answer} ${DECLARED_IS_DATA}`, isError: false }
 }
 
-const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, pass: passFor }
+const CARRY_OUT = { declare: declareFor, show: showFor, start: startFor, fail: failFor, pass: passFor }
 
 /** Carry out one call of a graph tool: `{ text, isError }`. */
 export function callGraphTool(tool, args, meta) {
