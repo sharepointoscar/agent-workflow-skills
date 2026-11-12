@@ -33,6 +33,11 @@ test('a person running the tests is never left waiting on a hook that does not e
   assert.ok(took < 6000, `the hook was stopped after ${took} ms, not left to run its eight seconds`)
   assert.equal(run.error?.code, 'ETIMEDOUT', 'and the run says it ran out of time')
   assert.ok(Number.isInteger(stateServer.HOOK_TIME_LIMIT_MS) && stateServer.HOOK_TIME_LIMIT_MS > 0, 'a hook run with no limit of its own has the default one')
+  // And it is run under that one: what `runHook` hands the child process when no limit is given.
+  const byDefault = stateServer.hookRunOptions(box, payload)
+  assert.equal(byDefault.timeout, stateServer.HOOK_TIME_LIMIT_MS, 'with no limit given, the hook is run under the default one')
+  assert.equal(byDefault.killSignal, 'SIGKILL', 'and is ended with a signal it cannot ignore')
+  assert.equal(stateServer.hookRunOptions(box, payload, { timeLimitMs: 1000 }).timeout, 1000, 'a limit that is given is the one used')
 })
 
 test('a person running the tests finds nothing of them in the system temp folder: every child process of a test is given a temp folder inside its sandbox', (t) => {
