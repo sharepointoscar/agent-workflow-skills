@@ -126,3 +126,18 @@ test("a person can rely on a renamed branch not making a checkout whose record c
   assert.doesNotMatch(shown.text, /#21/, 'and nothing of issue 21 is shown')
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
 })
+
+test("a person can rely on a session that starts in a checkout whose record cannot be read being told so: it is told the file cannot be read and that a person puts it right, whether its branch or a HARNESS-TASK line names another task", (t) => {
+  const { box, repo, builder, file } = damaged(t, { rename: true })
+  const lined = new Work(box, repo, { sessionId: LINE_SESSION, branch: 'fix/21-take-over', prompt: 'HARNESS-TASK shop#21\nfix the total' })
+
+  for (const [what, sessionId] of [['renamed branch', builder.sessionId], ['HARNESS-TASK line', lined.sessionId]]) {
+    const handed = startedIn(box, repo, sessionId)
+    assert.ok(handed, `a session started under a ${what} is not handed nothing`)
+    assert.match(handed, /cannot be read/, `it is told the record cannot be read: ${handed}`)
+    assert.ok(handed.includes(basename(file)), `naming the file: ${handed}`)
+    assert.match(handed, /person/, `and that a person puts it right: ${handed}`)
+    assert.ok(!handed.includes(DECIDED_21), `and it is not handed the state of issue 21: ${handed}`)
+  }
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
