@@ -69,3 +69,14 @@ test('a person can rely on an agent never starting Claude in bare mode: `claude 
   assert.match(asked.reason, /`--bare`/, 'and names the flag')
   assert.match(asked.reason, /loads no plugins/, 'and says in plain words why: a session started so has none of the harness')
 })
+
+test('a person can rely on an agent never starting Claude in safe mode, even by its full path behind `env`: `env FOO=1 /usr/local/bin/claude --safe-mode` is refused, naming `--safe-mode`', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+
+  const asked = decide(box, repo, 'env FOO=1 /usr/local/bin/claude --safe-mode')
+  assert.equal(asked.refused, true, 'the command is refused before it runs')
+  assert.match(asked.reason, /`claude-without-harness`/, 'the reason names the rule')
+  assert.match(asked.reason, /Found: \/usr\/local\/bin\/claude --safe-mode/, 'and shows the command as it was typed, without what stood in front of it')
+  assert.match(asked.reason, /Found: [^\n]*`--safe-mode`/, 'and names the flag on the line that says what was found')
+})
