@@ -2162,9 +2162,9 @@ one kind of artifact, and an artifact of another kind is refused.
 
 | Layer | Artifact (`kind`) | Its reproduction, and what stops it |
 |---|---|---|
-| `harness: tools and permissions` | a mechanical rule (`rule`): `git-add-all`, `commit-on-default-branch`, `pr-squash-or-rebase` or `bare-issue-number` | a `command`, or the last `message` of a turn, run through the rule's own check with the mode the settings give it; only `block` stops it |
-| `loop: required check` | an acceptance check of the task (`check`), declared through the check server | a `message` that reports the task passed; stopped while the check is agreed by a person, as the turn is sent back until a different agent records a pass |
-| `graph: split or gate rule` | a gate of the task graph (`graph`, a `label` and the `check` it requires), or its rule that two tasks never own one file (`graph`, `rule: never-shared`) | the `label` a task had, checked against the table in `lib/graph-labels.mjs`, or the `nodes` of a graph, run through its declare check |
+| `harness: tools and permissions` | a mechanical rule (`rule`): `git-add-all`, `commit-on-default-branch`, `pr-squash-or-rebase` or `bare-issue-number` | a `command`, or the last `message` of a turn, run through the rule's own check with the mode the settings give it; only `block` stops it, and a refusal by another rule does not count |
+| `loop: required check` | an acceptance check of the task (`check`), declared through the check server | a `message` that reports the task passed; stopped while the check is agreed by a person and has no pass that counts, as the turn is sent back over it until a different agent records one. Once it has one, a turn is no longer sent back over it, so the lesson is refused, or listed under `Not stopped now` |
+| `graph: split or gate rule` | a gate of the task graph (`graph`, a `label` and the `check` it requires), or its rule that two tasks never own one file (`graph`, `rule: never-shared`) | the `label` a task had, checked against the table in `lib/graph-labels.mjs`: stopped only by a task with the gate's own label, as a task with another label is held by the gate of its own label, whatever it requires; or the `nodes` of a graph, run through its declare check |
 | `harness: memory` | an entry in a rules file (`memory`, a `file` and the `entry` word for word) | never run: an entry refuses nothing. It counts as an artifact only in a file a mechanical check can see: the global rules, `~/.claude/CLAUDE.md`, whose version every receipt records, or an instruction file the agent's own transcript shows was loaded |
 
 `uncommitted-files` is checked against the files of a checkout, so no command or message reproduces
@@ -2201,6 +2201,9 @@ own terminal. Reading it is not refused.
   it yet. Refusals by a mechanical rule and by an acceptance check do.
 - A lesson about a check is tied to the task it was recorded in: the check of one issue is not the
   check of the next.
+- A lesson about a check, listed by an agent not working in that task's checkout, reads as stopped
+  even once its check has a pass: whether a pass counts is read from the checkout of the task, and
+  where none is found no pass counts, as the stop hook counts none there.
 
 ### Settings
 
