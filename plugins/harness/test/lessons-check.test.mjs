@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { sandbox } from './helpers/sandbox.mjs'
-import { CONTRACT, Work, agreedCheck } from './helpers/check.mjs'
+import { CONTRACT, OTHER_SESSION, Work, agreedCheck } from './helpers/check.mjs'
 import { recordLesson } from './helpers/lessons.mjs'
 
 const VERIFIED = 'Every agreed check passed. The task is verified.'
@@ -43,4 +43,24 @@ test('a person who recorded a lesson with a required check as its artifact has t
   assert.match(sentBack, /"empty-basket" \(no agent has recorded a result for it; lesson `lesson-1` requires it/, `the check the lesson requires names the lesson: ${sentBack}`)
   assert.ok(sentBack.includes(EMPTY_BASKET_LESSON.failure), 'with its failure, word for word')
   assert.match(sentBack, /"total-shown" \(no agent has recorded a result for it\)/, 'a check no lesson points at names none')
+})
+
+test('a person who recorded a lesson with a required check as its artifact sees the lesson named too when a different agent ran that check and it failed', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  agreedCheck(box, repo)
+  const work = new Work(box, repo)
+  work.run(CONTRACT.test_command, { ok: false }).edit('src/total.mjs').run(CONTRACT.test_command).run(CONTRACT.suite_command)
+  work.commit()
+  recordLesson(box, repo, EMPTY_BASKET_LESSON)
+
+  const other = new Work(box, repo, { sessionId: OTHER_SESSION, prompt: 'verify the agreed checks' })
+  other.run('node scripts/open-basket.mjs --items 0', { result: 'total NaN' })
+  const failed = other.call('verify', { check: 'empty-basket', result: 'fail', evidence: other.lastCall })
+  assert.equal(failed.isError, false, failed.text)
+
+  const { sentBack } = work.stop(VERIFIED)
+  assert.ok(sentBack, 'a pass over a failed check is sent back')
+  assert.match(sentBack, /The acceptance check "empty-basket" failed when a different agent ran it [^\n]*\. Lesson `lesson-1` requires it: /, `the failed check names the lesson: ${sentBack}`)
+  assert.ok(sentBack.includes(EMPTY_BASKET_LESSON.failure), 'with its failure, word for word')
 })
