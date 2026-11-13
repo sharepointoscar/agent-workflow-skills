@@ -91,3 +91,14 @@ test('a person can rely on an agent never starting Claude without plugins from i
   assert.match(asked.reason, /Found: claude --bare/, 'and shows the command inside the script')
   assert.match(asked.reason, /`--bare`/, 'and names the flag')
 })
+
+test('a person can still have an agent use Claude Code the ordinary way: `claude --version`, `claude plugin list`, `claude plugin validate` and `claude -p` are let through without a word', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+
+  for (const command of ['claude --version', 'claude plugin list', 'claude plugin validate plugins/harness', 'claude -p "explain what --bare does"']) {
+    const asked = decide(box, repo, command)
+    assert.equal(asked.refused, false, command)
+    assert.equal(asked.silent, true, `${command}: a command no rule is about gets no answer at all from the hook`)
+  }
+})
