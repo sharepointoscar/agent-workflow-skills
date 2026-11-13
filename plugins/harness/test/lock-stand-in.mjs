@@ -34,7 +34,7 @@
  * when a test file first asks for one and removed when that test file ends.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -47,10 +47,14 @@ export const LOCKED_SETTING = { enabledPlugins: { 'harness@harness-managed': tru
 
 let made = null
 
-/** The temporary folder the scripts of this test file are written to. */
+/**
+ * The temporary folder the scripts of this test file are written to, where it
+ * really is: on macOS the temp folder is under `/var`, a link, which the lock
+ * check names.
+ */
 function folder() {
   if (made === null) {
-    made = mkdtempSync(join(tmpdir(), 'harness-lock-hooks-'))
+    made = mkdtempSync(join(realpathSync(tmpdir()), 'harness-lock-hooks-'))
     const kept = made
     process.on('exit', () => rmSync(kept, { recursive: true, force: true }))
   }
