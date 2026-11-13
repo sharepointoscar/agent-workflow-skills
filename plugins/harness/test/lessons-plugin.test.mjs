@@ -52,4 +52,9 @@ test('the README tells a person how lessons become constraints: the layers, the 
   for (const needle of ['a refusal by another rule does not count', 'has no pass that counts', 'held by the gate of its own label', "not working in that task's checkout"]) {
     assert.ok(section.includes(needle), `the section says ${needle}`)
   }
+  // The task graph names the lesson behind what refused (ruling 1 of #15), and a fault in naming one never stops a refusal.
+  for (const needle of ['A pass the task graph refuses for want of the `verified` or `second-opinion` gate of the task', 'a declaration refused because two of its tasks can own one file', 'Any fault in naming the lessons never stops a refusal', 'An edit refused because a running task owns its file names no lesson']) {
+    assert.ok(section.includes(needle), `the section says ${needle}`)
+  }
+  assert.ok(!section.includes('does not name it yet'), 'and no longer says the task graph names no lesson')
 })
