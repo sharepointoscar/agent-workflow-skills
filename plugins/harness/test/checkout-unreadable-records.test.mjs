@@ -17,7 +17,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { OTHER_SESSION, Work, agreedCheck, checkFile, transcriptOf } from './helpers/check.mjs'
 import { checkoutFile } from './helpers/checkout.mjs'
-import { worktree } from './helpers/graph.mjs'
+import { callGraph, graphFile, node, worktree } from './helpers/graph.mjs'
 import { BRANCH, beforeBash, built, roundsFile } from './helpers/rounds.mjs'
 import { STATE_HOOK, callTool, recordState, runHook } from './helpers/state-server.mjs'
 
@@ -107,5 +107,22 @@ test("a person can rely on a HARNESS-TASK line not making a checkout whose recor
 
   const handed = startedIn(box, repo, LINE_SESSION) ?? ''
   assert.ok(!handed.includes(DECIDED_21), `a session whose line names issue 21 is not handed its state there: ${handed}`)
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
+
+test("a person can rely on a renamed branch not making a checkout whose record cannot be read another task's for the task graph: the graph tools refuse, naming the file, and no graph is declared under any task", (t) => {
+  const { box, repo, file } = damaged(t, { rename: true })
+
+  const declared = callGraph(box, repo, 'declare', { nodes: [node(21, 'total')] })
+  assert.equal(declared.isError, true, `no graph is declared for the task the new branch names: ${declared.text}`)
+  assert.match(declared.text, /cannot be read/, 'it says the record cannot be read')
+  assert.ok(declared.text.includes(basename(file)), `and names the file: ${declared.text}`)
+  assert.equal(existsSync(graphFile(box, 'shop', '21')), false, 'no graph is kept for issue 21')
+  assert.equal(existsSync(graphFile(box, 'shop', '19')), false, 'nor for task 19')
+
+  const shown = callGraph(box, repo, 'show')
+  assert.equal(shown.isError, true, `no graph is shown for the task the new branch names: ${shown.text}`)
+  assert.ok(shown.text.includes(basename(file)), `the refusal names the file: ${shown.text}`)
+  assert.doesNotMatch(shown.text, /#21/, 'and nothing of issue 21 is shown')
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
 })
