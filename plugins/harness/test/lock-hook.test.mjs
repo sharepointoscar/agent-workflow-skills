@@ -25,7 +25,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, realpathSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, realpathSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 import { STATE_HOOK, TOOL_PREFIX, recordState } from './helpers/state-server.mjs'
@@ -96,6 +96,27 @@ test('a session whose Node.js the account can change is told it is the Node.js',
   writeSetting(box)
   const told = started(box, unlockedHook('node', [NODE]), box.folder('not-a-repository'))
   assert.deepEqual(told, { systemMessage: `The harness is not locked: the Node.js that runs it, ${NODE}, can be changed without sudo, because ${NODE} is owned by uid ${lstatSync(NODE).uid}, not by root.${UNTIL}` })
+})
+
+test('a session whose harness Claude Code started through a link is told the link, even with every file root\'s', (t) => {
+  const box = sandbox(t)
+  writeSetting(box)
+  const link = join(box.root, 'harness-link')
+  symlinkSync(CODE, link)
+  const told = started(box, unlockedHook('link', [], join(link, 'hooks', 'state.mjs')), box.folder('not-a-repository'))
+  assert.deepEqual(told, { systemMessage: `The harness is not locked: its code in ${link} can be changed without sudo, because ${link} is a link, not a file or folder of its own.${UNTIL}` })
+})
+
+test('the state hook Claude Code starts through a link in the plugin\'s path names that link: the path it was started from is the one checked', (t) => {
+  // The real hook, not the stand-in: what it was started from reaches the check only through the hook's own script.
+  const box = sandbox(t)
+  const link = join(box.root, 'harness-link')
+  symlinkSync(CODE, link)
+  const payload = { session_id: SESSION, transcript_path: join(box.projects, 'project', `${SESSION}.jsonl`), cwd: box.folder('not-a-repository'), hook_event_name: 'SessionStart', source: 'startup', model: 'claude-test-model-1' }
+  const run = spawnSync('/bin/sh', [join(link, 'runtime', 'run'), join(link, 'hooks', 'state.mjs')], { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: box.root })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stderr, '')
+  assert.deepEqual(JSON.parse(run.stdout), { systemMessage: `The harness is not locked: its code in ${link} can be changed without sudo, because ${link} is a link, not a file or folder of its own.${UNTIL}` })
 })
 
 test('a managed setting that does not switch the harness on, or that others can write, is named', (t) => {

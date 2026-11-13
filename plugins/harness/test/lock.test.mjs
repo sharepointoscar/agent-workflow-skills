@@ -122,6 +122,22 @@ test('a link inside the harness code is named, since what it points at is not ch
   assert.equal(problem.reason, 'is a link, not a file or folder of its own')
 })
 
+test('a harness Claude Code reached through a link is named by that link, the plugin folder itself or a folder above it, even with every file root\'s', (t) => {
+  // Whoever can write the folder a link is in can point it at another harness, and what it points at now is not what runs next.
+  const box = sandbox(t)
+  const at = installation(box)
+  const toPlugin = join(box.root, 'plugin-link')
+  symlinkSync(at.plugin, toPlugin)
+  const toMarket = join(box.root, 'market-link')
+  symlinkSync(at.market, toMarket)
+  for (const [reached, link] of [[toPlugin, toPlugin], [join(toMarket, 'plugins', 'harness'), toMarket]]) {
+    const problem = lockProblem({ pluginRoot: reached, interpreter: at.node, dropIn: at.dropIn, platform: 'darwin' }, { ownerOf: ownerOf(), lstat: lstatIn(box) })
+    assert.deepEqual({ ...problem }, { check: 'code', target: reached, path: link, reason: 'is a link, not a file or folder of its own' }, reached)
+    assert.equal(lockLine(problem), `The harness is not locked: its code in ${reached} can be changed without sudo, because ${link} is a link, not a file or folder of its own.${UNTIL}`)
+  }
+  assert.equal(check(box, at), null, 'reached where it really is, the same installation is locked')
+})
+
 test('a folder above the harness code that the account owns is named: whoever can write it can put another harness in its place', (t) => {
   const box = sandbox(t)
   const at = installation(box)

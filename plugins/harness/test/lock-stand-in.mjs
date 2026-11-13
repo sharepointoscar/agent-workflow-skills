@@ -109,9 +109,12 @@ export function writeSetting(box, value = LOCKED_SETTING) {
 /**
  * The state hook with the managed setting looked for in the sandbox, and
  * `notRoot`, absolute paths, reported as the system has them: owned by
- * whoever owns them and writable by this account.
+ * whoever owns them and writable by this account. `startedAs`, when given, is
+ * the path the hook's script is said to have been started from, as Claude
+ * Code hands it to Node.js; otherwise the hook is started from this file's
+ * own script.
  */
-export function unlockedHook(name, notRoot = []) {
+export function unlockedHook(name, notRoot = [], startedAs = null) {
   return written(
     `state-${name}-hook.mjs`,
     `#!/usr/bin/env node
@@ -129,7 +132,7 @@ const asMade = (path) => {
   if (path === box || path.startsWith(box + '/')) return stats
   return Object.create(stats, { mode: { value: stats.mode & ~0o022 } })
 }
-stateHook(join(box, 'root-owned', 'managed-settings.d', '50-harness.json'), { ownerOf, lstat: asMade, release: '' })
+stateHook(join(box, 'root-owned', 'managed-settings.d', '50-harness.json'), { ownerOf, lstat: asMade, release: ''${startedAs ? `, startedAs: ${JSON.stringify(startedAs)}` : ''} })
 `,
   )
 }
