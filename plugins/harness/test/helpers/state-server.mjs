@@ -11,17 +11,21 @@
  *
  * So a call here is the real hook, run as a child process with the payload
  * Claude Code sends, and then the real server, run as a child process with
- * the messages Claude Code sends on its stdin. Nothing is mocked.
+ * the messages Claude Code sends on its stdin. Nothing is mocked. The hook is
+ * the one `test/lock-stand-in.mjs` starts for a locked harness: the real
+ * `stateHook()`, told the harness is locked, so that a session that starts
+ * here is not also told how to lock it.
  */
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { lockedHook } from '../lock-stand-in.mjs'
 import { PLUGIN_ROOT } from './sandbox.mjs'
 
 export const STATE_SERVER = join(PLUGIN_ROOT, 'servers', 'state.mjs')
-export const STATE_HOOK = join(PLUGIN_ROOT, 'hooks', 'state.mjs')
+export const STATE_HOOK = lockedHook()
 
 /** What the tools are called to the model: `mcp__plugin_<plugin>_<server>__<tool>`, as seen live. */
 export const TOOL_PREFIX = 'mcp__plugin_harness_state__'
