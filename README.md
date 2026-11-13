@@ -816,7 +816,7 @@ value. Claude Code documents `CLAUDE_CODE_SIMPLE` as the same as `--bare` and
 `export`, `declare`, `typeset`, `readonly` or `local` of either, is refused whatever the program.
 So is Claude Code started with `--settings` given inline JSON that names either variable, as in
 `claude --settings '{"env":{"CLAUDE_CODE_SIMPLE":"1"}}'`: the JSON is read with its escapes
-decoded, so an escape such as `S` for `S` hides nothing.
+decoded, so a `\u` escape of a letter hides nothing.
 
 **Join a branch change and a commit with `&&`.** `git switch fix/12-upload && git commit -m …` runs
 from the default branch. With `;`, a new line, `||`, `&` or a pipe between them, the commit runs

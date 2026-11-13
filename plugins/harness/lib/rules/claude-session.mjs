@@ -57,8 +57,8 @@ const ticked = (names) => [...new Set(names)].map((name) => `\`${name}\``).join(
 
 /**
  * The variables of the two that an inline settings value names: in its text,
- * and in the keys and strings of the JSON it holds once read, so an escape
- * such as `S` hides no letter. Claude Code takes `--settings` as "a
+ * and in the keys and strings of the JSON it holds once read, so a JSON
+ * `\u` escape of a letter hides nothing. Claude Code takes `--settings` as "a
  * settings JSON file or an inline JSON string" (its CLI reference); a value
  * that does not start with `{` is a file, and what the file holds is not on
  * the line.
