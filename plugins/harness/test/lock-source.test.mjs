@@ -65,8 +65,12 @@ const GIT = 'sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_C
 const CURL = 'sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o'
 const CLONE = `${GIT} clone --quiet --no-checkout ${REPO} "$SRC/code"`
 const CHECKOUT = `${GIT} -C "$SRC/code" checkout --quiet --detach "$COMMIT"`
-/** The plugin is replaced only when the clone is at exactly `COMMIT`; a short hash or a branch name is not. */
-const GUARD = `if [ "$(${GIT} -C "$SRC/code" rev-parse HEAD)" = "$COMMIT" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; fi`
+/**
+ * The plugin is replaced only when the clone is at exactly `COMMIT` (a short
+ * hash or a branch name is not) and that commit holds `plugins/harness`: the
+ * old plugin is never removed for a copy that cannot happen.
+ */
+const GUARD = `if [ "$(${GIT} -C "$SRC/code" rev-parse HEAD)" != "$COMMIT" ]; then echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; elif [ -d "$SRC/code/plugins/harness" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: $COMMIT has no plugins/harness, so the plugin was not copied"; fi`
 const SHASUMS = `${CURL} "$SRC/SHASUMS256.txt" "${DIST}$NODE/SHASUMS256.txt"`
 const ARCHIVE = `${CURL} "$SRC/node-$NODE-$ARCH.tar.gz" "${DIST}$NODE/node-$NODE-$ARCH.tar.gz"`
 /** Only an archive that matches its line in SHASUMS256.txt is opened, and only its `bin/node` comes out, owned by root. */
@@ -140,6 +144,8 @@ test('the README says why: the commit is read on GitHub, and Node.js is checked 
 /** The plugin files the local repository holds at each commit. */
 const AT_FIRST = { 'plugins/harness/hooks/state.mjs': 'first\n', 'plugins/harness/runtime/run': '#!/bin/sh\nexit 0\n', 'plugins/harness/old.txt': 'gone at the second commit\n' }
 const AT_SECOND = { 'plugins/harness/hooks/state.mjs': 'second\n', 'plugins/harness/runtime/run': '#!/bin/sh\nexit 0\n', 'plugins/harness/new.txt': 'new at the second commit\n' }
+/** A commit with no plugin at all, as every commit on `main` before the harness was merged. */
+const AT_NONE = { 'README.md': 'no plugins/harness at this commit\n' }
 
 /** `git` in `cwd`, with no Git settings but the repository's own; its trimmed stdout. */
 function git(home, cwd, ...args) {
@@ -166,7 +172,8 @@ function upstream(folder) {
   }
   const first = commit(AT_FIRST, 'first')
   const second = commit(AT_SECOND, 'second')
-  return { url: `file://${repo}`, first, second }
+  const none = commit(AT_NONE, 'no plugin')
+  return { url: `file://${repo}`, first, second, none }
 }
 
 /** What `ARCH` the README's own `case` line gives on this machine. */
@@ -316,4 +323,20 @@ test('run by /bin/sh, the README\'s update replaces the plugin with the one at t
   assertLocked(updated, 'second\n')
   assert.ok(!existsSync(join(pluginOf(at), 'old.txt')), 'no file the new commit no longer has is left behind')
   assert.ok(existsSync(join(pluginOf(at), 'new.txt')))
+})
+
+test('run by /bin/sh, the README\'s lock copies no plugin, and says why, when COMMIT is a full hash whose commit has no plugins/harness', (t) => {
+  const { up, published } = fixtures()
+  const { at, out } = lockedBy(t, '/bin/sh', INSTALL, up.none, published)
+  assert.ok(out.stdout.includes(`STOP: ${up.none} has no plugins/harness, so the plugin was not copied`), out.stdout + out.stderr)
+  assert.ok(!existsSync(pluginOf(at)), 'no plugin is put in place')
+})
+
+test('run by /bin/sh, the README\'s update leaves the locked plugin in place when COMMIT is a full hash whose commit has no plugins/harness', (t) => {
+  const box = sandbox(t)
+  const { up, published } = fixtures()
+  const { at } = lockedBy(t, '/bin/sh', INSTALL, up.first, published, box)
+  const refused = lockedBy(t, '/bin/sh', UPDATE, up.none, published, box)
+  assert.ok(refused.out.stdout.includes(`STOP: ${up.none} has no plugins/harness, so the plugin was not copied`), refused.out.stdout + refused.out.stderr)
+  assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), 'first\n', 'the plugin that was locked is still there, not removed for a copy that cannot happen')
 })
