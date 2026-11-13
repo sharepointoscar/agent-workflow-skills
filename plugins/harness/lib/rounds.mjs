@@ -22,8 +22,10 @@
  *                can be read from them later
  *
  * The count is the task's: a new session, a new subagent or a branch named
- * again for the same issue starts nothing over. No tool sets it, and no agent
- * may write into the folder (`hooks/rounds.mjs`).
+ * again for the same issue starts nothing over, and nor does a rename,
+ * another branch or a detached HEAD, since a checkout keeps the task it was
+ * filed under (`lib/checkout.mjs`). No tool sets it, and no agent may write
+ * into the folder (`hooks/rounds.mjs`).
  *
  * The limit is 2 rounds. The root-owned settings file
  * (`lib/gates/root-settings.mjs`) may set it to any whole number of 0 or

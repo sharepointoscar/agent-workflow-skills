@@ -23,6 +23,10 @@
  *    the line that opens the session's first prompt.
  * 4. Otherwise the directory it worked in names the task, by its branch.
  *
+ * A checkout the harness has filed under a task (`lib/checkout.mjs`) keeps
+ * it, whatever its branch is called now: the branch checked out in it, and a
+ * detached HEAD in it, name the task of its record, in 2 and in 4.
+ *
  * A run filed by its directory is cut by branch: what it did on each branch
  * goes on that branch's task, so a session that changes branch leaves each
  * task only its own work. A run filed by a line or by its commits is whole.
@@ -41,6 +45,7 @@ import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { checkResult } from '../lib/check-state.mjs'
+import { leftFiledUnder, lineFiledUnder, pinnedTask } from '../lib/checkout.mjs'
 import { ROOT_SETTINGS_FILE, readRootFile } from '../lib/gates/root-settings.mjs'
 import { roundsResult } from '../lib/rounds.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
@@ -52,11 +57,17 @@ let event = null
 
 /**
  * The task of the place `ctx`, or `null` when nothing there names one, as on
- * a detached HEAD. That is not a failure of the hook: the reason is logged,
- * once for each place however many agents worked there, and nothing is filed.
+ * a detached HEAD in a checkout with no record. That is not a failure of the
+ * hook: the reason is logged, once for each place however many agents worked
+ * there, and nothing is filed. What is checked out in a checkout that has a
+ * record, a branch or a detached HEAD, is filed under the record's task; a
+ * branch that is not checked out (`ctx.left`) names its own only when the
+ * checkout was filed under that task at some time (`leftFiledUnder()`).
  */
 const notFiled = new Set()
 function taskOf(ctx) {
+  const pinned = !ctx.left || ctx.branch === null ? pinnedTask(ctx) : leftFiledUnder(ctx)
+  if (pinned) return pinned
   try {
     return taskFor(ctx)
   } catch (error) {
@@ -131,8 +142,13 @@ function filingsOf(built, isMain, session) {
   const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how, checkout: filing.named ? (filing.ctx.root !== null ? 'found' : 'not_found') : null } })
   const whole = (filing, how) => (filing ? [filedBy(how)({ ...filing, run: built.run })] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
+  // A line does not win over the record of the checkout it names: the work is filed under the checkout's task until a person moves it.
+  const lined = (line) => {
+    const filing = byLine(line, dirs, { contextOf })
+    return { ...filing, task: lineFiledUnder(filing.ctx, filing.task) }
+  }
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")
-  if (own) return whole(byLine(own, dirs, { contextOf }), 'own_line')
+  if (own) return whole(lined(own), 'own_line')
 
   if (!isMain) {
     // No line of its own: the work tree its last commit landed in, when that
@@ -141,11 +157,12 @@ function filingsOf(built, isMain, session) {
     const landed = commitDirs(built).map(workTreeOf).filter(Boolean).at(-1)
     if (landed && landed !== workTreeOf(built.cwd ?? session.cwd)) {
       const ctx = contextOf(landed)
-      if (ctx?.branch) return whole({ ctx, task: taskFor(ctx) }, 'commits')
+      const task = ctx ? (pinnedTask(ctx) ?? (ctx.branch ? taskFor(ctx) : null)) : null
+      if (task) return whole({ ctx, task }, 'commits')
     }
 
     const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-    if (here && session.line) return whole(byLine(session.line, dirs, { contextOf }), 'session_line')
+    if (here && session.line) return whole(lined(session.line), 'session_line')
   }
   const place = isMain ? session.ctx : session.placeOf(built.cwd)
   if (!place) return []

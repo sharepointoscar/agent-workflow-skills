@@ -83,7 +83,8 @@ export function callPayload(box, work, tool, args, toolUseId = `toolu_rounds_${p
  */
 function recordFileCall(box, work, { toolUseId, tool, input, path, ran, decided }) {
   box.clock = Math.max(box.clock ?? 0, work.t.clock, Date.now()) + 1000
-  const line = (at) => ({ parentUuid: null, isSidechain: work.agentId !== null, uuid: `uuid_rounds_${process.pid}_${++serial}`, timestamp: new Date(at).toISOString(), userType: 'external', entrypoint: 'sdk-cli', cwd: work.repo, sessionId: work.sessionId, version: '2.1.311', gitBranch: BRANCH, ...(work.agentId ? { agentId: work.agentId } : {}) })
+  // The branch the agent's transcript records now: a test that renames the branch or detaches HEAD sets it, as Claude Code records it.
+  const line = (at) => ({ parentUuid: null, isSidechain: work.agentId !== null, uuid: `uuid_rounds_${process.pid}_${++serial}`, timestamp: new Date(at).toISOString(), userType: 'external', entrypoint: 'sdk-cli', cwd: work.repo, sessionId: work.sessionId, version: '2.1.311', gitBranch: work.t.branch, ...(work.agentId ? { agentId: work.agentId } : {}) })
   const call = { ...line(box.clock), type: 'assistant', message: { role: 'assistant', type: 'message', content: [{ type: 'tool_use', id: toolUseId, name: tool, input, caller: { type: 'direct' } }], stop_reason: 'tool_use' } }
   box.clock += 1000
   const said = ran ? `The file ${path} has been updated.` : "The user doesn't want to proceed with this tool use. The tool use was rejected."
