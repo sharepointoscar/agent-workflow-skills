@@ -16,7 +16,7 @@ import { harnessHome, logError } from './home.mjs'
 import { askToolCall, denyToolCall, guard, pass, sendBack, tellPerson } from './hook.mjs'
 import { readRootFile } from './gates/root-settings.mjs'
 import { deniedRoundsWrite, heldRepair, sentBackRounds, toldPersonRounds } from './rounds-hold.mjs'
-import { roundsDir, settleRounds } from './rounds.mjs'
+import { UnreadableRounds, roundsDir, roundsLimit, roundsResult, settleRounds } from './rounds.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { taskLabel } from './state.mjs'
 
@@ -47,6 +47,25 @@ function settled(place, input, root, hold = null) {
   })
   if (!found) return null
   return { ...found, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), repo: ctx.name }
+}
+
+/**
+ * What a move of the checkout `ctx` from the task `from` to `to` releases,
+ * for the person's prompt: `{ limit, from, to }`, each task's rounds as a
+ * count, or `null` for one whose rounds file cannot be read. Read only: no
+ * count is started for either task by saying so.
+ */
+function releasedBy(ctx, from, to, input, root) {
+  const settings = root()
+  const read = (task) => {
+    try {
+      return roundsResult({ ctx, task, transcriptPath: textOf(input.transcript_path), root: settings })
+    } catch (error) {
+      if (error instanceof UnreadableRounds) return null
+      throw error
+    }
+  }
+  return { limit: roundsLimit(ctx.root, settings).limit, from: read(from)?.used ?? null, to: read(to)?.used ?? null }
 }
 
 /** Settings that were not used are said where they bite, and logged as a settings problem. */
@@ -98,7 +117,7 @@ function checkoutChange(call, args, cwd, home, known = null) {
   const change = changeOf(record, headTask(ctx))
   if (!change) return null
   if (call.tool_use_id) holdCheckout(file, call, change.to)
-  return { from: record.task, to: change.to, repo: ctx.name, root: ctx.root }
+  return { from: record.task, to: change.to, repo: ctx.name, root: ctx.root, ctx }
 }
 
 /**
@@ -122,7 +141,7 @@ function beforeCall(input, root) {
   // Named by its directory, the place is the checkout the agent works in, so git is not asked about it twice.
   const moved = FILE_TOOLS.has(tool) ? checkoutChange(call, args, cwd, home, place && place.line === null ? place.ctx : null) : null
   // A checkout moving to another task is the person's to allow before anything is counted for either task.
-  if (moved?.to) return askToolCall(heldMove(moved))
+  if (moved?.to) return askToolCall(heldMove({ ...moved, rounds: releasedBy(moved.ctx, moved.from, moved.to, input, root) }))
 
   const intoWork = place !== null && FILE_TOOLS.has(tool) && fileToolInto(tool, args, cwd, place.ctx.root) !== null
   const found = place ? settled(place, input, root, intoWork && toolUseId ? call : null) : null

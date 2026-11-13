@@ -274,14 +274,35 @@ export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } 
 }
 
 const labelOf = (task) => taskLabel({ task: task.key, issue: task.issue ?? null, branch: task.branch ?? null })
+const roundsOf = (count) => `${count} round${count === 1 ? '' : 's'}`
 
-/** What a person reads at the prompt of a change in a checkout whose HEAD names another task than the one it is filed under. */
-export function heldMove({ from, to, repo, root }) {
+/**
+ * What approving a move releases: how many rounds of repair each task has
+ * used, `rounds` being `{ limit, from, to }` with `from` and `to` a count, or
+ * `null` for a task whose rounds file cannot be read.
+ */
+function releasedParagraph(was, now, { limit, from, to }) {
+  const used = (count) => (count === 0 ? 'none' : String(count))
+  const leaves =
+    from === null
+      ? `The rounds file of the task ${was} cannot be read, so how many of its limit of ${roundsOf(limit)} of repair it has used is not known`
+      : `The task ${was} has used ${used(from)} of its limit of ${roundsOf(limit)} of repair${from >= limit ? ", so its next repair is a person's to allow" : ''}`
+  const goes = to === null ? `the rounds file of the task ${now} cannot be read` : `the task ${now} has used ${used(to)}`
+  return `${leaves}, and ${goes}.${to === 0 ? ` Approving this lets the work go on under ${now}, whose count starts from none.` : ''}`
+}
+
+/**
+ * What a person reads at the prompt of a change in a checkout whose HEAD
+ * names another task than the one it is filed under. `rounds` is what the
+ * move releases (`releasedParagraph()`), or `null` when it is not known.
+ */
+export function heldMove({ from, to, repo, root, rounds = null }) {
   const was = labelOf(from)
   const now = labelOf(to)
   return [
     HELD,
     `The checkout ${tildify(root)} is filed under the task ${was} in ${repo}, and HEAD now names ${now}: its branch was renamed, or another branch was checked out in it. A checkout's task is what its round limit, its check, its state and its receipts are kept under, so a new name does not start them over. Until a person moves the checkout, its work stays ${was}'s.`,
+    ...(rounds ? [releasedParagraph(was, now, rounds)] : []),
     `Approve and the change goes ahead, and the checkout is filed under ${now} from now on. What ${was} has, its rounds, its check, its state and its receipts, is kept as it is. Decline, or leave it unanswered in a run with nobody there, and nothing is changed: the checkout stays ${was}'s, and its next change is asked about again.`,
     TO_AN_AGENT,
   ].join('\n\n')
