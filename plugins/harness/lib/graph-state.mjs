@@ -222,12 +222,15 @@ function checkoutHolding(path) {
 
 /**
  * The nodes of the open graphs of the repository that holds `path` that own
- * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout }`
+ * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout, unreadable }`
  * each (`state`, `changed` and `lost` as `liveStatus()` gives them), where
  * `file` is the path from the top of the repository and `ownCheckout` says
  * whether the checkout that holds `path` is filed under the issue of the
  * node (`lib/checkout.mjs`), else on a branch named for it, where its own
- * work is done. `cache` keeps what git said of each checkout,
+ * work is done. When the record of that checkout cannot be read, which task
+ * it is filed under is not known: `ownCheckout` is `null`, and `unreadable`
+ * is `{ file, why, root }`, else `null`; it is not taken as a node's checkout
+ * by its branch. `cache` keeps what git said of each checkout,
  * for the paths of one call. `[]` when the path is in no repository or the
  * repository has no graph.
  */
@@ -238,7 +241,8 @@ export function ownersOf(home, path, cache = new Map()) {
   if (!checkout) return []
   if (!cache.has(checkout)) {
     const ctx = repoContext(checkout)
-    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: taskOfCheckout(ctx)?.issue ?? null } : null)
+    const unreadable = ctx?.root ? unreadableCheckout(ctx, home) : null
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: unreadable ? null : (taskOfCheckout(ctx)?.issue ?? null), unreadable: unreadable && { ...unreadable, root: ctx.root } } : null)
   }
   const known = cache.get(checkout)
   if (!known || !known.graphs.length) return []
@@ -248,7 +252,7 @@ export function ownersOf(home, path, cache = new Map()) {
   const owners = []
   for (const { record } of known.graphs) {
     for (const node of record.nodes) {
-      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
+      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.unreadable ? null : known.issue === node.issue, unreadable: known.unreadable })
     }
   }
   return owners

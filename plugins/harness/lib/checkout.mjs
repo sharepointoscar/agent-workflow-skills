@@ -296,11 +296,10 @@ export function holdCheckout(file, call, to) {
  * logged and taken as none here, and left as it is. The receipt then names
  * the checkout by its branch, and so does the graph where it looks for the
  * files a passed node changed since (`changedAfterPass()` in
- * `lib/graph-state.mjs`) and in its edit gate (`ownersOf()`). The check, the
- * state and the graph's tools never get that far: `placeOf()` in
- * `lib/state-place.mjs`, and `checkoutSearch()` in `lib/graph-state.mjs` where
- * the graph reads a node's work, ask `unreadableCheckout()` first and name no
- * task.
+ * `lib/graph-state.mjs`). The check, the state, the graph's tools and its
+ * edit gate never get that far: `placeOf()` in `lib/state-place.mjs`, and
+ * `checkoutSearch()` and `ownersOf()` in `lib/graph-state.mjs`, ask
+ * `unreadableCheckout()` first and name no task.
  */
 export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } = {}) {
   if (!ctx?.root) return null
