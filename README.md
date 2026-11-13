@@ -343,16 +343,26 @@ Which task an agent's work is filed under is decided in this order:
 
 **A checkout keeps the task it was filed under**, whatever its branch is renamed to. Any agent can
 rename a branch, check out another or detach HEAD in one command, and a new name would otherwise be
-a new task: a fresh round count, a fresh check and work filed nowhere. So the first time a file tool
-changes a file in a checkout's work tree, the harness records the checkout and the task its branch
-names then, in `~/.claude/harness/checkouts/<work tree>.json`. The work tree is the top of the
-checkout as the file system names it (`realpath`), made safe as a file name; a command that only
-reads, such as `git status`, records nothing, so a branch cut before the first change is the task.
-From then on the rounds, the check, the state, the receipts and the task graph take the checkout's
-task from its record, in 2 and 4 above: work done after a rename, on another branch checked out in
-it, or on a detached HEAD, is filed under the record's task. A `HARNESS-TASK` line still names the
-task of the agent whose prompt or brief it opens. A branch named again for the same issue, such as
-`feat/19-x` to `fix/19-y`, is the same task and nothing is asked.
+a new task: a fresh round count, a fresh check and work filed nowhere. So the first time work is
+done in a checkout, the harness records the checkout and the task its branch names then, in
+`~/.claude/harness/checkouts/<work tree>.json`: at the first change a file tool makes to its work
+tree, the first shell command whose line spells out a write into it (`sed -i`, a `>` redirect and
+the like), or the first turn end that counts a round of repair for it, whichever comes first. The
+work tree is the top of the checkout as the file system names it (`realpath`), made safe as a file
+name; a command that only reads, such as `git status`, records nothing, so a branch cut before the
+first change is the task. From then on the rounds, the check, the state, the receipts and the task
+graph take the checkout's task from its record, whichever step above names the work: work done
+after a rename, on another branch checked out in it, or on a detached HEAD, is filed under the
+record's task, and the task graph finds a node's checkout by its record, not by its branch. Work
+done on a branch that is checked out again before the turn ends is filed under the record's task
+too, unless the checkout was filed under that branch's task at some time.
+
+A `HARNESS-TASK` line names the task of a checkout with no record yet, at its agent's first change
+there. It does not win over a record: the line is the first line of a subagent's brief, written by
+the agent that starts it, so a line naming another task would be the same rename by a route an agent
+controls. A line for another task is a move, held as below; the message says that the line names it.
+A branch named again for the same issue, such as `feat/19-x` to `fix/19-y`, is the same task and
+nothing is asked.
 
 When HEAD names another task than the record, the next change a file tool would make to the work
 tree is held at Claude Code's approval prompt, in any permission mode, naming both:
@@ -361,6 +371,8 @@ tree is held at Claude Code's approval prompt, in any permission mode, naming bo
 Held by the harness for a person's approval.
 
 The checkout ~/src/shop is filed under the task issue #19 in shop, and HEAD now names branch scratch: its branch was renamed, or another branch was checked out in it. A checkout's task is what its round limit, its check, its state and its receipts are kept under, so a new name does not start them over. Until a person moves the checkout, its work stays issue #19's.
+
+The task issue #19 has used 2 of its limit of 2 rounds of repair, so its next repair is a person's to allow, and the task branch scratch has used none. Approving this lets the work go on under branch scratch, whose count starts from none.
 
 Approve and the change goes ahead, and the checkout is filed under branch scratch from now on. What issue #19 has, its rounds, its check, its state and its receipts, is kept as it is. Decline, or leave it unanswered in a run with nobody there, and nothing is changed: the checkout stays issue #19's, and its next change is asked about again.
 ```
@@ -374,10 +386,22 @@ round limit, the one message carries the rounds as well, and the one approval re
 A new worktree on a branch for a new issue is a new checkout: nothing is asked, and its first change
 records it under its own issue. A checkout with no record yet is named by its branch, as before.
 
+**Starting the next body of work in the same checkout is approved once.** With the last task merged
+and its branch deleted, `git checkout -b feat/21-next` holds the first change, naming both tasks,
+until you approve it. Nothing waives it: an agent can merge or delete a branch in one command.
+Approve once for each new body of work you start in a checkout; a new worktree for it asks nothing.
+
 No agent writes the record. A file tool or a shell command that would write into `checkouts/` is
 refused, in any letter case, and no tool of the plugin takes it or a checkout's task as an argument.
-You change the file from your own terminal. When the file cannot be read, the checkout is named by
-its branch, the error log says why, and the next change a file tool makes records it again.
+You change the file from your own terminal. **When the file cannot be read**, the harness does not
+start the checkout over under its branch: a script can write there without its command line saying
+so, and starting over would file the checkout under whatever HEAD is called by then. Every change a
+file tool would make to that work tree is held at the approval prompt, naming the file and what is
+wrong with it; approving lets that one change go ahead, and the next is asked about again. A turn
+that ends there is sent back once, and then you are told. The file is left as it is: put it right or
+remove it from your own terminal, and the next change records the checkout again under the task HEAD
+names. Meanwhile the check, the state and the receipts name the checkout by its branch, and the
+error log says why.
 
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
@@ -2055,7 +2079,9 @@ change after one of them is held for you, at the limit or not. A file tool or a 
 command that would write into `rounds/` is refused, and no tool of the plugin takes the count or the
 limit as an argument. You change the file from your own terminal. When the file cannot be read, the
 hook counts the rounds again from the fails QA recorded and writes them over it, and the error log
-says why, once for each call that found it.
+says why, once for each call that found it. A round you released before may then no longer show as
+released, so the change a file tool would make on the call that found it is held for you, at the
+limit or not, naming the file.
 
 **The limit** is lowered in `~/.claude/harness/config.json` or a repository's `.claude/harness.json`,
 to a whole number of 0 or more:
@@ -2149,7 +2175,9 @@ caller is the agent Claude Code names in the hook, never an argument.
 
 Which checkout holds the file decides, not where the agent works, and a checkout is the task it is
 filed under, whatever its branch is called now: a renamed branch neither takes a running task's
-files nor hides a change made after a pass. A task that needs review holds back
+files nor hides a change made after a pass. A node's work is read in the checkout filed under its
+task, or, when none is, one filed under no other task that has the branch its check was declared on
+checked out, so a rename does not lose it. A task that needs review holds back
 the tasks that depend on it. A task does not start while a running task of another graph in the
 same repository owns a file it owns. With no graph anywhere, the hook answers before it runs `git`
 and refuses nothing.

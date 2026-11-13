@@ -338,7 +338,9 @@ function proofOf(where, node, refuse, transcriptPath = null) {
 
 /**
  * The check of the issue of `node` (#14) and where it stands now, read
- * against the checkout of the branch it was declared on, with the transcript
+ * against the checkout filed under its task, or else one filed under no
+ * other task with the branch it was declared on checked out
+ * (`checkoutFiledFor()`), with the transcript
  * `transcriptPath` read besides the ones it names: `{ check, evaluation }`.
  * Calls `refuse` when there is no check or no such checkout.
  */

@@ -5,9 +5,12 @@
  * branch, check out another or detach HEAD in one command. Left at that, a
  * new name would be a new task: a fresh round count, a fresh check record
  * and work filed nowhere. So the first time the harness files work for a
- * checkout, at the first change a file tool makes to its work tree
- * (`lib/rounds-hook.mjs`), it records the checkout and the task HEAD names
- * then, in `<harness home>/checkouts/<work tree>.json`. The checkout is the
+ * checkout (`lib/rounds-hook.mjs`), it records the checkout and the task HEAD
+ * names then, in `<harness home>/checkouts/<work tree>.json`: at the first
+ * change a file tool makes to its work tree, the first shell command whose
+ * line spells out a write into it, or the first turn end that counts a round
+ * of repair for it, whichever comes first. A command that only reads, such
+ * as `git status`, files nothing. The checkout is the
  * top of its work tree as the file system names it (`realpath`), made safe
  * as a file name.
  *
