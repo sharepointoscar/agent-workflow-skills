@@ -49,6 +49,28 @@ test('a person keeps a task at its round limit when a branch for another issue i
   assert.deepEqual(roundsErrors(box), [])
 })
 
+// QA ruling 1: the move prompt tells the person what approving it releases.
+test('a person asked to move a checkout to another task is told what they release: how many rounds the task it leaves has used against its limit, and that the task it moves to starts with none', (t) => {
+  const { box, repo, builder } = atTheLimit(t)
+  box.git(repo, 'checkout', '-q', '-b', 'feat/21-start-over')
+  builder.t.branch = 'feat/21-start-over'
+  const atLimit = edit(box, builder, 'src/total.mjs', { person: 'absent' }).held
+  assert.ok(atLimit, 'the change is held for a person')
+  assert.match(atLimit, /issue #19 has used 2 of its limit of 2 rounds of repair/, `the rounds the task it leaves has used are named, against its limit: ${atLimit}`)
+  assert.match(atLimit, /issue #21 has used none/, 'and the task it moves to starts with none')
+  assert.equal(existsSync(roundsFile(box, 'shop', '21')), false, 'saying so starts no count for it')
+})
+
+test('a person asked to move a checkout far from any limit is told the same: the task it leaves has used none of its rounds, and nor has the task it moves to', (t) => {
+  const { box, repo, builder } = built(t)
+  box.git(repo, 'branch', '-m', 'scratch')
+  builder.t.branch = 'scratch'
+  const held = edit(box, builder, 'src/total.mjs', { person: 'absent' }).held
+  assert.match(held ?? '', /issue #19 has used none of its limit of 2 rounds of repair/, `the rounds of the task it leaves: ${held}`)
+  assert.match(held, /branch scratch has used none/, 'and of the task it moves to')
+  assert.deepEqual(roundsErrors(box), [])
+})
+
 test('a person is asked before a checkout goes on under another task even far from any limit: the first change after a rename is held, and a new name for the same issue is not', (t) => {
   const { box, repo, builder } = built(t)
   box.git(repo, 'branch', '-m', 'fix/19-same-issue')
