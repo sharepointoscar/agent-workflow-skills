@@ -41,9 +41,10 @@
  */
 
 import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from '../lib/check.mjs'
+import { lineFiledUnder } from '../lib/checkout.mjs'
 import { harnessHome, logError } from '../lib/home.mjs'
 import { readHookInput } from '../lib/hook.mjs'
-import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
+import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath, taskLabel } from '../lib/state.mjs'
 import { NoPlace, byLine, lineText, placeOf, unreadablePlace } from '../lib/state-place.mjs'
 import { claimBrief, leaveBrief, leaveTicket } from '../lib/state-tickets.mjs'
 import { parseTaskLine } from '../lib/task.mjs'
@@ -125,12 +126,20 @@ function briefFor(input) {
   })
 }
 
+/** A task as a person reads it: `issue #19`. */
+const labelOf = (task) => taskLabel({ task: task.key, issue: task.issue ?? null, branch: task.branch ?? null })
+
 /**
- * What a subagent that starts is handed: the state of the task its brief's
- * line names, under a line that says which, or `null` for a brief with no
- * line or a task with no state. In a checkout whose record of its task
- * cannot be read the line names no task, as it names none for the session
- * start: the subagent is handed no state, and is told why, naming the file.
+ * What a subagent that starts is handed: the state of the task its work is
+ * recorded under, under a line that says which, or `null` for a brief with
+ * no line or a task with no state. That is the task its brief's line names,
+ * unless the checkout is filed under another (`lineFiledUnder()` in
+ * `lib/checkout.mjs`): its state tools then record under the checkout's
+ * task, so it is handed that task's state, never the line's, and the line
+ * says so. In a checkout whose record
+ * of its task cannot be read the line names no task, as it names none for
+ * the session start: the subagent is handed no state, and is told why,
+ * naming the file.
  */
 function subagentContext(input) {
   const brief = claimBrief(harnessHome(), input.session_id, typeof input.agent_type === 'string' ? input.agent_type : null)
@@ -139,16 +148,22 @@ function subagentContext(input) {
   const { ctx, task } = byLine(line, [input.cwd, brief.cwd])
   const unreadable = unreadablePlace(ctx, 'nothing is handed to this subagent')
   if (unreadable) return `This subagent's brief starts with \`${lineText(line)}\`.\n\n${unreadableAtStart(unreadable.message)}`
-  const file = statePath(harnessHome(), ctx.name, task.key)
+  // The checkout's record is the authority: its state tools record where it does.
+  const filed = lineFiledUnder(ctx, task, { transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : null })
+  const moved = filed.key !== task.key
+  const file = statePath(harnessHome(), ctx.name, filed.key)
   // Which line it is handed the state for: were it ever paired with another subagent's brief, the subagent can see so.
-  const handed = `This subagent's brief starts with \`${lineText(line)}\`, so it is handed the recorded state of that task.`
+  const said = moved
+    ? `This subagent's brief starts with \`${lineText(line)}\`, which names ${labelOf(task)}, but this checkout is filed under ${labelOf(filed)}, so its work is recorded under ${labelOf(filed)}`
+    : `This subagent's brief starts with \`${lineText(line)}\``
+  const handed = `${said}, so it is handed the recorded state of that task.`
   try {
     const state = readState(file)
     return state ? `${handed}\n\n${renderContext(state)}` : null
   } catch (error) {
     if (!(error instanceof UnreadableState)) throw error
     logError('state', error, { event: 'SubagentStart', file })
-    return `${handed}\n\n${renderUnreadable({ ctx, task, file, reason: error.message })}`
+    return `${handed}\n\n${renderUnreadable({ ctx, task: filed, file, reason: error.message })}`
   }
 }
 
