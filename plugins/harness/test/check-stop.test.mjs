@@ -171,12 +171,13 @@ test('the README tells a person which sentences count as a report of done, which
   for (const said of ['opens with "done"', 'tests pass', 'the suite is green', 'every / all / each check(s) passed', 'mcp__plugin_harness_check__declare', 'a person, at the approval prompt', 'needs_review', 'What it cannot see', 'sed -i']) assert.ok(part.includes(said), `the README says: ${said}`)
 })
 
-test('the README tells a person that the plugin ships two tool servers, how a wrapped command and a shell write are read, how a blocked task is recovered, what the receipt keeps of the check, and what has not been seen live yet', () => {
+test('the README tells a person that the plugin ships four tool servers, how a wrapped command and a shell write are read, how a blocked task is recovered, what the receipt keeps of the check, and what has not been seen live yet', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
-  assert.match(readme, /The plugin ships two tool servers/)
+  assert.match(readme, /The plugin ships four tool servers/)
+  assert.doesNotMatch(readme, /\btwo tool servers\b/, 'and nowhere still says two')
   const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
   for (const said of [
-    'the second of the two tool servers',
+    'the second of the four tool servers',
     "`bash -c 'npm test'`",
     '`CI=1 npm test`',
     '**What counts as an edit.**',
