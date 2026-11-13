@@ -17,8 +17,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { OTHER_SESSION, Work, agreedCheck, checkFile, transcriptOf } from './helpers/check.mjs'
 import { checkoutFile } from './helpers/checkout.mjs'
-import { callGraph, graphFile, node, worktree } from './helpers/graph.mjs'
-import { BRANCH, beforeBash, built, roundsFile } from './helpers/rounds.mjs'
+import { callGraph, editPayload, graphFile, node, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { BRANCH, beforeBash, built, roundsFile, runRoundsHook } from './helpers/rounds.mjs'
+import { sandbox } from './helpers/sandbox.mjs'
 import { STATE_HOOK, callTool, recordState, runHook } from './helpers/state-server.mjs'
 
 const DAMAGED = 'not json\n'
@@ -139,5 +140,38 @@ test("a person can rely on a session that starts in a checkout whose record cann
     assert.match(handed, /person/, `and that a person puts it right: ${handed}`)
     assert.ok(!handed.includes(DECIDED_21), `and it is not handed the state of issue 21: ${handed}`)
   }
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
+
+/** A task graph of `issues`, each node started in a worktree of its own that its first change filed under its issue. */
+function running(t, issues) {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/6-shop')
+  const names = { 13: 'total', 14: 'basket' }
+  assert.equal(callGraph(box, repo, 'declare', { nodes: issues.map((issue) => node(issue, names[issue])) }).isError, false)
+  const dirs = {}
+  for (const issue of issues) {
+    dirs[issue] = worktree(box, repo, issue)
+    assert.equal(callGraph(box, repo, 'start', { node: issue }).isError, false)
+    const path = join(dirs[issue], 'src', names[issue], 'index.mjs')
+    assert.equal(runRoundsHook(box, editPayload(box, { cwd: dirs[issue], path })).held, null)
+    assert.ok(existsSync(checkoutFile(box, dirs[issue])), `the first change filed the worktree under issue ${issue}`)
+  }
+  return { box, repo, dirs }
+}
+
+test("a person can rely on the task graph not reading a task's work in a checkout whose record cannot be read: its pass is refused, naming the file, and the task is still running", (t) => {
+  const { box, repo, dirs } = running(t, [13])
+  verified(box, dirs[13], 'total')
+  const file = checkoutFile(box, dirs[13])
+  writeFileSync(file, DAMAGED)
+
+  const passed = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(passed.isError, true, `the work is not read in a checkout taken by its branch: ${passed.text}`)
+  assert.match(passed.text, /cannot be read/, 'it says the record cannot be read')
+  assert.ok(passed.text.includes(basename(file)), `and names the file: ${passed.text}`)
+  assert.match(passed.text, /person/, `and that a person puts it right: ${passed.text}`)
+  const shown = callGraph(box, repo, 'show', {}).text
+  assert.match(shown, /#13 · "The total is shown": running/, `nothing was recorded: ${shown}`)
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
 })
