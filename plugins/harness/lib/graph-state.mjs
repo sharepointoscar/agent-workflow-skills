@@ -2,9 +2,9 @@
  * Where the nodes of a task graph stand now, and which node owns a file.
  *
  * What a node's runs record (`lib/graph.mjs`) is read against git here: a
- * node is found by the checkout of its branch, and a file an agent is about
- * to change is matched against the files the nodes of every open graph of
- * its repository own.
+ * node is found by the checkout filed under its task, and a file an agent is
+ * about to change is matched against the files the nodes of every open graph
+ * of its repository own.
  */
 
 import { existsSync, realpathSync } from 'node:fs'
@@ -36,24 +36,25 @@ export function checkoutsOf(root) {
   }).filter((entry) => entry.path)
 }
 
-/** The checkout of the repository `root` is part of that has `branch` checked out, or `null`. */
-export function checkoutOf(root, branch) {
-  return checkoutsOf(root).find((entry) => entry.branch === branch)?.path ?? null
-}
-
 /**
- * The checkout of the repository `root` is part of that is filed under the
- * task `branch` names (`lib/checkout.mjs`), whatever is checked out in it
- * now, or `null`: a branch renamed after a pass still has its checkout.
+ * The checkout of the repository `root` is part of whose work is the task
+ * `branch` names: the one filed under that task (`lib/checkout.mjs`),
+ * whatever is checked out in it now, else one with `branch` checked out that
+ * is filed under no other task, else `null`. A rename does not lose a node's
+ * checkout, and a checkout of another task that checks out a branch of that
+ * name is not taken for it.
  */
-function filedCheckoutOf(root, branch) {
-  let key
+export function checkoutFiledFor(root, branch) {
+  let key = null
   try {
     key = taskFor({ branch }).key
   } catch {
-    return null
+    // A branch that names no task has no checkout filed under it.
   }
-  return checkoutsOf(root).find((entry) => pinnedTask({ root: entry.path, branch: entry.branch })?.key === key)?.path ?? null
+  const entries = checkoutsOf(root).map((entry) => ({ ...entry, filed: pinnedTask({ root: entry.path, branch: entry.branch }) }))
+  const filed = key === null ? null : entries.find((entry) => entry.filed?.key === key)
+  if (filed) return filed.path
+  return entries.find((entry) => entry.branch === branch && (!entry.filed || entry.filed.key === key))?.path ?? null
 }
 
 /** The task the checkout `ctx` is filed under, else the one its branch names, else `null`. */
@@ -63,10 +64,11 @@ function taskOfCheckout(ctx) {
 
 /**
  * The files `node` owns that changed after the commit of the pass that
- * stands for it: `{ changed, lost }`. They are read in the checkout of the
- * branch it passed on, or the checkout filed under that branch's task when
- * the branch was renamed, committed or not, and new files git does not
- * ignore; with no such checkout, on that branch. `lost` says the commit it passed on
+ * stands for it: `{ changed, lost }`. They are read in the checkout filed
+ * under the task of the branch it passed on, whatever its branch is called
+ * now, or else the checkout of that branch (`checkoutFiledFor()`), committed
+ * or not, and new files git does not ignore; with no such checkout, on that
+ * branch. `lost` says the commit it passed on
  * is not in the repository any more, so nothing can be compared with it. A
  * branch that is gone leaves nothing to compare, and nothing is said to have
  * changed. `root` is any checkout of the repository.
@@ -76,7 +78,7 @@ export function changedAfterPass(node, root) {
   const none = { changed: [], lost: false }
   if (!passed?.commit || !passed.branch || !root) return none
   if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { changed: [], lost: true }
-  const checkout = checkoutOf(root, passed.branch) ?? filedCheckoutOf(root, passed.branch)
+  const checkout = checkoutFiledFor(root, passed.branch)
   let files
   if (checkout) files = changedSince(checkout, passed.commit)
   else {

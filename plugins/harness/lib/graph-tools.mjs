@@ -13,7 +13,7 @@ import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DE
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
-import { checkoutOf, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
+import { checkoutFiledFor, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
 import { harnessHome } from './home.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
@@ -352,8 +352,8 @@ function workOf(where, node, refuse, transcriptPath = null) {
     refuse(`the check of ${issue} could not be read: ${error.message}`)
   }
   if (!check) refuse(`no check is declared for ${issue}. Its builder declares one with the ${CHECK_DECLARE_TOOL} tool, in the checkout of its branch, and a person agrees to it`)
-  const checkout = check.branch ? checkoutOf(where.ctx.root, check.branch) : null
-  if (!checkout) refuse(`the check of ${issue} was declared on the branch ${quoted(check.branch ?? 'none')}, and no checkout of the repository has that branch checked out, so its work cannot be read`)
+  const checkout = check.branch ? checkoutFiledFor(where.ctx.root, check.branch) : null
+  if (!checkout) refuse(`the check of ${issue} was declared on the branch ${quoted(check.branch ?? 'none')}, and no checkout of the repository is filed under its task or has that branch checked out, so its work cannot be read`)
   return { check, evaluation: evaluate(check, { root: checkout, transcriptPath }) }
 }
 
