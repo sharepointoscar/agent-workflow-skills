@@ -41,6 +41,7 @@ import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { checkResult } from '../lib/check-state.mjs'
+import { ROOT_SETTINGS_FILE, readRootFile } from '../lib/gates/root-settings.mjs'
 import { roundsResult } from '../lib/rounds.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
 import { readJson, withLock, writeJsonAtomic } from '../lib/store.mjs'
@@ -329,7 +330,7 @@ function checkOf(ctx, task, transcriptPath) {
 function roundsOf(ctx, task, transcriptPath) {
   if (ctx.left) return undefined
   try {
-    return roundsResult({ ctx, task, transcriptPath: typeof transcriptPath === 'string' && transcriptPath ? transcriptPath : null })
+    return roundsResult({ ctx, task, transcriptPath: typeof transcriptPath === 'string' && transcriptPath ? transcriptPath : null, root: readRootFile(ROOT_SETTINGS_FILE) })
   } catch (error) {
     logError('receipt', error, { note: 'the repair rounds of the task could not be read, and the receipt keeps what it had of them' })
     return undefined

@@ -52,6 +52,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, rmSync, rmdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readConfig } from './config.mjs'
+import { readRootFile, softenedIn } from './gates/root-settings.mjs'
 import { harnessHome, logError, tildify } from './home.mjs'
 import { readJson, withLock, writeJsonAtomic } from './store.mjs'
 import { readTranscript } from './transcript.mjs'
@@ -636,6 +637,8 @@ export function releasedByReply({ sessionId, cwd, command }) {
   return released
 }
 
+const NO_SETTINGS = Object.freeze({ values: Object.freeze({}), set: Object.freeze({}), problems: Object.freeze([]) })
+
 /**
  * What one settings file says about the limit and the backstop: `{ values,
  * set, problems }`. `values.limit` and `values.backstop` are each a number,
@@ -644,13 +647,18 @@ export function releasedByReply({ sessionId, cwd, command }) {
  * read says nothing here: `readConfig` has already said what is wrong with it.
  */
 function settingsIn(file) {
-  const none = { values: {}, set: {}, problems: [] }
   let settings = null
   try {
     settings = readJson(file)
   } catch {
     // Not JSON, or not readable: ignored whole, as the settings loader ignores it.
   }
+  return retryIn(settings, file)
+}
+
+/** What the settings object `settings`, read from `file`, says about the limit and the backstop, as `settingsIn` gives it. */
+function retryIn(settings, file) {
+  const none = { values: {}, set: {}, problems: [] }
   if (!isPlainObject(settings) || !Object.hasOwn(settings, 'retry')) return none
 
   const named = tildify(file)
@@ -668,43 +676,55 @@ function settingsIn(file) {
     if (value === OFF || (Number.isSafeInteger(value) && value >= 1)) {
       found.values[key] = value === OFF ? Infinity : value
       found.set[key] = value
-    } else found.problems.push(`${named} sets "retry.${key}" to ${JSON.stringify(value)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
+    } else found.problems.push(`${named} sets "retry.${key}" to ${written(value)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
   }
   return found
 }
 
+/** A settings value as a person would recognise it: a number too large for JSON to hold, which it reads as `Infinity`, is not printed as `null`. */
+const written = (value) => (typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value))
+
+const LOWERS = { person: 'The person-wide settings', repo: "A repository's settings" }
+
 /**
  * The limit and the backstop for the place a session is working in.
  *
- * Returns `{ limit, backstop, problems, files }`. The person-wide settings in
- * the harness home set each, to any number or to `"off"` (`Infinity` here). A
- * repository's own settings can only make them stricter: a repository file is
- * something an agent working there can write, so it may lower either and
- * never raise one or switch it off. `problems` is what was not used, as
- * sentences, each already in the error log: a settings file that was ignored,
- * a value that is neither, a repository asking for more. None of them
- * loosens anything, so they go into the refusal, where the person who expected
- * another number will meet them. `files` is where the settings were read from.
+ * Returns `{ limit, backstop, problems, files }`. The root-owned settings
+ * file, `root` as `readRootFile()` reads it, sets each, to any number or to
+ * `"off"` (`Infinity` here); left out, none is read. The person-wide settings
+ * in the harness home and then a repository's own can only make them
+ * stricter: an agent runs as the account that can write both, so each may
+ * lower either and never raise one or switch it off. `problems` is what was
+ * not used, as sentences, each already in the error log: a settings file that
+ * was ignored, a value that is neither, a file asking for more. None of them
+ * loosens anything, so they go into the refusal, where the person who
+ * expected another number will meet them. `files` is where the settings were
+ * read from, the root-owned file as `files.root`.
  *
  * The settings loader merges the two files and does not say which file a
  * value came from, so each file's `retry` is read here a second time.
  */
-export function retryLimit(cwd) {
+export function retryLimit(cwd, root = readRootFile(null)) {
   const { problems: ignored, files } = readConfig(cwd)
+  const fromRoot = root.counts ? retryIn(root.settings, root.file) : NO_SETTINGS
   const person = settingsIn(files.person)
-  const repo = files.repo ? settingsIn(files.repo) : { values: {}, set: {}, problems: [] }
-  const problems = [...person.problems, ...repo.problems]
+  const repo = files.repo ? settingsIn(files.repo) : NO_SETTINGS
+  const problems = [...root.problems, ...fromRoot.problems, ...person.problems, ...repo.problems]
+  const raisedOnlyIn = softenedIn(root.file, process.platform, 'retry')
 
   const held = {}
   for (const [key, fallback] of Object.entries(SETTINGS)) {
-    held[key] = person.values[key] ?? fallback
-    const asked = repo.values[key]
-    if (asked === undefined) continue
-    if (asked <= held[key]) held[key] = asked
-    else problems.push(`${tildify(files.repo)} sets "retry.${key}" to ${JSON.stringify(repo.set[key])}. A repository's settings can lower the ${key}, and never raise it or switch it off, so the ${key} stays at ${held[key]}.`)
+    held[key] = fromRoot.values[key] ?? fallback
+    for (const [which, found] of [['person', person], ['repo', repo]]) {
+      const asked = found.values[key]
+      if (asked === undefined) continue
+      if (asked <= held[key]) held[key] = asked
+      else problems.push(`${tildify(files[which])} sets "retry.${key}" to ${JSON.stringify(found.set[key])}. ${LOWERS[which]} can lower the ${key}, and never raise it or switch it off, so the ${key} stays at ${held[key]}. ${raisedOnlyIn}`)
+    }
   }
-  for (const problem of problems) logError('retry', new Error(problem), { files })
-  return { ...held, problems: [...ignored, ...problems], files }
+  const read = { root: root.file, ...files }
+  for (const problem of problems) logError('retry', new Error(problem), { files: read })
+  return { ...held, problems: [...ignored, ...problems], files: read }
 }
 
 /**
@@ -723,7 +743,8 @@ export function stoppedBy(entry, { limit = DEFAULT_LIMIT, backstop = DEFAULT_BAC
 /** What was not used in the settings, for the agent to pass on; empty when everything was. */
 function settingsNote({ problems, files }) {
   if (!problems.length) return ''
-  const read = [files.person, files.repo].filter(Boolean).map(tildify).join(' and ')
+  const named = [files.root, files.person, files.repo].filter(Boolean).map(tildify)
+  const read = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named.join('')
   return `\n\nThe harness settings hold something that was not used, and a setting that cannot be used never raises the limit or switches it off. Tell the person. Settings are read from ${read}.\n${problems.map((problem) => `- ${problem}`).join('\n')}`
 }
 

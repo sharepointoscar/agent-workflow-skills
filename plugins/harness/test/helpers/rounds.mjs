@@ -23,11 +23,17 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { stopPayload, subagentStopPayload, sandbox, PLUGIN_ROOT } from './sandbox.mjs'
+import { stopPayload, subagentStopPayload, sandbox } from './sandbox.mjs'
 import { preToolUsePayload } from './state-server.mjs'
 import { CONTRACT, DECIDED, OTHER_SESSION, Work, agreedCheck, transcriptOf } from './check.mjs'
+import { sandboxedHook, writeRootFile } from '../root-owned.mjs'
 
-export const ROUNDS_HOOK = join(PLUGIN_ROOT, 'hooks', 'rounds.mjs')
+/**
+ * The rounds hook as the tests start it: the function `hooks/rounds.mjs`
+ * calls, with the root-owned settings file looked for in the sandbox
+ * (`test/root-owned.mjs`). `rounds-wiring.test.mjs` starts the script itself.
+ */
+export const ROUNDS_HOOK = sandboxedHook('rounds', ['lib', 'rounds-hook.mjs'], 'roundsHook')
 /** The session QA works in. It made no edit, so the check server takes its results. */
 export const QA_SESSION = OTHER_SESSION
 /** A session that starts on the task after the limit was reached. */
@@ -177,11 +183,13 @@ export const readRounds = (box, repo = REPO, task = TASK) => JSON.parse(readFile
  * committed it. `settings` is written to the repository's
  * `.claude/harness.json` and committed with the work, so it is not a change
  * after QA's first fail; `person` is written to the person-wide settings in
- * the harness home.
+ * the harness home; `root` is written to the root-owned settings file where
+ * the hook as the tests start it looks for it.
  */
-export function built(t, { settings = null, person = null } = {}) {
+export function built(t, { settings = null, person = null, root = null } = {}) {
   const box = sandbox(t)
   const repo = box.repo(REPO, BRANCH)
+  if (root) writeRootFile(box, root)
   if (settings) {
     mkdirSync(join(repo, '.claude'), { recursive: true })
     writeFileSync(join(repo, '.claude', 'harness.json'), `${JSON.stringify(settings)}\n`)

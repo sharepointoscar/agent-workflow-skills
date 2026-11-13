@@ -773,17 +773,23 @@ under `rules`:
 { "rules": { "uncommitted-files": "warn", "bare-issue-number": "off" } }
 ```
 
-**Only your own settings, `~/.claude/harness/config.json`, may soften or switch off a rule.**
-`.claude/harness.json` at the top of a repository may only make a rule stricter there, for instance
-`block` where you set `warn`. A softer mode in the repository's file is ignored, and the next
-refusal names it, because that file is written by whoever works in the repository, an agent
-included.
+**Only the root-owned `harness.json` may soften or switch off a rule:** the file "Changing a
+gate" under "Approval gates" describes, read through the same checks. Your own settings,
+`~/.claude/harness/config.json`, and `.claude/harness.json` at the top of a repository may only make
+a rule stricter, for instance `block` where the root-owned file set `warn`, because an agent runs
+as the account that can write both. A softer mode in either is ignored, and the next refusal names
+it with the root-owned file:
+
+```text
+- The person-wide settings file ~/.claude/harness/config.json sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". A rule is softened or switched off only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
 
 With `warn` the command runs, or the turn ends, and the same words are shown as a warning: to the
 agent and to you for a command, to you alone for a turn, since the agent has stopped. With `off`
 nothing is said. A settings file that is wrong never switches a rule off: broken JSON, a rule name
-that does not exist, or a mode that is not one of the three leaves the rule at `block`, and the next
-refusal says what is wrong with the file and tells the agent to tell you.
+that does not exist, or a mode that is not one of the three changes no mode, so the rule stays at
+`block` or at what the root-owned file set, and the next refusal or warning names the file, says
+what is wrong with it and the mode the rule is at, and tells the agent to tell you.
 
 **A command is read the way a shell reads it.** `git` and `gh` are found wherever they sit on the
 line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`, `command`, `time`,
@@ -847,8 +853,9 @@ which lets the action proceed and logs if the handler breaks, and the answers a 
 every hook shares: each command with its program, arguments, directory and the commands sure to have
 succeeded before it; pass `{ aliases: false }` to leave git aliases unread. `lib/config.mjs` has
 `readConfig(cwd)` and `loadConfig(cwd)`: the two settings files merged, with a top-level key for
-each concern, and in `own` what each file holds by itself, for a concern that lets a repository
-only tighten.
+each concern, and in `own` what each file holds by itself, for a concern that lets the person-wide
+file and a repository only tighten what the root-owned file (`lib/gates/root-settings.mjs`) or the
+default sets.
 
 ### The retry limit
 
@@ -946,8 +953,8 @@ Claude Code runs the prompt hook for the report under the id of the prompt that 
 which is a person's. That prompt was written before anything in the run failed, so the report
 releases nothing, however many arrive.
 
-**The limit is one line** in `~/.claude/harness/config.json`, a whole number of 1 or more, or
-`"off"`:
+**The limit is one line** of the harness settings, a whole number of 1 or more, or `"off"`. Which
+file may lower it and which may raise it is said below:
 
 ```json
 { "retry": { "limit": 3 } }
@@ -961,15 +968,22 @@ The backstop is another, `retry.backstop`, with the same values, and both can st
 ```
 
 Each is read each time a command that has failed before is asked for again, so a change holds at
-once. A repository's `.claude/harness.json` can lower either for that repository and can never raise
-one or switch it off, because it is a file an agent working there can write. A setting that cannot be
-used leaves the number where it was: a repository asking for more, a value that is neither a whole
-number of 1 or more nor `"off"`, a mistyped key, a file that is not JSON. The next refusal says what
-was not used and tells the agent to tell you.
+once. Either line in `~/.claude/harness/config.json`, or in a repository's `.claude/harness.json` for
+that repository, can lower the number and can never raise it or switch it off, because an agent
+runs as the account that can write both files. Either is raised or switched off only in the
+root-owned `harness.json` that "Changing a gate" under "Approval gates" describes, read through the
+same checks; the two files above may then lower it again. A setting that cannot be used leaves the
+number where it was: a person-wide or a repository file asking for more, a value that is neither a
+whole number of 1 or more nor `"off"`, a mistyped key, a file that is not JSON, a root-owned file
+others can write. The next refusal says what was not used and tells the agent to tell you:
+
+```text
+- ~/.claude/harness/config.json sets "retry.limit" to 5. The person-wide settings can lower the limit, and never raise it or switch it off, so the limit stays at 3. The retry limit and its backstop are raised or switched off only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
 
 **To let a stopped command run again** in the same session, reply in it. Without replying, raise
-`retry.limit` in `~/.claude/harness/config.json`, or `retry.backstop` when that is what stopped it,
-or delete the session's record.
+`retry.limit` in the root-owned file, or `retry.backstop` when that is what stopped it, or delete the
+session's record.
 
 **The record** of a session is one file, `~/.claude/harness/retry/<session>.json`, readable by you
 alone; nothing is written in the repository. It keeps the first 240 characters of each command and
@@ -1407,16 +1421,21 @@ managed settings in:
 |---|---|
 | macOS | `/Library/Application Support/ClaudeCode/harness.json` |
 | Linux and WSL | `/etc/claude-code/harness.json` |
-| Windows | none: no gate can be softened and no repository pinned |
+| Windows | none: no gate or rule can be softened, no retry limit, backstop or round limit raised, and no repository pinned |
 
 ```json
 { "gates": { "pr-create": "off", "push-default-branch": "ask" } }
 ```
 
+The same file, read through the same checks, is the only place a mechanical rule is softened or
+switched off (`rules`, under "Mechanical rules"), the retry limit and its backstop raised or
+switched off (`retry`, under "The retry limit"), and the round limit raised (`rounds`, under "Repair
+rounds"). Every other settings file may only make those stricter.
+
 The path is fixed. No environment variable, argument or settings key moves it, `HARNESS_HOME`
 included, since an agent can set all of those. On Windows the hook has no owner and no mode to
-check a file by, so it reads no such file there, and every gate stays at least as strict as it
-ships.
+check a file by, so it reads no such file there: every gate and every rule stays at least as strict as
+it ships, and the retry limit, its backstop and the round limit never rise above theirs.
 
 To create the file, as root's and readable by everyone. `sudo` asks for your password: run these
 yourself, in a terminal, and never hand them to an agent:
@@ -1466,7 +1485,7 @@ refusal of any gate ends with "The harness settings have a mistake", the files s
 from, and the check that failed. After `sudo /bin/chmod o+w "$ROOT_FILE"`:
 
 ```text
-- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
+- /Library/Application Support/ClaudeCode/harness.json can be written by its group or by others (mode 646), so it was ignored. A file that softens a gate or a rule, raises a limit, or pins a repository has to be owned by root, in a folder owned by root, and writable by root alone.
 ```
 
 With the wrong owner the line reads `is owned by uid 501, not by root`, for the folder `its folder
@@ -2006,9 +2025,18 @@ to a whole number of 0 or more:
 { "rounds": { "limit": 1 } }
 ```
 
-Neither file can raise it: a higher limit is softening, and is read only from a settings file only
-root can write. This version reads none, so the limit is at most 2. A setting that cannot be used is
-named in the held message and in the error log.
+Neither file can raise it: an agent runs as the account that can write both, and a higher limit is
+softening. It is raised only in the root-owned `harness.json` that "Changing a gate" under "Approval
+gates" describes, read through the same checks, as `{ "rounds": { "limit": 3 } }`. That file may set
+any whole number of 0 or more; the two files above may then only lower it. A raise in either of them
+is named in the held message, with the root-owned file:
+
+```text
+- ~/.claude/harness/config.json sets "rounds.limit" to 3. The person-wide settings can lower the limit and never raise it, so the limit stays at 2. The round limit is raised only in /Library/Application Support/ClaudeCode/harness.json, which root owns and `sudo` writes.
+```
+
+A setting that cannot be used, in any of the three files, is named in the held message and in the
+error log.
 
 The task's receipt keeps the rounds when a turn ends (`rounds`, from `roundsResult()` in
 `plugins/harness/lib/rounds.mjs`): the rounds used, the limit and each release. The receipt view

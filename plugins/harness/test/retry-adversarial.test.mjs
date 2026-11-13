@@ -14,9 +14,12 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
-const RETRY_HOOK = join(PLUGIN_ROOT, 'hooks', 'retry.mjs')
+/** The retry hook as the tests start it: the function `hooks/retry.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
+const RETRY_HOOK = sandboxedHook('retry', ['lib', 'retry-hook.mjs'], 'retryHook')
 const SESSION = '11111111-2222-4333-8444-555555555555'
 const NO_SUCH_FILE = 'Exit code 1\nls: /nonexistent: No such file or directory'
 
@@ -639,7 +642,8 @@ test('an agent whose command has failed ten times in a row is stopped and sent t
   assert.deepEqual(logged(box), [], 'none of it was an error, and the older record was not started again')
 })
 
-test('a person sets the backstop in one line of their settings or switches it off, and a repository can lower it for itself and never raise it or switch it off: a backstop that cannot be used never loosens anything, and the refusal says what is wrong', (t) => {
+test('a person lowers the backstop in one line of their settings and switches it off only in the root-owned file, and a repository can lower it for itself and never raise it or switch it off: a backstop that cannot be used never loosens anything, and the refusal says what is wrong', (t) => {
+  // #17 moved switching the backstop and the limit off from the person-wide file to the root-owned one (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/9-retry')
   const person = join(box.harnessHome, 'config.json')
@@ -660,13 +664,22 @@ test('a person sets the backstop in one line of their settings or switches it of
   assert.equal(afterDifferent(3), null, 'the person set four: three failures are let through')
   assert.match(afterDifferent(4) ?? 'let through', /failed 4 times in a row in this session, and the backstop is 4, so it is not tried again\. The errors were not all the same, which is why the limit of 3 identical attempts did not stop it\./)
 
-  settings(person, { retry: { backstop: 'off' } })
+  settings(person, {})
+  writeRootFile(box, { retry: { backstop: 'off' } })
   assert.equal(afterDifferent(25), null, 'switched off, it stops nothing')
-  settings(person, { retry: { limit: 'off', backstop: 'off' } })
+  writeRootFile(box, { retry: { limit: 'off', backstop: 'off' } })
   assert.equal(afterDifferent(25), null, 'with both switched off nothing is stopped')
 
+  // Switched off in the person-wide file, it still stops the command at ten, and the refusal names the root-owned file.
+  writeRootFile(box, {})
+  settings(person, { retry: { backstop: 'off' } })
+  const unswitched = afterDifferent(10) ?? 'let through'
+  assert.match(unswitched, /failed 10 times in a row in this session, and the backstop is 10/, 'the person-wide file cannot switch the backstop off')
+  assert.ok(unswitched.includes(`${person} sets "retry.backstop" to "off". The person-wide settings can lower the backstop, and never raise it or switch it off, so the backstop stays at 10. ${softenedIn(rootFile(box), process.platform, 'retry')}`), unswitched)
+
   // A repository can lower it, and can never raise it or switch it off.
-  settings(person, { retry: { limit: 'off' } })
+  settings(person, {})
+  writeRootFile(box, { retry: { limit: 'off' } })
   settings(repoFile, { retry: { backstop: 2 } })
   assert.match(afterDifferent(2) ?? 'let through', /failed 2 times in a row in this session, and the backstop is 2, so it is not tried again\. The errors were not all the same\.\n/, 'lowered to two; with the limit switched off the refusal does not name one')
   for (const asked of [20, 'off']) {
@@ -688,6 +701,24 @@ test('a person sets the backstop in one line of their settings or switches it of
   settings(person, { retry: { backstp: 99 } })
   assert.ok((afterDifferent(10) ?? 'let through').includes(`${person} has "retry.backstp", which is not a setting, so it does nothing. The settings are "retry.limit" and "retry.backstop".`), 'a mistyped key sets nothing, and the refusal names both settings')
   assert.ok(logged(box).some((entry) => entry.hook === 'retry' && entry.error.includes('"retry.backstp"')), 'what was wrong is in the error log as well')
+})
+
+test('a person who wrote a number too large for JSON to hold as a retry limit or backstop is told it was that number, never that they wrote null, and nothing is raised', (t) => {
+  // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: JSON reads 1e400 as
+  // Infinity, and the sentence printed it as null, a value the person never wrote.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-retry')
+  const person = join(box.harnessHome, 'config.json')
+  mkdirSync(dirname(person), { recursive: true })
+  for (const [text, read] of [['1e400', 'Infinity'], ['-1e400', '-Infinity']]) {
+    writeFileSync(person, `{ "retry": { "backstop": ${text} } }\n`)
+    const agent = session(box, repo, `cccccccc-0000-4000-8000-${text.startsWith('-') ? '000000000002' : '000000000001'}`)
+    for (let n = 0; n < 10; n += 1) agent.fail('make deploy', { error: differently(n) })
+    const reason = agent.ask('make deploy') ?? 'let through'
+    assert.match(reason, /and the backstop is 10, so it is not tried again/, `${text} raises nothing`)
+    assert.ok(reason.includes(`${person} sets "retry.backstop" to ${read}, which is neither a whole number of 1 or more nor "off", so it was ignored.`), reason)
+    assert.doesNotMatch(reason, /to null/, 'and the person is never told they wrote null')
+  }
 })
 
 test('the README tells a person what the backstop is, how to set it and what its refusal says, that a command which runs out of time is a failure while one started in the background is not, what they are told when the harness home cannot be written in, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', async () => {

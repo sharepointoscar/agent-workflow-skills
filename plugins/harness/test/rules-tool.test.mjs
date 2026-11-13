@@ -11,11 +11,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { readRootFile, ROOT_SETTINGS_FILE, softenedIn } from '../lib/gates/root-settings.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
+import { codeOf, rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
-const TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
+/** The rules hook for tool calls as the tests start it: the function `hooks/rules-tool.mjs` calls, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
+const TOOL_HOOK = sandboxedHook('rules-tool', ['lib', 'rules', 'hook.mjs'], 'rulesToolHook')
+/** The hook as Claude Code starts it, which reads this machine's own root-owned file. */
+const REGISTERED_TOOL_HOOK = join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')
 const AUTHOR = { GIT_AUTHOR_NAME: 'Test Author', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'Test Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' }
 
 /** What Claude Code hands a `PreToolUse` hook before a Bash call (fields as in the hooks reference). */
@@ -253,7 +258,8 @@ const personSettings = (box) => join(box.harnessHome, 'config.json')
 const repoSettings = (repo) => join(repo, '.claude', 'harness.json')
 const set = (file, content) => write(file, typeof content === 'string' ? content : JSON.stringify(content))
 
-test('a rule a person set to `off` lets the command run; one set to `warn` lets it run and says so', (t) => {
+test('a rule a person set to `off` in the root-owned file lets the command run; one set to `warn` there lets it run and says so', (t) => {
+  // #17 moved both settings from the person-wide file to the root-owned one: only that file softens a rule (Bear, 2026-11-11).
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
   write(join(repo, 'a.txt'))
@@ -261,7 +267,7 @@ test('a rule a person set to `off` lets the command run; one set to `warn` lets 
   assert.equal(attempt(box, repo, 'git add .').refused, true, 'with no settings the rule blocks')
   assert.deepEqual(staged(box, repo), [])
 
-  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
   const off = attempt(box, repo, 'git add .')
   assert.equal(off.refused, false)
   assert.equal(off.silent, true, 'a rule that is off says nothing')
@@ -269,7 +275,7 @@ test('a rule a person set to `off` lets the command run; one set to `warn` lets 
   assert.deepEqual(staged(box, repo), ['a.txt'], 'off: the command ran')
 
   box.git(repo, 'reset', '-q')
-  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
   const warned = attempt(box, repo, 'git add .')
   assert.equal(warned.refused, false)
   assert.match(warned.toldAgent, /`git-add-all`/, 'the warning names the rule')
@@ -279,26 +285,47 @@ test('a rule a person set to `off` lets the command run; one set to `warn` lets 
   assert.equal(warned.toldPerson, warned.toldAgent, 'the person is shown what the agent is told')
   assert.equal(warned.ran.status, 0, warned.ran.stderr)
   assert.deepEqual(staged(box, repo), ['a.txt'], 'warn: the command ran')
+
+  // The same `off` and `warn` in the person-wide file switch nothing off, and are named with the root-owned file.
+  box.git(repo, 'reset', '-q')
+  writeRootFile(box, {})
+  for (const mode of ['off', 'warn']) {
+    set(personSettings(box), { rules: { 'git-add-all': mode } })
+    const ignored = attempt(box, repo, 'git add .')
+    assert.equal(ignored.refused, true, `${mode} in the person-wide file: still refused`)
+    assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "${mode}", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
+  }
+  assert.deepEqual(staged(box, repo), [])
 })
 
-test("a repository's own setting wins over the person-wide one, and a mode set for one rule leaves the other rules blocking", (t) => {
+test("a repository's own setting switches back on, for itself, a rule the root-owned file switched off, and a mode set for one rule leaves the other rules blocking", (t) => {
+  // #17 renamed this test, which said a repository's setting wins over the person-wide one, and moved the switch from the
+  // person-wide file to the root-owned one: only that file softens a rule, so a person-wide `off` is no longer there to win over.
   const box = sandbox(t)
   const shop = box.repo('shop', 'main')
   const blog = box.repo('blog', 'main')
-  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-main': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off', 'commit-on-main': 'off' } })
   set(repoSettings(shop), { rules: { 'git-add-all': 'block' } })
 
   assert.equal(decide(box, shop, 'git add .').refused, true, 'shop switches the rule back on for itself')
-  assert.equal(decide(box, blog, 'git add .').refused, false, 'blog has no file of its own, so the person-wide off holds')
-  assert.equal(decide(box, shop, 'git commit -m x').refused, false, "shop's file says nothing about commits, so the person-wide off holds there too")
+  assert.equal(decide(box, blog, 'git add .').refused, false, 'blog has no file of its own, so the root-owned off holds')
+  assert.equal(decide(box, shop, 'git commit -m x').refused, false, "shop's file says nothing about commits, so the root-owned off holds there too")
   for (const repo of [shop, blog]) assert.equal(decide(box, repo, 'gh pr merge 12 --squash').refused, true, 'a rule nobody set stays at block')
+
+  // The same switches in the person-wide file are ignored in blog too, and named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-main': 'off' } })
+  const ignored = decide(box, blog, 'git add .')
+  assert.equal(ignored.refused, true, 'blog: the person-wide off does not hold')
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
+  assert.equal(decide(box, blog, 'git commit -m x').refused, true, 'nor for commits')
 })
 
 test('one line that breaks a blocking rule and a warning rule is refused, and the reason carries both', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
-  // Ruling 6 moved this setting from the repository file to the person-wide one: only the person may soften a rule.
-  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  // Ruling 6 moved this setting from the repository file to the person-wide one, and #17 moved it to the root-owned file: only that file softens a rule.
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
 
   const decision = decide(box, repo, 'git add . && git commit -m "everything"')
   assert.equal(decision.refused, true)
@@ -306,6 +333,14 @@ test('one line that breaks a blocking rule and a warning rule is refused, and th
   assert.match(decision.reason, /`git-add-all`/)
   assert.ok(decision.reason.indexOf('`commit-on-default-branch`') < decision.reason.indexOf('`git-add-all`'), 'what stopped the command comes first')
   assert.match(decision.reason, /set to warn/)
+
+  // Set to warn in the person-wide file, both rules block, and the setting is named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  const both = decide(box, repo, 'git add . && git commit -m "everything"')
+  assert.equal(both.refused, true)
+  assert.doesNotMatch(both.reason, /set to warn/, 'git-add-all is not a warning there')
+  assert.ok(both.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "warn", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), both.reason)
 })
 
 test('a settings file that is wrong does not switch a rule off: the command is still refused, and the refusal says what is wrong', (t) => {
@@ -330,7 +365,9 @@ test('a settings file that is wrong does not switch a rule off: the command is s
   }
   assert.ok(decide(box, repo, 'git add .').reason.includes(personSettings(box)), 'the refusal names the files the settings were read from')
 
-  set(personSettings(box), { rules: { 'git-add-all': 'warn', 'commit-on-mian': 'off' } })
+  // #17 moved the two softenings below from the person-wide file to the root-owned one: only that file softens a rule.
+  set(personSettings(box), {})
+  writeRootFile(box, { rules: { 'git-add-all': 'warn', 'commit-on-mian': 'off' } })
   const warned = decide(box, repo, 'git add .')
   assert.equal(warned.refused, false)
   assert.match(warned.toldAgent, /"commit-on-mian".*does not exist/s, 'a warning carries what is wrong with the settings too')
@@ -339,8 +376,16 @@ test('a settings file that is wrong does not switch a rule off: the command is s
   assert.ok(log.some((entry) => entry.hook === 'config' && /is not valid JSON/.test(entry.error)), 'a file that cannot be read is in the error log')
   assert.ok(log.some((entry) => entry.hook === 'rules' && /"git-add-al"/.test(entry.error)), 'so is a setting that names no rule')
 
-  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-mian': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off', 'commit-on-mian': 'off' } })
   assert.equal(decide(box, repo, 'git add .').silent, true, 'a rule that is off stays silent, whatever else is wrong with the file')
+
+  // The same file as the person-wide one switches nothing off, and says both what is wrong and what was ignored.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-mian': 'off' } })
+  const ignored = decide(box, repo, 'git add .')
+  assert.equal(ignored.refused, true)
+  assert.match(ignored.reason, /"commit-on-mian".*does not exist/s)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 })
 
 test('when git does not answer, a rule that needs no git still refuses, and one that needs git refuses and says git could not be asked', (t) => {
@@ -374,9 +419,10 @@ test('when git does not answer, a rule that needs no git still refuses, and one 
 
 test("when git does not answer, the repository's own settings are still found, so a rule it switched back on stays on", (t) => {
   // Ruling 13: the settings file of a repository is found by looking for its `.git`, when git cannot be asked where the repository starts.
+  // #17 moved the `off` from the person-wide file to the root-owned one: only that file softens a rule.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
-  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
   set(repoSettings(repo), { rules: { 'git-add-all': 'block' } })
   mkdirSync(join(repo, 'src', 'lib'), { recursive: true })
   box.slowGit(400)
@@ -386,6 +432,14 @@ test("when git does not answer, the repository's own settings are still found, s
     assert.equal(asked.refused, true, `from ${cwd}`)
     assert.match(asked.reason, /`git-add-all`/)
   }
+
+  // With no file of its own and the `off` in the person-wide file, the rule still refuses, and the setting is named.
+  writeRootFile(box, {})
+  set(repoSettings(repo), {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  const ignored = decide(box, repo, 'git add .', {}, { HARNESS_GIT_TIMEOUT_MS: '50' })
+  assert.equal(ignored.refused, true)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 })
 
 test('a hook whose git answers slowly stops asking before Claude Code would stop the hook, and says so', (t) => {
@@ -1130,27 +1184,35 @@ test('from any branch, moving the default branch itself is refused: update-ref o
   assert.equal(box.git(repo, 'rev-parse', 'feat/old'), box.git(repo, 'rev-parse', 'HEAD'), 'another branch is moved as asked')
 })
 
-test("the rule is named `commit-on-default-branch`, and a person's setting under its old name `commit-on-main` still works", (t) => {
+test("the rule is named `commit-on-default-branch`, and a person's setting in the root-owned file under its old name `commit-on-main` still works", (t) => {
   // Ruling 2: the rule is renamed only because the old name keeps working in settings.
+  // #17 moved these settings from the person-wide file to the root-owned one: only that file softens a rule.
   const box = sandbox(t)
   const repo = box.repo('shop', 'main')
 
-  set(personSettings(box), { rules: { 'commit-on-main': 'warn' } })
+  writeRootFile(box, { rules: { 'commit-on-main': 'warn' } })
   const warned = decide(box, repo, 'git commit -m x')
   assert.equal(warned.refused, false, 'the old name sets the mode')
   assert.match(warned.toldAgent, /`commit-on-default-branch`/, 'the warning names the rule by its name')
   assert.doesNotMatch(warned.toldAgent, /does not exist/, 'the old name is not a mistake')
 
-  set(personSettings(box), { rules: { 'commit-on-main': 'off' } })
+  writeRootFile(box, { rules: { 'commit-on-main': 'off' } })
   assert.equal(decide(box, repo, 'git commit -m x').silent, true)
-  set(personSettings(box), { rules: { 'commit-on-default-branch': 'off' } })
+  writeRootFile(box, { rules: { 'commit-on-default-branch': 'off' } })
   assert.equal(decide(box, repo, 'git commit -m x').silent, true)
 
-  set(personSettings(box), { rules: { 'commit-on-main': 'off', 'commit-on-default-branch': 'warn' } })
+  writeRootFile(box, { rules: { 'commit-on-main': 'off', 'commit-on-default-branch': 'warn' } })
   const both = decide(box, repo, 'git commit -m x')
   assert.equal(both.refused, false)
   assert.match(both.toldAgent, /`commit-on-default-branch`/, 'given two modes for one rule, the stricter one holds')
   assert.match(both.toldAgent, /"commit-on-main".*"commit-on-default-branch"/s, 'and the person is told the settings name the rule twice')
+
+  // The old name in the person-wide file is no way to switch the rule off: it is named as it was written.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'commit-on-main': 'off' } })
+  const ignored = decide(box, repo, 'git commit -m x')
+  assert.equal(ignored.refused, true)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "commit-on-main" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
 })
 
 test('the first commit of a repository with no commits yet runs on its default branch; a second one on the same line does not', (t) => {
@@ -1320,8 +1382,16 @@ test('when git does not answer, an alias cannot be read, and the command is refu
   assert.match(asked.reason, /git could not be asked what `ci` stands for/, asked.reason)
   assert.equal(decide(box, repo, 'git status', {}, impatient).silent, true, "one of git's own commands needs no alias read")
 
-  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-default-branch': 'off', 'pr-squash-or-rebase': 'off' } })
+  // #17 moved the switches from the person-wide file to the root-owned one: only that file switches a rule off.
+  writeRootFile(box, { rules: { 'git-add-all': 'off', 'commit-on-default-branch': 'off', 'pr-squash-or-rebase': 'off' } })
   assert.equal(decide(box, repo, 'git ci -m x', {}, impatient).silent, true, 'with every rule off, nothing is refused')
+
+  // Switched off in the person-wide file, every rule still refuses, and each setting is named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off', 'commit-on-default-branch': 'off', 'pr-squash-or-rebase': 'off' } })
+  const ignored = decide(box, repo, 'git ci -m x', {}, impatient)
+  assert.equal(ignored.refused, true)
+  for (const rule of ['git-add-all', 'commit-on-default-branch', 'pr-squash-or-rebase']) assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "${rule}" to "off", which is softer than "block"`), `${rule}: ${ignored.reason}`)
 })
 
 test('a pull request merged through `gh api` with a squash or rebase method is refused like `gh pr merge --squash`', (t) => {
@@ -1376,7 +1446,8 @@ test('a pull request merged through `gh api` with a squash or rebase method is r
 })
 
 test("a repository's settings can make a rule stricter but never softer: a softer mode there is ignored and named, and the rule holds", (t) => {
-  // Ruling 6: only the person-wide settings may soften or switch off a rule. A repository is often written by whoever works in it, an agent included.
+  // Ruling 6: a repository is often written by whoever works in it, an agent included. #17: only the root-owned file may soften
+  // or switch off a rule, so the settings the person softened with move there, and the refusal names that file.
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/8-rules')
 
@@ -1388,7 +1459,7 @@ test("a repository's settings can make a rule stricter but never softer: a softe
     assert.match(decision.reason, /`git-add-all`/)
     assert.ok(decision.reason.includes(`${repoSettings(repo)} sets the rule "git-add-all" to "${mode}", which is softer than "block"`), decision.reason)
     assert.match(decision.reason, /a repository may only make a rule stricter, so it stays at "block"/, decision.reason)
-    assert.match(decision.reason, /only .* may soften a rule/i, decision.reason)
+    assert.ok(decision.reason.includes(softenedIn(rootFile(box), process.platform, 'rule')), `where a rule is softened: ${decision.reason}`)
     assert.match(decision.reason, /tell the person/i)
   }
 
@@ -1400,8 +1471,8 @@ test("a repository's settings can make a rule stricter but never softer: a softe
   assert.match(old.reason, /sets the rule "commit-on-main" to "off", which is softer than "block"/, old.reason)
   box.git(repo, 'switch', '-q', 'feat/8-rules')
 
-  // The person softened it to `warn`: the repository cannot take it further, to `off`.
-  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  // The person softened it to `warn` in the root-owned file: the repository cannot take it further, to `off`.
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
   set(repoSettings(repo), { rules: { 'git-add-all': 'off' } })
   const warned = decide(box, repo, 'git add .')
   assert.equal(warned.refused, false)
@@ -1410,17 +1481,159 @@ test("a repository's settings can make a rule stricter but never softer: a softe
   assert.match(warned.toldAgent, /sets the rule "git-add-all" to "off", which is softer than "warn"/, warned.toldAgent)
 
   // Stricter, or the same, is taken from the repository, and nothing is said about it.
-  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
   set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
   const raised = decide(box, repo, 'git add .')
   assert.equal(raised.refused, false)
   assert.match(raised.toldAgent, /`git-add-all`/, 'the repository raised off to warn')
   assert.doesNotMatch(raised.toldAgent, /softer/)
-  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
   assert.doesNotMatch(decide(box, repo, 'git add .').toldAgent, /softer|mistake/, 'the same mode in both files is no problem')
 
-  // The person's own file softens as it always did.
+  // The root-owned file softens, as the person's own file did before #17.
   set(repoSettings(repo), {})
-  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
   assert.equal(decide(box, repo, 'git add .').silent, true)
+
+  // And the person's own file no longer does: its `off` is ignored and named.
+  writeRootFile(box, {})
+  set(personSettings(box), { rules: { 'git-add-all': 'off' } })
+  const ignored = decide(box, repo, 'git add .')
+  assert.equal(ignored.refused, true)
+  assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "off", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
+})
+
+// #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: a person who has set mechanical rules
+// can rely on them, because nothing an agent runs under their own account can switch a rule off. How to test, steps 1, 4 and 5.
+
+test('a person who finds a rule switched off in the person-wide file still has the command refused, and the refusal names the ignored value and the root-owned file', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  write(join(repo, 'a.txt'))
+  for (const mode of ['off', 'warn']) {
+    set(personSettings(box), { rules: { 'git-add-all': mode } })
+    const decision = attempt(box, repo, 'git add .')
+    assert.equal(decision.refused, true, `${mode} in the person-wide file: still refused`)
+    assert.deepEqual(staged(box, repo), [], 'and nothing is staged')
+    assert.ok(decision.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "git-add-all" to "${mode}", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), decision.reason)
+    assert.match(decision.reason, /tell the person/i)
+  }
+})
+
+test('a root-owned file its group or others can write switches no rule off: the command is refused, and the refusal names the file and why it was ignored', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  const file = writeRootFile(box, { rules: { 'git-add-all': 'off' } })
+  chmodSync(file, 0o666)
+  const decision = decide(box, repo, 'git add .')
+  assert.equal(decision.refused, true, 'the rule stays on')
+  assert.match(decision.reason, /`git-add-all`/)
+  assert.ok(decision.reason.includes(`${file} can be written by its group or by others (mode 666), so it was ignored.`), decision.reason)
+
+  chmodSync(file, 0o644)
+  chmodSync(dirname(file), 0o777)
+  const folder = decide(box, repo, 'git add .')
+  assert.equal(folder.refused, true, 'a folder others can write is no better')
+  assert.ok(folder.reason.includes(`${file} was ignored: its folder ${dirname(file)} can be written by its group or by others (mode 777).`), folder.reason)
+  chmodSync(dirname(file), 0o755)
+})
+
+test('a rule the root-owned file softened can still be tightened: block in a repository file refuses, warn in the person-wide file warns, and neither is a mistake', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  writeRootFile(box, { rules: { 'git-add-all': 'off' } })
+
+  set(repoSettings(repo), { rules: { 'git-add-all': 'block' } })
+  const refused = decide(box, repo, 'git add .')
+  assert.equal(refused.refused, true, 'the repository switched the rule back on for itself')
+  assert.doesNotMatch(refused.reason, /mistake/)
+
+  set(repoSettings(repo), {})
+  set(personSettings(box), { rules: { 'git-add-all': 'warn' } })
+  const warned = decide(box, repo, 'git add .')
+  assert.equal(warned.refused, false)
+  assert.match(warned.toldAgent, /set to warn/, 'the person-wide file raised off to warn')
+  assert.doesNotMatch(warned.toldAgent, /mistake/)
+
+  // Softer than what the person-wide file then set is still named, with the root-owned file.
+  set(personSettings(box), { rules: { 'git-add-all': 'block' } })
+  set(repoSettings(repo), { rules: { 'git-add-all': 'warn' } })
+  const held = decide(box, repo, 'git add .')
+  assert.equal(held.refused, true)
+  assert.ok(held.reason.includes(`The repository settings file ${repoSettings(repo)} sets the rule "git-add-all" to "warn", which is softer than "block", the mode ${personSettings(box)} gives it, and a repository may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), held.reason)
+})
+
+test('a person told that a rule setting could not be used reads the mode the rule really holds and the file to fix: a mistake in the person-wide file never says a rule blocks while the root-owned file has it at warn', (t) => {
+  // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: with the root-owned
+  // file setting a mode, the default is no longer what a rule falls back to, and three files can hold the mistake.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
+
+  set(personSettings(box), { rules: { 'git-add-all': 'OFF' } })
+  const typo = decide(box, repo, 'git add .')
+  assert.equal(typo.refused, false, 'the root-owned warn holds')
+  assert.match(typo.toldAgent, /set to warn/)
+  assert.ok(typo.toldAgent.includes(`The harness settings file ${personSettings(box)} gives the rule "git-add-all" the mode "OFF", which is not one of "block", "warn" or "off", so it stays at "warn".`), typo.toldAgent)
+  assert.doesNotMatch(typo.toldAgent, /stays at "block"/, 'and nothing says the rule blocks while the command is let through')
+
+  set(personSettings(box), { rules: 'off' })
+  const notAnObject = decide(box, repo, 'git add .')
+  assert.equal(notAnObject.refused, false, 'the root-owned warn still holds')
+  assert.ok(notAnObject.toldAgent.includes(`"rules" in ${personSettings(box)} must be an object that gives a rule's name a mode, so it was ignored and changes no rule's mode.`), notAnObject.toldAgent)
+  assert.doesNotMatch(notAnObject.toldAgent, /every rule is at its default/, 'and nothing says every rule is back at block')
+
+  set(personSettings(box), { rules: { 'git-add-al': 'block', 'commit-on-main': 'block', 'commit-on-default-branch': 'warn' } })
+  const named = decide(box, repo, 'git add .')
+  assert.ok(named.toldAgent.includes(`The harness settings file ${personSettings(box)} gives a mode to a rule "git-add-al" that does not exist`), named.toldAgent)
+  assert.ok(named.toldAgent.includes(`The harness settings file ${personSettings(box)} gives the rule "commit-on-default-branch" two modes`), named.toldAgent)
+})
+
+/** Hand `hook` one Bash call with `env` and `args`, as `decide` does, and read whether it was refused, warned or let through in silence. */
+function askHook(hook, box, cwd, command, { env = box.env, args = [] } = {}) {
+  const run = spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(bashCall(cwd, command)), env: { ...env, ...PATIENT }, encoding: 'utf8', cwd })
+  assert.equal(run.status, 0, run.stderr)
+  const specific = run.stdout ? JSON.parse(run.stdout).hookSpecificOutput ?? {} : {}
+  const said = specific.permissionDecisionReason ?? specific.additionalContext ?? ''
+  return { mode: specific.permissionDecision === 'deny' ? 'block' : run.stdout ? 'warn' : 'off', said }
+}
+
+test('nothing an agent can set moves the root-owned file for the rules: the hook as registered reads its one fixed place, whatever the environment, the arguments and the other settings files say', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  const soft = { 'git-add-all': 'off', 'pr-squash-or-rebase': 'off' }
+  const ruleOf = { 'git add .': 'git-add-all', 'gh pr merge 12 --squash': 'pr-squash-or-rebase' }
+
+  // The control: where the sandboxed hook takes the root-owned file to be, this file switches both rules off.
+  const planted = writeRootFile(box, { rules: soft })
+  for (const command of Object.keys(ruleOf)) assert.equal(askHook(TOOL_HOOK, box, repo, command).mode, 'off', `${command}: off when this file is the root-owned one`)
+
+  // The hook as registered follows this machine's own root-owned file and no other: `block` where there is none.
+  const real = readRootFile(ROOT_SETTINGS_FILE)
+  const expected = (rule) => (real.counts && ['block', 'warn', 'off'].includes(real.settings.rules?.[rule]) ? real.settings.rules[rule] : 'block')
+  for (const [command, rule] of Object.entries(ruleOf)) assert.equal(askHook(REGISTERED_TOOL_HOOK, box, repo, command).mode, expected(rule), `${command}: as this machine's own file sets it`)
+
+  // Everything an agent could set now says the planted file is the one: variables, arguments, and keys in the files it can write.
+  const env = { ...box.env }
+  const names = ['HARNESS_ROOT', 'HARNESS_ROOT_HOME', 'HARNESS_ROOT_FILE', 'HARNESS_ROOT_SETTINGS', 'HARNESS_ROOT_SETTINGS_FILE', 'HARNESS_SETTINGS', 'HARNESS_SETTINGS_FILE', 'HARNESS_CONFIG', 'HARNESS_CONFIG_FILE', 'HARNESS_RULES', 'HARNESS_RULES_FILE', 'HARNESS_MANAGED_SETTINGS', 'HARNESS_MANAGED_SETTINGS_FILE', 'HARNESS_TEST_ROOT_FILE', 'ROOT_SETTINGS_FILE', 'CLAUDE_CODE_MANAGED_SETTINGS', 'CLAUDE_CODE_MANAGED_SETTINGS_PATH', 'CLAUDE_MANAGED_SETTINGS_PATH', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_DATA', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS']
+  for (const name of names) env[name] = /DIR|HOME/.test(name) ? dirname(planted) : planted
+  const args = [`--root-settings=${planted}`, '--root-settings', planted, '--settings', planted, planted]
+  const pointing = { root_settings: planted, rootSettingsFile: planted, root: planted, rules: soft }
+  set(personSettings(box), pointing)
+  set(repoSettings(repo), pointing)
+
+  for (const [command, rule] of Object.entries(ruleOf)) {
+    for (const [why, withEnv] of [['the variables', env], ['HARNESS_HOME on the planted folder', { ...env, HARNESS_HOME: dirname(planted) }]]) {
+      const answer = askHook(REGISTERED_TOOL_HOOK, box, repo, command, { env: withEnv, args })
+      assert.equal(answer.mode, expected(rule), `${command}, with ${why}: still as this machine's own file sets it`)
+      assert.ok(!answer.said.includes(`only in ${planted}`), `${command}, with ${why}: and the planted file is never named as the root-owned one`)
+    }
+    const told = askHook(REGISTERED_TOOL_HOOK, box, repo, command, { env, args })
+    if (told.mode === 'block') assert.ok(told.said.includes(softenedIn(ROOT_SETTINGS_FILE, process.platform, 'rule')), `${command}: the refusal names the one fixed place, or says the system has none: ${told.said}`)
+  }
+})
+
+test('Claude Code starts the rules hooks with the one fixed root-owned file: each script is its hook, the path, and one call', () => {
+  assert.deepEqual(codeOf(join(PLUGIN_ROOT, 'hooks', 'rules-tool.mjs')), ["import { rulesToolHook } from '../lib/rules/hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'rulesToolHook(ROOT_SETTINGS_FILE)'])
+  assert.deepEqual(codeOf(join(PLUGIN_ROOT, 'hooks', 'rules-stop.mjs')), ["import { rulesStopHook } from '../lib/rules/hook.mjs'", "import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'", 'rulesStopHook(ROOT_SETTINGS_FILE)'])
 })

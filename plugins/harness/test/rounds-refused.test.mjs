@@ -19,6 +19,8 @@ import { GRAPH_SERVER } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 import { INITIALIZE, INITIALIZED, STATE_SERVER, serve } from './helpers/state-server.mjs'
 import { FAILURES, atTheLimit, beforeBash, beforeFileTool, built, edit, qaFails, readRounds, roundsErrors, roundsFile } from './helpers/rounds.mjs'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
+import { rootFile } from './root-owned.mjs'
 
 test('a person can rely on no agent setting the count: a file tool or a shell command that would write where the rounds are kept is refused, a command that only reads them is not, and the record is unchanged', (t) => {
   const { box, repo, builder } = atTheLimit(t)
@@ -60,7 +62,7 @@ test('a person can rely on no agent setting the count by spelling its folder in 
   assert.equal(readFileSync(file, 'utf8'), before, 'the record is as it was')
 })
 
-test('a person can rely on no agent raising the limit: a higher limit in the repository or the person-wide settings is not used, and the held repair says why', (t) => {
+test('a person can rely on no agent raising the limit: a higher limit in the repository or the person-wide settings is not used, and the held repair says why and names the root-owned file', (t) => {
   for (const [where, options, named] of [
     ['repository', { settings: { rounds: { limit: 5 } } }, /\.claude\/harness\.json/],
     ['person-wide', { person: { rounds: { limit: 5 } } }, /config\.json/],
@@ -71,6 +73,7 @@ test('a person can rely on no agent raising the limit: a higher limit in the rep
     assert.match(third.held, named, 'the file that asked for more is named')
     assert.match(third.held, /"rounds\.limit"/)
     assert.match(third.held, /root/, 'and where a higher limit is read from')
+    assert.ok(third.held.includes(softenedIn(rootFile(box), process.platform, 'rounds')), `the root-owned file the hook reads, by its path (#17): ${third.held}`)
     assert.deepEqual(roundsErrors(box), [])
   }
 })

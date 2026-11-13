@@ -14,41 +14,13 @@
  * ends and the person is told what was not checked. If the hook itself
  * breaks, the turn ends and the reason is one line in
  * `<harness home>/logs/errors.log`.
+ *
+ * A rule is softened or switched off only in the root-owned settings file,
+ * `ROOT_SETTINGS_FILE`: one fixed place, which no environment variable,
+ * argument or settings key moves.
  */
 
-import { logError } from '../lib/home.mjs'
-import { guard, pass, sendBack, tellPerson } from '../lib/hook.mjs'
-import { gitSilence } from '../lib/rules/ask.mjs'
-import { STOP_CHECKS } from '../lib/rules/stop.mjs'
-import { judge, turnEndedBroken, turnSentBack, turnUnchecked, turnWarned } from '../lib/rules/verdict.mjs'
+import { rulesStopHook } from '../lib/rules/hook.mjs'
+import { ROOT_SETTINGS_FILE } from '../lib/gates/root-settings.mjs'
 
-guard('rules-stop', (input) => {
-  // Claude Code also runs agents of its own (prompt suggestions, side
-  // questions) and reports their stop as a subagent's, with no agent type.
-  // They do no work for a person, so no rule is held against them.
-  if (input.hook_event_name === 'SubagentStop' && !input.agent_type) return pass()
-
-  // One check that breaks must not switch the others off.
-  const findings = []
-  for (const check of STOP_CHECKS) {
-    try {
-      findings.push(...check(input))
-    } catch (error) {
-      logError('rules-stop', error, { event: input.hook_event_name ?? null, check: check.name })
-    }
-  }
-  if (gitSilence()) logError('rules-stop', new Error(gitSilence()), { event: input.hook_event_name ?? null })
-  if (!findings.length) return pass()
-
-  const verdict = judge(findings, input.cwd ?? process.cwd())
-  const unchecked = verdict.unchecked.length ? turnUnchecked(verdict) : null
-  // The stop after a send-back: the turn ends, and the person learns what is still wrong.
-  if (input.stop_hook_active === true) {
-    const told = [verdict.blocked.length ? turnEndedBroken(verdict) : null, unchecked].filter(Boolean).join('\n')
-    return told ? tellPerson(told) : pass()
-  }
-  if (verdict.blocked.length) return { ...sendBack(turnSentBack(verdict)), ...(unchecked ? tellPerson(unchecked) : {}) }
-  if (verdict.warned.length) return tellPerson([turnWarned(verdict), unchecked].filter(Boolean).join('\n\n'))
-  if (unchecked) return tellPerson(unchecked)
-  return pass()
-})
+rulesStopHook(ROOT_SETTINGS_FILE)
