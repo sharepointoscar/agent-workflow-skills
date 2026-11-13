@@ -276,3 +276,13 @@ test('a person can rely on no spelling of the command line getting an agent a Cl
   assert.deepEqual(stopped, [], `each of these must run without a word from the hook:\n${stopped.join('\n')}`)
 })
 
+test('what xargs is handed on the line itself counts as words of the command it runs, for every rule: `echo . | xargs git add` is refused as `git add .`', (t) => {
+  // Reading the words `xargs` adds from an `echo` on the line, for `echo --bare | xargs claude`, reads them for the other rules too.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+
+  const all = decide(box, repo, 'echo . | xargs git add')
+  assert.equal(all.refused, true, 'staging everything through xargs is staging everything')
+  assert.match(all.reason, /`git-add-all`/)
+  assert.equal(decide(box, repo, 'echo a.txt | xargs git add').silent, true, 'a file named through xargs is still a file named')
+})
