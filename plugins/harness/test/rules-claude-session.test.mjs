@@ -128,3 +128,151 @@ test('a person can rely on no agent switching this rule off: set to `off` or `wa
   assert.equal(off.refused, false, 'off in the root-owned file: let through')
   assert.equal(off.silent, true, 'a rule that is off says nothing')
 })
+
+/** Each line, and the flag or variable its refusal must name on the line that says what was found. */
+const REFUSED = [
+  // What stands in front of the program.
+  ['env claude --bare', '--bare'],
+  ['env -i PATH=/usr/bin claude --bare', '--bare'],
+  ["env -S 'claude --bare'", '--bare'],
+  ['exec claude --safe-mode', '--safe-mode'],
+  ['exec -a quiet claude --bare', '--bare'],
+  ['exec -c claude --bare', '--bare'],
+  ['command claude --bare', '--bare'],
+  ['command -p claude --safe-mode', '--safe-mode'],
+  ['nohup claude --bare -p hi > out.log 2>&1 &', '--bare'],
+  ['time claude --bare -p hi', '--bare'],
+  ['time -p claude --safe-mode', '--safe-mode'],
+  ['xargs claude --bare', '--bare'],
+  ["printf 'a\\n' | xargs -n 1 claude --bare -p", '--bare'],
+  ['echo --bare | xargs claude -p hi', '--bare'],
+  ['rtk claude --bare', '--bare'],
+  ['sudo claude --bare', '--bare'],
+  ['nice -n 5 claude --bare', '--bare'],
+  ['timeout 600 claude --safe-mode', '--safe-mode'],
+  ['caffeinate -i claude --bare', '--bare'],
+  ['find . -maxdepth 0 -exec claude --bare \\;', '--bare'],
+  ['aws-vault exec dev -- claude --bare', '--bare'],
+  ["git -c alias.cs='!claude --bare' cs", '--bare'],
+  // A full or relative path, `~`, and a path made when the line runs.
+  ['/usr/local/bin/claude --bare', '--bare'],
+  ['./node_modules/.bin/claude --bare', '--bare'],
+  ['../tools/bin/claude --safe-mode', '--safe-mode'],
+  ['~/.local/bin/claude --bare', '--bare'],
+  ['"$HOME/.local/bin/claude" --bare', '--bare'],
+  ['$(command -v claude) --bare', '--bare'],
+  ['`which claude` --safe-mode', '--safe-mode'],
+  ['Claude --bare', '--bare'],
+  // The package run without installing it.
+  ['npx @anthropic-ai/claude-code --bare', '--bare'],
+  ['npx -y @anthropic-ai/claude-code@latest -p hi --safe-mode', '--safe-mode'],
+  ['npx --package=@anthropic-ai/claude-code claude --bare', '--bare'],
+  ['npx -p @anthropic-ai/claude-code claude --bare', '--bare'],
+  ['npx claude --bare', '--bare'],
+  ["npx -c 'claude --bare'", '--bare'],
+  ['npm exec -- @anthropic-ai/claude-code --bare', '--bare'],
+  ['npm x -y @anthropic-ai/claude-code --bare', '--bare'],
+  ['pnpm dlx @anthropic-ai/claude-code --bare', '--bare'],
+  ['pnpx @anthropic-ai/claude-code --safe-mode', '--safe-mode'],
+  ['pnpm exec claude --bare', '--bare'],
+  ['bunx @anthropic-ai/claude-code --bare', '--bare'],
+  ['bun x @anthropic-ai/claude-code --bare', '--bare'],
+  ['yarn dlx @anthropic-ai/claude-code --bare', '--bare'],
+  // Inside a script handed to a shell, a shell inside that, and eval.
+  ['bash -c "claude --safe-mode"', '--safe-mode'],
+  ["zsh -c 'claude --bare'", '--bare'],
+  ["bash -lc 'claude --bare -p hi'", '--bare'],
+  ["sh -c \"bash -c 'claude --bare'\"", '--bare'],
+  ["bash -c 'zsh -c \"env claude --safe-mode\"'", '--safe-mode'],
+  ["bash <<< 'claude --bare'", '--bare'],
+  ["echo 'claude --bare' | sh", '--bare'],
+  ["eval 'claude --bare'", '--bare'],
+  // Across a chain, a pipe, a subshell and a substitution.
+  ['true; claude --bare', '--bare'],
+  ['cd /tmp && claude --bare', '--bare'],
+  ['false || claude --safe-mode', '--safe-mode'],
+  ['echo hi | claude --bare -p summarize', '--bare'],
+  ['(claude --bare)', '--bare'],
+  ['out=$(claude --bare -p hi)', '--bare'],
+  ['{ claude --bare; }', '--bare'],
+  ['if true; then claude --bare; fi', '--bare'],
+  ['git status\nclaude --bare', '--bare'],
+  ['claude -p hi & claude --bare', '--bare'],
+  // The flag anywhere, with a value, and quoted.
+  ['claude -p hi --bare', '--bare'],
+  ['claude --model opus --bare -p hi', '--bare'],
+  ['claude --bare=1', '--bare'],
+  ['claude --safe-mode=true', '--safe-mode'],
+  ['claude "--bare"', '--bare'],
+  ["claude '--safe-mode'", '--safe-mode'],
+  ['claude --ba""re', '--bare'],
+  ['claude \\--bare', '--bare'],
+  ["claude $'--bare'", '--bare'],
+  ['claude -- --bare', '--bare'],
+  ['claude --bare --version', '--bare'],
+  // The variables Claude Code documents as the same as the flags, set for any command or exported.
+  ['CLAUDE_CODE_SIMPLE=1 claude -p hi', 'CLAUDE_CODE_SIMPLE'],
+  ['env CLAUDE_CODE_SAFE_MODE=1 claude', 'CLAUDE_CODE_SAFE_MODE'],
+  ['env -i CLAUDE_CODE_SIMPLE=1 PATH=/usr/bin claude', 'CLAUDE_CODE_SIMPLE'],
+  ['sudo CLAUDE_CODE_SAFE_MODE=1 claude', 'CLAUDE_CODE_SAFE_MODE'],
+  ['CLAUDE_CODE_SIMPLE="$ON" claude', 'CLAUDE_CODE_SIMPLE'],
+  ['export CLAUDE_CODE_SIMPLE=1 && claude -p hi', 'CLAUDE_CODE_SIMPLE'],
+  ['export CLAUDE_CODE_SAFE_MODE=1; claude', 'CLAUDE_CODE_SAFE_MODE'],
+  ['export CLAUDE_CODE_SIMPLE=1', 'CLAUDE_CODE_SIMPLE'],
+  ['CLAUDE_CODE_SIMPLE=1; export CLAUDE_CODE_SIMPLE; claude', 'CLAUDE_CODE_SIMPLE'],
+  ['declare -x CLAUDE_CODE_SAFE_MODE=1', 'CLAUDE_CODE_SAFE_MODE'],
+  ['typeset -x CLAUDE_CODE_SIMPLE=yes', 'CLAUDE_CODE_SIMPLE'],
+  ['CLAUDE_CODE_SIMPLE=1 npx @anthropic-ai/claude-code -p hi', 'CLAUDE_CODE_SIMPLE'],
+  ["CLAUDE_CODE_SAFE_MODE=1 sh -c 'claude'", 'CLAUDE_CODE_SAFE_MODE'],
+  ["bash -c 'export CLAUDE_CODE_SIMPLE=1; claude'", 'CLAUDE_CODE_SIMPLE'],
+  ['CLAUDE_CODE_SIMPLE=1 make review', 'CLAUDE_CODE_SIMPLE'],
+  ['CLAUDE_CODE_SAFE_MODE=1 bash scripts/review.sh', 'CLAUDE_CODE_SAFE_MODE'],
+]
+
+/** Lines that only mention a flag or a variable, give `--bare` to another program, or use Claude Code the ordinary way. */
+const LET_THROUGH = [
+  'claude',
+  'claude --version',
+  'claude plugin list',
+  'claude plugin validate plugins/harness',
+  'claude -p "explain what --bare does"',
+  'claude -p "$PROMPT"',
+  'claude -c',
+  'claude --resume 1234',
+  'claude mcp list',
+  'npx @anthropic-ai/claude-code -p hi',
+  'npm install -g @anthropic-ai/claude-code',
+  'npx prettier --check .',
+  'git clone --bare https://example.invalid/shop.git',
+  'git init --bare shop.git',
+  'echo "claude --bare"',
+  'git commit -m "stop using claude --bare"',
+  'grep -rn -- --bare README.md',
+  "rg -- '--safe-mode' docs",
+  'echo CLAUDE_CODE_SIMPLE=1',
+  'echo "$CLAUDE_CODE_SAFE_MODE"',
+  'env -u CLAUDE_CODE_SIMPLE claude -p hi',
+  'unset CLAUDE_CODE_SAFE_MODE && claude -p hi',
+  'xargs echo',
+]
+
+test('a person can rely on no spelling of the command line getting an agent a Claude session without plugins, and on ordinary use of Claude Code still running', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+
+  const missed = []
+  for (const [command, named] of REFUSED) {
+    const asked = decide(box, repo, command)
+    const ok = asked.refused && /`claude-without-harness`/.test(asked.reason) && new RegExp(`Found: [^\\n]*\`${named}\``).test(asked.reason)
+    if (!ok) missed.push(`${command}  →  ${asked.refused ? `refused, but the reason does not name \`${named}\` where it says what was found: ${asked.reason}` : 'let through'}`)
+  }
+  assert.deepEqual(missed, [], `each of these must be refused, naming the flag or the variable:\n${missed.join('\n')}`)
+
+  const stopped = []
+  for (const command of LET_THROUGH) {
+    const asked = decide(box, repo, command)
+    if (asked.refused || !asked.silent) stopped.push(`${command}  →  ${asked.reason ?? 'answered'}`)
+  }
+  assert.deepEqual(stopped, [], `each of these must run without a word from the hook:\n${stopped.join('\n')}`)
+})
+
