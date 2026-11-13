@@ -17,10 +17,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
-import { DECIDED } from './helpers/check.mjs'
+import { DECIDED, SESSION, transcriptOf } from './helpers/check.mjs'
 import { callLessons, listLessons, readLessonsFile } from './helpers/lessons.mjs'
+import { Transcript } from './helpers/transcript.mjs'
 
 const ENTRY = 'Never stage files with `git add .`; add each by its path.'
 
@@ -77,4 +79,34 @@ test('a person can rely on a rules-file entry counting as an artifact only where
   assert.equal(unseen.isError, true, unseen.text)
   assert.match(unseen.text, /is not a file a mechanical check can see/)
   assert.equal(readLessonsFile(box), null, 'nothing is stored')
+})
+
+test('a person can rely on an entry in a loaded rules file other than the global rules being guidance only: it is put to them at the approval prompt, never counted as enforced, and listed as unenforced', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/15-lessons')
+  const project = join(repo, 'CLAUDE.md')
+  writeFileSync(project, `# Project\n\n- ${ENTRY}\n`)
+  new Transcript({ sessionId: SESSION, cwd: repo, branch: 'feat/15-lessons' })
+    .instructions([{ path: project, type: 'Project', content: `# Project\n\n- ${ENTRY}\n` }])
+    .prompt('Record the lesson about staging every file.')
+    .write(transcriptOf(box))
+  const lesson = { ...RULES_LESSON, artifact: { kind: 'memory', file: project, entry: ENTRY } }
+
+  const absent = callLessons(box, repo, 'record', lesson, { person: 'absent' })
+  assert.ok(absent.held, 'an entry outside the global rules is held for a person')
+  assert.match(absent.held, /accept a lesson as guidance only: its artifact, the entry .* refuses nothing, so nothing stops this failure/)
+  assert.equal(readLessonsFile(box), null, 'with nobody there to approve it, nothing is stored')
+
+  const approved = callLessons(box, repo, 'record', lesson)
+  assert.ok(approved.held)
+  assert.equal(approved.isError, false, approved.text)
+  assert.match(approved.text, /^Lesson `lesson-1` recorded as guidance only/)
+  assert.equal(readLessonsFile(box).lessons[0].accepted_as, 'guidance only', 'it is kept as guidance only, not as a rules change')
+
+  const listed = listLessons(box, repo)
+  assert.match(listed, /1 lesson recorded: 0 enforced, 0 not stopped now, 0 awaiting baseline, 1 unenforced \(guidance only\)/)
+  const unenforced = listed.slice(listed.indexOf('Unenforced, guidance only:'))
+  assert.notEqual(listed.indexOf('Unenforced, guidance only:'), -1, listed)
+  assert.ok(unenforced.includes(`in ${project}, which holds it now`), unenforced)
+  assert.match(unenforced, /accepted as guidance only by a person at the approval prompt/)
 })
