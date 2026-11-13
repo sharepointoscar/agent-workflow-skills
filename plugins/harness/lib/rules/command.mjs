@@ -90,9 +90,10 @@ const ALIAS_DEPTH = 10
  * shell functions and the script handed to `bash -c` or `eval`. What stands in
  * front of a program is set aside: assignments, shell keywords, and the
  * programs that only run another (`env`, `rtk`, `command`, `exec`, `time`,
- * `sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`). Text that is
- * only written down is never a command: a quoted string, a comment, the body
- * of a here-document.
+ * `sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`): `env -S '…'` is
+ * read as the words it splits its value into, and the name `exec -a` is given
+ * is not the program. Text that is only written down is never a command: a
+ * quoted string, a comment, the body of a here-document.
  *
  * A git command whose word is not one of git's own commands is looked up as an
  * alias (`git config --get alias.<word>`, or `-c alias.<word>=…` on the line)
@@ -105,6 +106,7 @@ const ALIAS_DEPTH = 10
  * A shell that is handed a script is reported, and the commands of the script
  * after it: the script after `-c`, or the one the line hands it on its input
  * (`bash <<EOF`, `sh <<< '…'`, `echo '…' | sh`) when it names no script file.
+ * So are `npx` and `npm exec` told to run a script with `-c` (`--call`).
  * So are `xargs` and `find`, and after them the command they are told to run:
  * what `xargs` adds from its input is not on the line, and a placeholder
  * (`{}`, or the one `-I` names) is marked as not known. A command that only
@@ -214,8 +216,36 @@ function run({ words, env }, place, reading, input = [], after = new Set()) {
     run(unwrap(xargsRuns(args)), { ...place }, reading, [], after)
   } else if (program === 'find') {
     for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, reading, [], after)
+  } else if (program === 'npx' || (program === 'npm' && npmExec(args) !== -1)) {
+    // `npx -c '…'` and `npm exec -c '…'` (`--call`) run the script in a shell of its own.
+    const script = calledScript(args, program === 'npm' ? npmExec(args) + 1 : 0)
+    if (script !== null) walk(readLine(script), { ...place }, reading, after)
   }
   return command
+}
+
+/** Where `exec` (or `x`) is among npm's words, when it is npm's command: its first word that is not an option. -1 otherwise. */
+function npmExec(args) {
+  const i = args.findIndex((arg) => !arg.text.startsWith('-'))
+  return i !== -1 && args[i].exact && (args[i].text === 'exec' || args[i].text === 'x') ? i : -1
+}
+
+/**
+ * The script `npx` or `npm exec` is told to run with `-c` or `--call`, when it
+ * is spelled out on the line; null otherwise. `from` is where its options
+ * start. Only its own options count: those ahead of the package it runs, so
+ * `npx prettier -c .` is prettier's `-c`.
+ */
+function calledScript(args, from) {
+  for (let i = from; i < args.length; i += 1) {
+    const { text, exact } = args[i]
+    if (text === '--' || !text.startsWith('-')) return null // the package, and its own words after it
+    if (!exact) continue
+    if (text === '-c' || text === '--call') return args[i + 1]?.exact ? args[i + 1].text : null
+    if (text.startsWith('--call=')) return text.slice('--call='.length)
+    if (text === '-p' || text === '--package') i += 1
+  }
+  return null
 }
 
 /**
@@ -317,6 +347,13 @@ function unwrap(words) {
       while (words[i] && (words[i].text.startsWith('-') || ASSIGNMENT.test(words[i].text))) {
         const option = words[i].text
         if (ASSIGNMENT.test(option)) env.push(words[i])
+        const split = splitString(words, i)
+        if (split) {
+          // `env -S 'a b'` splits its value into words of its own, which env then reads as it reads the rest.
+          words = [...split.words, ...words.slice(split.next)]
+          i = 0
+          continue
+        }
         i += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
         if (option === '--') break
       }
@@ -328,7 +365,8 @@ function unwrap(words) {
       i += 1
       while (words[i]?.text.startsWith('-')) {
         if (program === 'command' && /^-[vV]/.test(words[i].text)) return nothing
-        i += 1
+        // `exec -a name`: the name is what the program is told it is called, not the program.
+        i += program === 'exec' && /^-[cl]*a$/.test(words[i].text) ? 2 : 1
       }
     } else if (Object.hasOwn(WRAPPERS, program)) {
       const wrapper = WRAPPERS[program]
@@ -342,6 +380,28 @@ function unwrap(words) {
       return { words: words.slice(i), env }
     }
   }
+}
+
+/**
+ * The words `env -S` (`--split-string`) makes of its value, when `words[i]` is
+ * that option and the value is spelled out on the line, and where the words
+ * after the value start (`next`). Null for any other option, and for a value
+ * made at run time, which is read past as before.
+ */
+function splitString(words, i) {
+  const { text, exact } = words[i]
+  let value
+  let next = i + 1
+  if (text === '-S' || text === '--split-string') {
+    value = words[i + 1]
+    next = i + 2
+  } else if (text.startsWith('--split-string=')) {
+    value = { text: text.slice('--split-string='.length), exact }
+  } else if (/^-S./s.test(text)) {
+    value = { text: text.slice(2), exact }
+  }
+  if (!value?.exact) return null
+  return { words: readLine(value.text).find((step) => step.type === 'command')?.words ?? [], next }
 }
 
 /**
