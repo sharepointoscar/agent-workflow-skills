@@ -410,10 +410,14 @@ sudo /bin/rm -R "$ROOT"
 
 What the lock cannot stop:
 
-- A session started with `--bare`, which skips "hooks (those defined in settings and by installed
-  plugins …)", as `claude --help` puts it. `--safe-mode` starts with installed plugins and hooks
-  disabled while "Admin-managed (policy) settings still apply"; its help does not say which of
-  the two holds for a plugin that managed settings switch on.
+- A session started with `--bare` or `--safe-mode`. `--bare` skips "hooks (those defined in
+  settings and by installed plugins …)", as `claude --help` puts it. In safe mode, which
+  `CLAUDE_CODE_SAFE_MODE` set to `1` starts too, managed settings still apply, but Claude Code's
+  environment-variable page says "managed plugins, managed skills, managed CLAUDE.md, and
+  policy-configured MCP servers do not" load, so the drop-in does not keep the harness on there;
+  "Directly spawned child processes inherit the variable". Keeping an agent from starting such a
+  session is #22 · An agent cannot start a Claude session without the harness: every Claude
+  session an agent starts is under the harness.
 - Managed settings your organization delivers from claude.ai or through MDM. Claude Code then uses
   that source and, unless it sets `"managedSourcesBehavior": "merge"`, skips the files in the
   managed settings folder, the drop-in with them. The `claude plugin list --json` check above shows
