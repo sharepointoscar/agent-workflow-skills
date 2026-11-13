@@ -105,22 +105,30 @@ function lined(place, transcriptPath, outcome) {
   return { ...place, task: lineFiledUnder(place.ctx, place.task, { transcriptPath }), lineTask: place.task }
 }
 
+/** Throw `unreadablePlace()` when there is one. */
+function unreadableHere(ctx, outcome) {
+  const error = unreadablePlace(ctx, outcome)
+  if (error) throw error
+}
+
 /**
- * Throw `NoPlace` when the record of the checkout `ctx` cannot be read. The
+ * The `NoPlace` that says the record of the checkout `ctx` cannot be read,
+ * with the file as `file`, or `null` when it can, or there is none. The
  * record is the only source of which task a checkout is filed under, so the
  * task is not taken from its branch or a line instead: that would show and
  * file the work under another task while its changes are held for a person.
+ * `outcome` ends the sentence that says so.
  */
-function unreadableHere(ctx, outcome) {
-  if (!ctx?.root) return
+export function unreadablePlace(ctx, outcome) {
+  if (!ctx?.root) return null
   const unreadable = unreadableCheckout(ctx)
-  if (!unreadable) return
+  if (!unreadable) return null
   const error = new NoPlace(
     `The record of which task the checkout ${tildify(ctx.root)} in ${ctx.name} is filed under cannot be read: ${unreadable.why}. It is ${tildify(unreadable.file)}, where no agent may write. Until a person puts it right or removes it, the harness takes the task from neither the branch nor a HARNESS-TASK line, so ${outcome}.`,
     'unreadable',
   )
   error.file = unreadable.file
-  throw error
+  return error
 }
 
 /** The sentence said when nothing names a task, for an agent `outside` any repository or on a `detached` HEAD. */

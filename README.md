@@ -402,8 +402,8 @@ that ends there is sent back once, and then you are told. The file is left as it
 remove it from your own terminal, and the next change records the checkout again under the task HEAD
 names. Meanwhile the check and the state do not name the checkout by its branch either, nor by a
 `HARNESS-TASK` line: their tools, and the task graph's, refuse there, naming the file; a turn that
-reports the task done is sent back once, naming it; and a session that starts there is handed no
-state, and is told instead that the record cannot be read, naming the file, and that it is yours to
+reports the task done is sent back once, naming it; and a session that starts there, or a subagent
+whose brief starts with a line, is handed no state, and is told instead that the record cannot be read, naming the file, and that it is yours to
 put right. The harness cannot tell whether that checkout holds a task's work, so while no checkout
 whose record can be read is filed under a task, the task graph takes none for it by its branch, from
 whichever checkout it is asked: the task's pass and its second opinion are refused, a change in that

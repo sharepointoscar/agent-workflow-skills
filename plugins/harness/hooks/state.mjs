@@ -10,8 +10,9 @@
  * the current branch names (`lib/state-place.mjs`). On a detached HEAD with
  * no line it says, in one sentence, that nothing is kept for the work there.
  * In a checkout whose record of its task cannot be read (`lib/checkout.mjs`)
- * it hands no state and says why, naming the file, and that a person puts it
- * right. Claude Code runs `SessionStart` when a
+ * it hands no state, to a session or to a subagent whose brief has a line,
+ * and says why, naming the file, and that a person puts it right. Claude
+ * Code runs `SessionStart` when a
  * session starts, is resumed or forked, after `/clear`, and after its context
  * was compacted. The hook answers all of them the same way, because in each
  * the state is either missing from the context or may have changed since it
@@ -43,7 +44,7 @@ import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from '../lib/check.m
 import { harnessHome, logError } from '../lib/home.mjs'
 import { readHookInput } from '../lib/hook.mjs'
 import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
-import { NoPlace, byLine, lineText, placeOf } from '../lib/state-place.mjs'
+import { NoPlace, byLine, lineText, placeOf, unreadablePlace } from '../lib/state-place.mjs'
 import { claimBrief, leaveBrief, leaveTicket } from '../lib/state-tickets.mjs'
 import { parseTaskLine } from '../lib/task.mjs'
 
@@ -51,9 +52,9 @@ import { parseTaskLine } from '../lib/task.mjs'
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
 
 /**
- * What a session that starts in a checkout whose record cannot be read is
- * told: `why` says so and names the file, as the check and state tools'
- * refusals there do, and the session is told to leave it to a person.
+ * What a session or a subagent that starts in a checkout whose record cannot
+ * be read is told: `why` says so and names the file, as the check and state
+ * tools' refusals there do, and it is told to leave it to a person.
  */
 const unreadableAtStart = (why) => `${why} Do not change, move or remove the file. Tell the person the record cannot be read, and that it is theirs to put right or remove from their own terminal.`
 
@@ -127,13 +128,17 @@ function briefFor(input) {
 /**
  * What a subagent that starts is handed: the state of the task its brief's
  * line names, under a line that says which, or `null` for a brief with no
- * line or a task with no state.
+ * line or a task with no state. In a checkout whose record of its task
+ * cannot be read the line names no task, as it names none for the session
+ * start: the subagent is handed no state, and is told why, naming the file.
  */
 function subagentContext(input) {
   const brief = claimBrief(harnessHome(), input.session_id, typeof input.agent_type === 'string' ? input.agent_type : null)
   const line = lineOf(brief?.line)
   if (!line) return null
   const { ctx, task } = byLine(line, [input.cwd, brief.cwd])
+  const unreadable = unreadablePlace(ctx, 'nothing is handed to this subagent')
+  if (unreadable) return `This subagent's brief starts with \`${lineText(line)}\`.\n\n${unreadableAtStart(unreadable.message)}`
   const file = statePath(harnessHome(), ctx.name, task.key)
   // Which line it is handed the state for: were it ever paired with another subagent's brief, the subagent can see so.
   const handed = `This subagent's brief starts with \`${lineText(line)}\`, so it is handed the recorded state of that task.`
