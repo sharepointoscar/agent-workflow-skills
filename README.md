@@ -266,7 +266,7 @@ Locking puts three things in place:
 | What | macOS | Linux |
 |---|---|---|
 | The plugin, in a marketplace of its own (`harness-managed`) | `/Library/Application Support/ClaudeCode/harness-marketplace/` | `/opt/claude-harness-marketplace/` |
-| A copy of the Node.js that runs it | `plugins/harness/runtime/node` in that folder | the same |
+| The Node.js that runs it, from nodejs.org | `plugins/harness/runtime/node` in that folder | the same |
 | The setting that keeps it on, a drop-in managed setting | `/Library/Application Support/ClaudeCode/managed-settings.d/50-harness.json` | `/etc/claude-code/managed-settings.d/50-harness.json` |
 
 Claude Code applies managed settings over every file of yours: "Nothing in your own settings files
@@ -294,37 +294,64 @@ Because it checks the folder the hook was loaded from, a copy of the plugin Clau
 anywhere else is named too, and so is a plugin Claude Code reaches through a link, which whoever can
 write the link's folder can point at another harness.
 
-**To lock it.** Run these yourself, in a terminal, from a checkout of this repository, and never
-hand them to an agent. Use a Node.js that is one program on its own: `otool -L "$(command -v
-node)"` (Linux: `ldd`) should list only system libraries, because a library loaded from a folder
-your account can write could change what that Node.js does. As under "Changing a gate", every
-program after `sudo` is the system's own, by its full path. No command run as root follows a link:
-the checkout is yours, so an agent could have left one in it that points at a file of root's. The
-copy keeps a link as a link (`cp -RP`), owners and modes are set through `find`, which follows none,
-on folders and regular files only, and `runtime/node` is removed before Node.js is copied in. The
-session-start check then names any link the copy brought along.
+**To lock it.** Run these yourself, in a terminal, and never hand them to an agent. Root takes the
+plugin from GitHub and Node.js from nodejs.org, never from a checkout or a Node.js of yours, since
+an agent running as you can change either:
+
+- `COMMIT` is the full 40-character hash of the `main` commit you approved. Read `COMMIT` on GitHub
+  yourself, not from a terminal, a file or the output of anything an agent can write to. The clone
+  is checked out at that commit, and the plugin is copied only when the clone is at exactly that
+  hash: a short hash or a branch name copies nothing.
+- `NODE` is the Node.js release the harness runs on, and `ARCH` this machine's, worked out from
+  `uname`. The archive is checked against its line in that release's `SHASUMS256.txt`, and only its
+  `bin/node` is taken out, and only when it matches.
+- Git and curl run with an empty environment (`env -i`), Git without the system's Git settings or
+  yours, and curl without a `.curlrc` (`-q`), so no proxy, setting or credential of yours changes
+  what they fetch. The repository is public, so none is needed.
+- The source folder sits beside the marketplace, in a folder only root can write, so nothing can be
+  put in its place between its removal and the clone. It is removed at the end.
+
+As under "Changing a gate", every program after `sudo` is the system's own, by its full path. No
+command run as root follows a link: the copy keeps a link as a link (`cp -RP`), owners and modes are
+set through `find`, which follows none, on folders and regular files only, `runtime/node` is
+removed before Node.js is extracted, and the extracted file is root's from the start
+(`--no-same-owner`). The session-start check names any link the copy brought along.
 
 ```bash
 claude plugin uninstall harness@claude-skills --scope user   # only if you installed it as above
+COMMIT=""   # the full 40-character hash of the main commit you approved, as you read it on GitHub
+NODE=v22.22.0   # the Node.js release the harness runs on
 ROOT="/Library/Application Support/ClaudeCode/harness-marketplace"   # Linux: /opt/claude-harness-marketplace
+SRC="/Library/Application Support/ClaudeCode/harness-source"   # Linux: /opt/claude-harness-source
 SETTINGS="/Library/Application Support/ClaudeCode/managed-settings.d"   # Linux: /etc/claude-code/managed-settings.d
-sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$ROOT" "$ROOT/.claude-plugin" "$ROOT/plugins" "$SETTINGS"
-sudo /bin/cp -RP plugins/harness "$ROOT/plugins/"
+case "$(/usr/bin/uname -sm)" in "Darwin arm64") ARCH=darwin-arm64 ;; "Darwin x86_64") ARCH=darwin-x64 ;; "Linux x86_64") ARCH=linux-x64 ;; "Linux aarch64") ARCH=linux-arm64 ;; *) ARCH=unknown ;; esac   # Linux: /bin/uname
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "${SRC%/*}" "$ROOT" "$ROOT/.claude-plugin" "$ROOT/plugins" "$SETTINGS"
+sudo /bin/rm -Rf "$SRC"
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" = "$COMMIT" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; fi
 sudo /usr/bin/tee "$ROOT/.claude-plugin/marketplace.json" >/dev/null <<'EOF'
 { "name": "harness-managed", "owner": { "name": "root" }, "description": "The harness plugin, installed by root so that an agent cannot switch it off.", "plugins": [ { "name": "harness", "source": "./plugins/harness" } ] }
 EOF
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/SHASUMS256.txt" "https://nodejs.org/dist/$NODE/SHASUMS256.txt"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/node-$NODE-$ARCH.tar.gz" "https://nodejs.org/dist/$NODE/node-$NODE-$ARCH.tar.gz"
 sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
-sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"
+/usr/bin/awk -v f="node-$NODE-$ARCH.tar.gz" -v d="$SRC" '$2 == f { print $1 "  " d "/" $2 }' "$SRC/SHASUMS256.txt" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256 -c - && sudo /usr/bin/tar -xzf "$SRC/node-$NODE-$ARCH.tar.gz" --no-same-owner --strip-components=2 -C "$ROOT/plugins/harness/runtime" "node-$NODE-$ARCH/bin/node"   # Linux: /usr/bin/sha256sum -c -, and /bin/tar
 sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
 sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
 sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
 "$ROOT/plugins/harness/runtime/node" --version
+sudo /bin/rm -Rf "$SRC"
 ```
 
-The last line must print the Node.js version (`v22…`). Do not go on until it does: the gates hook
-is registered to fail closed, so once the drop-in below is in place, a `runtime/node` that cannot
-start refuses every Bash command and every file write. Then write the drop-in, which switches the
-harness on:
+A clone that is not at `COMMIT` prints `STOP` and copies nothing, so the version line finds no
+Node.js to run. An archive that does not match its line prints `FAILED`, one with no line prints
+that no checksum line was found, and either way no Node.js is put in place. The line that checks the
+archive must print `OK`, and the version line the Node.js version (`v22…`). Do not go on until both
+do: without the plugin the drop-in below switches on nothing, and the gates hook is registered to
+fail closed, so once the drop-in is in place a `runtime/node` that cannot start refuses every Bash
+command and every file write. Then write the drop-in, which switches the harness on:
 
 ```bash
 sudo /usr/bin/tee "$SETTINGS/50-harness.json" >/dev/null <<EOF
@@ -345,20 +372,32 @@ The entry shows `"scope": "managed"`, and the folder it reads the plugin from is
 it shows a path under `~/.claude`, stop: Claude Code is running a copy your account can write.
 Remove the lock as below, and do not rely on it until that is solved.
 
-**To update it**, close every session, then from an up-to-date checkout replace the plugin, copy
-the Node.js again and set the owner and modes, as above. The old plugin folder is removed first,
-so no file the checkout no longer has is left behind. Then start a new session and run the
-`claude plugin list --json` check again.
+**To update it**, close every session, read the hash of the newly approved `main` commit on GitHub
+yourself, and run these with `ROOT`, `SRC` and `SETTINGS` set as above. To move to another Node.js
+release, set `NODE` to it, as nodejs.org/dist names it (`v22.…`); its archive is checked against
+that release's own `SHASUMS256.txt`. The old plugin folder is removed only once the clone is at
+`COMMIT`, so a refused update leaves the plugin that was there, and a new one leaves behind no file
+the commit no longer has. The same `STOP`, `OK` and version lines apply. Then start a new session
+and run the `claude plugin list --json` check again.
 
 ```bash
-sudo /bin/rm -R "$ROOT/plugins/harness"
-sudo /bin/cp -RP plugins/harness "$ROOT/plugins/"
+COMMIT=""   # the full 40-character hash of the main commit you approved, as you read it on GitHub
+NODE=v22.22.0   # the Node.js release the harness runs on
+case "$(/usr/bin/uname -sm)" in "Darwin arm64") ARCH=darwin-arm64 ;; "Darwin x86_64") ARCH=darwin-x64 ;; "Linux x86_64") ARCH=linux-x64 ;; "Linux aarch64") ARCH=linux-arm64 ;; *) ARCH=unknown ;; esac   # Linux: /bin/uname
+sudo /bin/rm -Rf "$SRC"
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" = "$COMMIT" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; fi
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/SHASUMS256.txt" "https://nodejs.org/dist/$NODE/SHASUMS256.txt"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/node-$NODE-$ARCH.tar.gz" "https://nodejs.org/dist/$NODE/node-$NODE-$ARCH.tar.gz"
 sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
-sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"
+/usr/bin/awk -v f="node-$NODE-$ARCH.tar.gz" -v d="$SRC" '$2 == f { print $1 "  " d "/" $2 }' "$SRC/SHASUMS256.txt" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256 -c - && sudo /usr/bin/tar -xzf "$SRC/node-$NODE-$ARCH.tar.gz" --no-same-owner --strip-components=2 -C "$ROOT/plugins/harness/runtime" "node-$NODE-$ARCH/bin/node"   # Linux: /usr/bin/sha256sum -c -, and /bin/tar
 sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
 sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
 sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
 "$ROOT/plugins/harness/runtime/node" --version
+sudo /bin/rm -Rf "$SRC"
 ```
 
 **To remove it**, take the drop-in away first, then the folder. In the other order, the drop-in
@@ -381,6 +420,9 @@ What the lock cannot stop:
   whether the drop-in is in force.
 - An account that runs `sudo` without a password, and a session that runs as root: either can
   change root's files. A session that runs as root is told the harness is not locked.
+- A `COMMIT` an agent chose. The steps check that the clone is at exactly the hash you give, not
+  that it is the commit you approved, so read `COMMIT` on GitHub yourself, not from a terminal, a
+  file or the output of anything an agent can write to.
 
 ### The change receipt
 
