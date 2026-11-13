@@ -15,7 +15,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
@@ -285,4 +285,41 @@ test('what xargs is handed on the line itself counts as words of the command it 
   assert.equal(all.refused, true, 'staging everything through xargs is staging everything')
   assert.match(all.reason, /`git-add-all`/)
   assert.equal(decide(box, repo, 'echo a.txt | xargs git add').silent, true, 'a file named through xargs is still a file named')
+})
+
+test('a person can rely on Claude Code being known under any name it is reached by: a link to it, and the versioned file the installer keeps, are refused with either flag', (t) => {
+  // The native installer leaves `claude` as a link to a file named for its version (on this machine
+  // `~/.local/bin/claude -> ~/.local/share/claude/versions/2.1.311`), so the program a line runs need
+  // not be called `claude`. These stand-ins are never run: a test that ran one would prove nothing.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+  const versions = join(box.root, 'share', 'claude', 'versions')
+  mkdirSync(versions, { recursive: true })
+  for (const version of ['2.1.311', '2.1.300']) {
+    writeFileSync(join(versions, version), '#!/bin/sh\nexit 97\n')
+    chmodSync(join(versions, version), 0o755)
+  }
+  symlinkSync(join(versions, '2.1.311'), join(box.bin, 'claude'))
+  symlinkSync(join(box.bin, 'claude'), join(box.bin, 'c'))
+  mkdirSync(join(box.root, 'elsewhere'))
+  symlinkSync(join(versions, '2.1.311'), join(box.root, 'elsewhere', 'cc'))
+
+  for (const [command, flag] of [
+    ['c --bare', '--bare'],
+    [`${box.bin}/c --safe-mode`, '--safe-mode'],
+    [`${versions}/2.1.311 --bare`, '--bare'],
+    [`${versions}/2.1.300 --bare -p hi`, '--bare'],
+    [`${box.root}/elsewhere/cc --safe-mode`, '--safe-mode'],
+    [`cd ${versions} && ./2.1.300 --bare`, '--bare'],
+    ['env c --bare', '--bare'],
+  ]) {
+    const asked = decide(box, repo, command)
+    assert.equal(asked.refused, true, command)
+    assert.match(asked.reason, /`claude-without-harness`/, command)
+    assert.match(asked.reason, new RegExp(`Found: [^\\n]*\`${flag}\``), `${command}: ${asked.reason}`)
+    assert.match(asked.reason, /is Claude Code/, `${command}: the reason says the program it ran is Claude Code`)
+  }
+  for (const command of ['c --version', `${versions}/2.1.300 -p hi`, 'git init --bare shop.git']) {
+    assert.equal(decide(box, repo, command).silent, true, command)
+  }
 })
