@@ -141,6 +141,14 @@ export function commandInto(line, cwd, name) {
   if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
 
   const folded = text.toLowerCase()
+  // A spelling names the folder only where its name ends: `check` is not in `checkouts`, `check.old` or `check-old`, and is in `check/`, `check*` and `check"`.
+  const spelled = (spelling) => {
+    const wanted = spelling.toLowerCase()
+    for (let at = folded.indexOf(wanted); at !== -1; at = folded.indexOf(wanted, at + 1)) {
+      if (!/[a-z0-9._-]/.test(folded.charAt(at + wanted.length))) return true
+    }
+    return false
+  }
 
   const run = commands(line, cwd)
   const leads = (command, word) => {
@@ -150,7 +158,7 @@ export function commandInto(line, cwd, name) {
     return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
   }
   const about =
-    spellings.some((spelling) => folded.includes(spelling.toLowerCase())) ||
+    spellings.some(spelled) ||
     run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
   if (!about) return false
 
