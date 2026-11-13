@@ -302,7 +302,7 @@ export function holdCheckout(file, call, to) {
  */
 export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } = {}) {
   if (!ctx?.root) return null
-  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'the checkout was named by its branch here, the file is left as it is, and every change to its work is held for a person until the file is put right' }) })
+  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'only a receipt names the checkout by its branch here; the check, the state and the task graph name no task there, the file is left as it is, and every change to its work is held for a person until the file is put right' }) })
   if (!record) return null
   const head = headTask(ctx)
   return head && head.key === record.task.key ? head : record.task
