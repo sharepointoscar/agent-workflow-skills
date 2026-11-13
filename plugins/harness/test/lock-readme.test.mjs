@@ -8,8 +8,8 @@
  * harness checks: the marketplace and the drop-in they write are the ones
  * `lib/lock.mjs` asks for, at the places it looks, in the order that never
  * leaves every call refused, each program run as root is named by its full
- * path, and nothing run as root follows a link, since the checkout it copies
- * is the person's own and an agent could have left one there.
+ * path, and nothing run as root follows a link. Where root takes the code
+ * and the Node.js from is `test/lock-source.test.mjs`.
  */
 
 import { test } from 'node:test'
@@ -85,7 +85,7 @@ test('the README installs in the order that never leaves every call refused, and
     assert.notEqual(i, -1, `the README runs ${needle}`)
     return i
   }
-  assert.ok(at('sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"') < at('"$ROOT/plugins/harness/runtime/node" --version'))
+  assert.ok(at('sudo /usr/bin/tar -xzf "$SRC/node-$NODE-$ARCH.tar.gz"') < at('"$ROOT/plugins/harness/runtime/node" --version'))
   assert.ok(at('"$ROOT/plugins/harness/runtime/node" --version') < at(`sudo /usr/bin/tee "$SETTINGS/${DROP_IN_NAME}"`), 'the copied Node.js is seen to start before the drop-in switches the plugin on')
   assert.ok(at(EXEC_BITS) < at(`sudo /usr/bin/tee "$SETTINGS/${DROP_IN_NAME}"`))
   const lines = SCRIPT.split('\n')
@@ -110,19 +110,19 @@ test('nothing the README runs as root follows a link the checkout could hold', (
   const lines = SCRIPT.split('\n')
   const asRoot = lines.filter((line) => line.startsWith('sudo '))
   // The copy keeps a link as a link: `-P` is "No symbolic links are followed" (macOS) and "never follow symbolic links in SOURCE" (GNU).
-  const copies = asRoot.filter((line) => line.includes(' plugins/harness '))
-  assert.ok(copies.length >= 2, 'the plugin is copied when locking and when updating')
-  for (const line of copies) assert.match(line, /^sudo \/bin\/cp -RP plugins\/harness "\$ROOT\/plugins\/"$/, line)
+  const copies = lines.filter((line) => line.includes('/bin/cp '))
+  assert.equal(copies.length, 2, 'the plugin is copied when locking and when updating')
+  for (const line of copies) assert.ok(line.includes(' sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else '), line)
   // Owners and modes are set through find, which never follows a link, and only on folders and regular files.
   for (const line of asRoot.filter((line) => /\/(chown|chmod) /.test(line) && line.includes('$ROOT'))) {
     assert.match(line, /^sudo \/usr\/bin\/find "\$ROOT[^"]*" (-type d|-type f) /, `set through find: ${line}`)
   }
   for (const program of ['/usr/sbin/chown', '/bin/chmod']) assert.ok(asRoot.some((line) => line.includes(`-exec ${program} `)), program)
-  // A runtime/node already there, a link perhaps, is removed before Node.js is copied in, so the copy writes a file of its own.
-  const node = 'sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"'
-  const at = lines.flatMap((line, i) => (line === node ? [i] : []))
-  assert.equal(at.length, 2, 'Node.js is copied when locking and when updating')
-  for (const i of at) assert.equal(lines[i - 1], 'sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"', 'the line before the copy of Node.js')
+  // A runtime/node already there, a link perhaps, is removed before Node.js is extracted, so the extraction writes a file of its own.
+  const at = lines.flatMap((line, i) => (line.includes('sudo /usr/bin/tar -xzf ') ? [i] : []))
+  assert.equal(at.length, 2, 'Node.js is extracted when locking and when updating')
+  for (const i of at) assert.equal(lines[i - 1], 'sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"', 'the line before the extraction of Node.js')
+  for (const i of at) assert.ok(lines[i].includes(' --no-same-owner '), 'the extracted file is root\'s from the start, not the archive\'s owner\'s')
   assert.equal(lines.filter((line) => line === EXEC_BITS).length, 2, 'the two scripts get their exec bit when locking and when updating')
   const text = LOCK.replace(/\s+/g, ' ')
   assert.ok(text.includes('No command run as root follows a link'), 'the README says why')
