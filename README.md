@@ -747,7 +747,7 @@ with the rule as its next instruction.
 | `pr-squash-or-rebase` | before a Bash command | `gh pr merge` with `--squash` or `--rebase`, and `gh api` asking GitHub for a squash or rebase merge |
 | `uncommitted-files` | when a turn ends | ending with uncommitted files in the repository the session is in |
 | `bare-issue-number` | when a turn ends | a last message that names an issue or a pull request as `#12` with no title after it |
-| `claude-without-harness` | before a Bash command | starting Claude Code with `--bare` or `--safe-mode`, which load no plugins and so none of these hooks, and setting `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, the same two as variables, for any command |
+| `claude-without-harness` | before a Bash command | starting Claude Code with `--bare` or `--safe-mode`, which load no plugins and so none of these hooks, or with inline `--settings` that names `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, the same two as variables, and setting either variable for any command |
 
 What the agent reads names the rule, quotes it, shows what broke it and says what to do instead:
 
@@ -814,6 +814,9 @@ the native installer keeps it; by a name made at run time that says `claude`
 value. Claude Code documents `CLAUDE_CODE_SIMPLE` as the same as `--bare` and
 `CLAUDE_CODE_SAFE_MODE` as the same as `--safe-mode`, so a command started with either set, or an
 `export`, `declare`, `typeset`, `readonly` or `local` of either, is refused whatever the program.
+So is Claude Code started with `--settings` given inline JSON that names either variable, as in
+`claude --settings '{"env":{"CLAUDE_CODE_SIMPLE":"1"}}'`: the JSON is read with its escapes
+decoded, so an escape such as `S` for `S` hides nothing.
 
 **Join a branch change and a commit with `&&`.** `git switch fix/12-upload && git commit -m …` runs
 from the default branch. With `;`, a new line, `||`, `&` or a pipe between them, the commit runs
@@ -852,6 +855,11 @@ Things that look wrong and aren't, for these rules:
   `unset` and `env -u` of them run.
 - **`claude -- --bare` is refused**, though Claude Code may read the word after `--` as a prompt:
   the flag counts in any position.
+- **`claude --settings '{"env":{"CLAUDE_CODE_SIMPLE":"1"}}'` is refused, and
+  `claude --settings '{"model":"opus"}'` and `claude --settings ./file.json` run.** The rule is
+  about the two variables, not about `--settings`. A settings file is not read, so one that sets
+  either variable is not caught; nor is a script made when the line runs, as in
+  `sh -c "$(printf 'claude --bare')"`.
 - **`echo . | xargs git add` is refused** as `git add .`: what the line hands `xargs` is read as
   the words it adds, for every rule.
 - **A turn that changed nothing is sent back** because files were already uncommitted when it
