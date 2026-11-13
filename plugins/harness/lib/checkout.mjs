@@ -218,6 +218,13 @@ export function pinCheckout({ ctx, home = harnessHome() }) {
   const head = headTask(ctx)
   if (!head) return null
   const file = checkoutPath(home, ctx.root)
+  // Filed already, as it is at most calls: no lock is taken to find that out.
+  try {
+    const there = readCheckout(file)
+    if (there) return there
+  } catch (error) {
+    if (!(error instanceof UnreadableCheckout)) throw error
+  }
   return withLock(file, () => {
     let there = null
     try {
