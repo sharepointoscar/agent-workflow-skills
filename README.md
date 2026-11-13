@@ -771,7 +771,10 @@ state it is handed.
 **What a subagent is handed.** A subagent does not see what its session was given, so a subagent
 whose brief starts with a `HARNESS-TASK` line is handed the state of that task when it starts, on
 `SubagentStart`, under a line that names the line it was handed it for. A brief with no line, or a
-task with no state, hands it nothing. `SubagentStart` carries no brief and no id of the `Agent`
+task with no state, hands it nothing. In a checkout filed under another task, what it records goes
+under the checkout's task, so it is handed that task's state, never the line's, under a line saying
+its brief names the one task, the checkout is filed under the other, and its work is recorded there;
+it gets that line even when the checkout's task has no state yet. `SubagentStart` carries no brief and no id of the `Agent`
 call (seen on Claude Code 2.1.311), so the hook keeps the line of each `Agent` call's brief when
 the call is made, on `PreToolUse`, and a subagent that starts takes the newest one kept for its
 session and type. Seen live, each `Agent` call's hook runs after the previous subagent started and

@@ -136,7 +136,7 @@ const labelOf = (task) => taskLabel({ task: task.key, issue: task.issue ?? null,
  * unless the checkout is filed under another (`lineFiledUnder()` in
  * `lib/checkout.mjs`): its state tools then record under the checkout's
  * task, so it is handed that task's state, never the line's, and the line
- * says so. In a checkout whose record
+ * says so even when that task has no state yet. In a checkout whose record
  * of its task cannot be read the line names no task, as it names none for
  * the session start: the subagent is handed no state, and is told why,
  * naming the file.
@@ -159,7 +159,8 @@ function subagentContext(input) {
   const handed = `${said}, so it is handed the recorded state of that task.`
   try {
     const state = readState(file)
-    return state ? `${handed}\n\n${renderContext(state)}` : null
+    if (state) return `${handed}\n\n${renderContext(state)}`
+    return moved ? `${said}. No state is recorded for ${labelOf(filed)} yet.` : null
   } catch (error) {
     if (!(error instanceof UnreadableState)) throw error
     logError('state', error, { event: 'SubagentStart', file })
