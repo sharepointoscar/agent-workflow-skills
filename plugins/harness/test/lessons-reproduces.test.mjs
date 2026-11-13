@@ -75,9 +75,16 @@ test('a person can rely on a lesson not being accepted against a check no person
   assert.match(said, /the check of issue #14 in shop is not agreed/)
 })
 
-test('a person can rely on a lesson about an acceptance check being accepted only while that check holds the turn: once the check has a pass that counts, the turn is sent back over another check, and the lesson is not accepted', (t) => {
+/**
+ * A lesson about the acceptance check "empty-basket", recorded once a verifier
+ * has a pass that counts for it and the turn is sent back over "total-shown"
+ * alone. `origin` is the remote of the repository, `null` for none, and
+ * `filed` what the repository is filed under then.
+ */
+function lessonOnAPassedCheck(t, { origin, filed }) {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/14-proof')
+  if (origin) box.git(repo, 'remote', 'add', 'origin', origin)
   agreedCheck(box, repo)
   const work = new Work(box, repo)
   work.run(CONTRACT.test_command, { ok: false }).edit('src/total.mjs').run(CONTRACT.test_command).run(CONTRACT.suite_command)
@@ -99,7 +106,15 @@ test('a person can rely on a lesson about an acceptance check being accepted onl
     artifact: { kind: 'check', check: 'empty-basket' },
     reproduction: { message: verified },
   })
-  assert.match(said, /the acceptance check "empty-basket" of issue #14 in shop has a pass that counts, so it no longer sends back a turn that reports the task passed/)
+  assert.ok(said.includes(`the acceptance check "empty-basket" of issue #14 in ${filed} has a pass that counts, so it no longer sends back a turn that reports the task passed`), said)
+}
+
+test('a person can rely on a lesson about an acceptance check being accepted only while that check holds the turn: once the check has a pass that counts, the turn is sent back over another check, and the lesson is not accepted', (t) => {
+  lessonOnAPassedCheck(t, { origin: null, filed: 'shop' })
+})
+
+test('a person can rely on the same of a repository with a remote, filed under its host, owner and name, as every repository on GitHub is', (t) => {
+  lessonOnAPassedCheck(t, { origin: 'https://github.com/example/shop.git', filed: 'github.com/example/shop' })
 })
 
 test('a person can rely on a lesson not being accepted when its task-graph gate is not met by the label the failure came with', (t) => {
