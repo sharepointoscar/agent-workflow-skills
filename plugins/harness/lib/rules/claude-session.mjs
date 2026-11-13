@@ -9,9 +9,10 @@
  * `--safe-mode` (its environment variables reference, which also says the
  * programs Claude Code starts in safe mode inherit the variable). A variable
  * set for one program reaches every program that one starts. So a
- * command is refused when it starts Claude Code with either flag, and when it
- * sets either variable for any program at all: the two names mean nothing to
- * anything else, and a script or a Makefile may start Claude Code later.
+ * command is refused when it starts Claude Code with either flag, or with
+ * inline `--settings` that names either variable, and when it sets either
+ * variable for any program at all: the two names mean nothing to anything
+ * else, and a script or a Makefile may start Claude Code later.
  *
  * Claude Code is known by the name it is run by (`claude`, by any path), by
  * the file a name leads to (a link to it, or another version beside the one
@@ -44,13 +45,58 @@ const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const RUN_VERBS = new Set(['exec', 'x', 'dlx'])
 
 const WHY = "loads no plugins, so none of the harness's hooks would hold the session it starts"
-const INSTEAD = 'start Claude Code without `--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, and the session runs under the harness. A session without plugins is one the person starts, not an agent: if one is needed, tell the person.'
+const INSTEAD = 'start Claude Code without `--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, on the line or in its `--settings`, and the session runs under the harness. A session without plugins is one the person starts, not an agent: if one is needed, tell the person.'
+/** Either variable's name, wherever it sits in a text. */
+const NAMES = /CLAUDE_CODE_(?:SIMPLE|SAFE_MODE)/g
 
 /** The flag a word is, `--bare` or `--safe-mode`, when it is written out on the line: alone, or with `=` and a value. */
 const flagOf = (word) => (word.exact ? (FLAG.exec(word.text)?.[1] ?? null) : null)
 /** The variable a `NAME=value` or a `NAME` sets, when it is one of the two. */
 const variableOf = (text) => VARIABLE.exec(text)?.[1] ?? null
 const ticked = (names) => [...new Set(names)].map((name) => `\`${name}\``).join(' and ')
+
+/**
+ * The variables of the two that an inline settings value names: in its text,
+ * and in the keys and strings of the JSON it holds once read, so an escape
+ * such as `S` hides no letter. Claude Code takes `--settings` as "a
+ * settings JSON file or an inline JSON string" (its CLI reference); a value
+ * that does not start with `{` is a file, and what the file holds is not on
+ * the line.
+ */
+function namedInSettings(text) {
+  if (!text.trimStart().startsWith('{')) return []
+  const texts = [text]
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = undefined // not JSON a reader can take apart: its text is all there is
+  }
+  const pending = [parsed] // walked without recursion, so no nesting can throw inside the hook
+  while (pending.length) {
+    const value = pending.pop()
+    if (typeof value === 'string') texts.push(value)
+    else if (value && typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) {
+        texts.push(key)
+        pending.push(inner)
+      }
+    }
+  }
+  return [...new Set(texts.flatMap((each) => each.match(NAMES) ?? []))]
+}
+
+/** The variables of the two that the `--settings` values among `args` name, when a value is written out on the line. */
+function settingsVariables(args) {
+  const names = []
+  for (let i = 0; i < args.length; i += 1) {
+    const { text, exact } = args[i]
+    if (!exact) continue
+    if (text === '--settings' && args[i + 1]?.exact) names.push(...namedInSettings(args[i + 1].text))
+    else if (text.startsWith('--settings=')) names.push(...namedInSettings(text.slice('--settings='.length)))
+  }
+  return [...new Set(names)]
+}
 
 /** The variable one of the shell's setters sets, as in `export CLAUDE_CODE_SIMPLE=1`; null for any other command. */
 function setterSets({ program, args }) {
@@ -65,11 +111,12 @@ function setterSets({ program, args }) {
 
 /**
  * Whether this rule could be about `command`: a flag of the two is written on
- * it, or it sets one of the two variables. What `command.mjs` hands the rules
- * checks is narrowed by this, so a line with neither costs nothing more.
+ * it, it sets one of the two variables, or a `--settings` value written on it
+ * names one. What `command.mjs` hands the rules checks is narrowed by this,
+ * so a line with none of these costs nothing more.
  */
 export function aboutClaudeSession(command) {
-  return command.args.some((arg) => flagOf(arg) !== null) || command.env.some((word) => variableOf(word.text) !== null) || setterSets(command) !== null
+  return command.args.some((arg) => flagOf(arg) !== null) || command.env.some((word) => variableOf(word.text) !== null) || setterSets(command) !== null || settingsVariables(command.args).length > 0
 }
 
 /** The files `claude` leads to, wherever it is found on `PATH`, each as its real path. */
@@ -159,8 +206,9 @@ function startsClaude(call, known) {
 
 /**
  * Every command of the line that would start a Claude session with no
- * plugins: Claude Code with `--bare` or `--safe-mode`, and any command
- * started with, or setting, `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`.
+ * plugins: Claude Code with `--bare` or `--safe-mode`, or with a `--settings`
+ * value that names `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, and any
+ * command started with, or setting, either variable.
  * The PATH looked through is the hook's own, which is Claude Code's.
  */
 export function claudeWithoutHarness(calls) {
@@ -175,13 +223,20 @@ export function claudeWithoutHarness(calls) {
     const set = setterSets(call)
     if (set) findings.push({ rule: RULE, found: `${call.shown} (which sets \`${set}\`, which Claude Code reads as \`${VARIABLES[set]}\`: Claude Code started while it is set ${WHY})`, instead: INSTEAD })
 
-    if (!call.args.some((arg) => flagOf(arg) !== null)) continue
+    if (!call.args.some((arg) => flagOf(arg) !== null) && !settingsVariables(call.args).length) continue
     const started = startsClaude(call, known)
     if (!started) continue
-    const flags = call.args.slice(started.from).map(flagOf).filter(Boolean)
-    if (!flags.length) continue
-    const found = started.how ? `${call.shown} (${started.how}; with ${ticked(flags)}, it ${WHY})` : `${call.shown} (with ${ticked(flags)}, Claude Code ${WHY})`
-    findings.push({ rule: RULE, found, instead: INSTEAD })
+    const own = call.args.slice(started.from) // Claude Code's own words
+    const flags = own.map(flagOf).filter(Boolean)
+    if (flags.length) {
+      const found = started.how ? `${call.shown} (${started.how}; with ${ticked(flags)}, it ${WHY})` : `${call.shown} (with ${ticked(flags)}, Claude Code ${WHY})`
+      findings.push({ rule: RULE, found, instead: INSTEAD })
+    }
+    const named = settingsVariables(own)
+    if (named.length) {
+      const what = `its \`--settings\` value names ${ticked(named)}, which Claude Code reads as ${ticked(named.map((name) => VARIABLES[name]))}: Claude Code started with it set ${WHY}`
+      findings.push({ rule: RULE, found: `${call.shown} (${started.how ? `${started.how}; ${what}` : what})`, instead: INSTEAD })
+    }
   }
   return findings
 }
