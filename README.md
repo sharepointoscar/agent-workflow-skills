@@ -735,7 +735,7 @@ cannot be rebuilt from anything. The next thing recorded renames the damaged fil
 
 ### Mechanical rules
 
-Five rules a script can decide with no judgement are held by hooks, for the session and for every
+Six rules a script can decide with no judgement are held by hooks, for the session and for every
 subagent. A banned command is refused before it runs, and the agent reads the rule where the
 command's output would have been. A turn that would end with a rule broken is sent back to work,
 with the rule as its next instruction.
@@ -747,6 +747,7 @@ with the rule as its next instruction.
 | `pr-squash-or-rebase` | before a Bash command | `gh pr merge` with `--squash` or `--rebase`, and `gh api` asking GitHub for a squash or rebase merge |
 | `uncommitted-files` | when a turn ends | ending with uncommitted files in the repository the session is in |
 | `bare-issue-number` | when a turn ends | a last message that names an issue or a pull request as `#12` with no title after it |
+| `claude-without-harness` | before a Bash command | starting Claude Code with `--bare` or `--safe-mode`, which load no plugins and so none of these hooks, and setting `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, the same two as variables, for any command |
 
 What the agent reads names the rule, quotes it, shows what broke it and says what to do instead:
 
@@ -791,15 +792,28 @@ that does not exist, or a mode that is not one of the three changes no mode, so 
 `block` or at what the root-owned file set, and the next refusal or warning names the file, says
 what is wrong with it and the mode the rule is at, and tells the agent to tell you.
 
-**A command is read the way a shell reads it.** `git` and `gh` are found wherever they sit on the
-line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `rtk`, `command`, `time`,
-`sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`, `xargs` or `find -exec`, inside
-`bash -c '…'`, `sh -c`, `eval`, a heredoc or `<<<` string fed to a shell, `echo … | sh`, `$(…)`, a
-subshell and a shell function. A git alias is read as what it stands for: `git ci` with
+**A command is read the way a shell reads it.** `git`, `gh` and `claude` are found wherever they sit
+on the line: after `cd src &&`, in a chain of `&&`, `;` or `|`, behind `env A=b`, `env -S '…'`,
+`rtk`, `command`, `exec` (with `-a name`), `nohup`, `time`, `sudo`, `nice`, `timeout`, `stdbuf`,
+`caffeinate`, `arch`, `xargs` or `find -exec`, inside `bash -c '…'`, `sh -c`, `zsh -c`, `eval`, a
+heredoc or `<<<` string fed to a shell, `echo … | sh`, `$(…)`, a subshell and a shell function. What
+the line hands `xargs` (an `echo` or `printf` before the `|`, a `<<<` string) is read as the words it
+adds. A git alias is read as what it stands for: `git ci` with
 `alias.ci = commit` is a commit, and an alias that starts with `!` is read as a script. Text that
 only mentions a command is not a command: `echo "git add ."`, a commit message, a comment, the body
 of a heredoc that goes to a file. A commit is judged where it would land: `cd` and `git -C` on the
 line are followed, and so is a branch the same line makes, moves to or goes back to with `-`.
+
+**Claude Code is known however it is started.** By its name, by any path or `~`; by the file a name
+leads to, a link to it or another version beside the one `claude` on the PATH runs, which is how
+the native installer keeps it; by a name made at run time that says `claude`
+(`"$HOME/.local/bin/claude"`, `$(command -v claude)`); by its package run with `npx`, `pnpx`,
+`bunx`, `npm exec`, `npm x`, `pnpm dlx`, `pnpm exec`, `yarn dlx` or `bun x`, and by the script
+`npx -c '…'` runs; and by a program that hands `claude` the words after `--`, as
+`aws-vault exec dev -- claude` does. The flag counts in any position, quoted, and with `=` and a
+value. Claude Code documents `CLAUDE_CODE_SIMPLE` as the same as `--bare` and
+`CLAUDE_CODE_SAFE_MODE` as the same as `--safe-mode`, so a command started with either set, or an
+`export`, `declare`, `typeset`, `readonly` or `local` of either, is refused whatever the program.
 
 **Join a branch change and a commit with `&&`.** `git switch fix/12-upload && git commit -m …` runs
 from the default branch. With `;`, a new line, `||`, `&` or a pipe between them, the commit runs
@@ -830,6 +844,16 @@ Things that look wrong and aren't, for these rules:
 - **`git add .gitignore`, `git add ./src/a.py` and `git add src/` run.** They are paths.
 - **`gh pr merge --merge` runs**, and so does `git push`. These rules are about how a pull request is
   merged and where work lands, not whether to merge.
+- **`claude -p "explain --bare"`, `claude --version`, `git clone --bare` and `git init --bare`
+  run.** A flag inside a prompt is text, and `--bare` given to another program is that program's.
+- **`export CLAUDE_CODE_SIMPLE=1` is refused on its own**, and so is `CLAUDE_CODE_SAFE_MODE=1 make
+  review`, which starts no `claude` on the line. A variable set for a program reaches every program
+  it starts, a script or a Makefile may start Claude Code, and the two names mean nothing else.
+  `unset` and `env -u` of them run.
+- **`claude -- --bare` is refused**, though Claude Code may read the word after `--` as a prompt:
+  the flag counts in any position.
+- **`echo . | xargs git add` is refused** as `git add .`: what the line hands `xargs` is read as
+  the words it adds, for every rule.
 - **A turn that changed nothing is sent back** because files were already uncommitted when it
   started. The rule looks at the repository, not at who changed what.
 - **"The #1 reason" is sent back.** Anything shaped like an issue number is read as one; write it in
@@ -850,7 +874,8 @@ A later hook that refuses is built from the same pieces. `lib/hook.mjs` has `gua
 which lets the action proceed and logs if the handler breaks, and the answers a handler returns:
 `denyToolCall(reason)`, `warnToolCall(message)`, `sendBack(reason)`, `tellPerson(message)` and
 `pass()`. `lib/rules/command.mjs` has `readCommands(line, cwd)`, the one reading of a command line
-every hook shares: each command with its program, arguments, directory and the commands sure to have
+every hook shares: each command with its program, the word that names it (`programWord`),
+arguments, the assignments it is started with (`env`), directory and the commands sure to have
 succeeded before it; pass `{ aliases: false }` to leave git aliases unread. `lib/config.mjs` has
 `readConfig(cwd)` and `loadConfig(cwd)`: the two settings files merged, with a top-level key for
 each concern, and in `own` what each file holds by itself, for a concern that lets the person-wide
