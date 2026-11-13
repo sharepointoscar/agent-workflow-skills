@@ -13,7 +13,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { OTHER_SESSION, Work, agreedCheck, checkFile, transcriptOf } from './helpers/check.mjs'
 import { checkoutFile } from './helpers/checkout.mjs'
@@ -189,4 +189,27 @@ test("a person can trust that a running task's files are not changed from a chec
   assert.ok(taken.denied.includes(basename(file)), `and names the file: ${taken.denied}`)
   assert.match(taken.denied, /person/, `and that a person puts it right: ${taken.denied}`)
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
+
+test("a person can rely on a passed task not being judged unchanged in a checkout whose record cannot be read: it needs review, naming the file, its files stay frozen, and once the file is removed it shows passed again with no rerun", (t) => {
+  const { box, repo, dirs } = running(t, [13])
+  verified(box, dirs[13], 'total')
+  const passed = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(passed.isError, false, passed.text)
+  const file = checkoutFile(box, dirs[13])
+  writeFileSync(file, DAMAGED)
+
+  const shown = callGraph(box, repo, 'show', {}).text
+  assert.match(shown, /#13 · "The total is shown": needs_review/, `whether its files changed is not read in a checkout taken by its branch: ${shown}`)
+  assert.match(shown, /cannot be read/, 'it says the record cannot be read')
+  assert.ok(shown.includes(basename(file)), `and names the file: ${shown}`)
+
+  const edited = tryEdit(box, { cwd: dirs[13], tool: 'Edit', path: join(dirs[13], 'src', 'total', 'index.mjs') })
+  assert.equal(edited.status, 0, edited.stderr)
+  assert.ok(edited.denied, 'its files stay frozen')
+  assert.ok(edited.denied.includes(basename(file)), `and the refusal says why it needs review, naming the file: ${edited.denied}`)
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+
+  rmSync(file)
+  assert.match(callGraph(box, repo, 'show', {}).text, /#13 · "The total is shown": passed/, 'once a person removes the file, it shows passed again, with no rerun')
 })
