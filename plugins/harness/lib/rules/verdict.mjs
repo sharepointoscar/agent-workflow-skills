@@ -56,6 +56,21 @@ function explain(findings, lessons = []) {
 }
 
 /**
+ * The lessons a refusal names, or none. Naming a lesson never stops a
+ * refusal: the rules hook lets a command through when it breaks, so whatever
+ * goes wrong in reading the lessons is caught here, the reason goes to the
+ * error log, and the refusal stands without them.
+ */
+function lessonsToName() {
+  try {
+    return lessonsForNaming()
+  } catch (error) {
+    logError('rules', error, { note: 'a refusal was made without naming its lessons' })
+    return []
+  }
+}
+
+/**
  * What is wrong with the settings; empty when nothing is. An agent is asked to
  * pass it on. A person reading it themselves is not.
  */
@@ -69,7 +84,7 @@ function settingsNote({ problems, files }, forAgent = true) {
 /** What an agent reads in place of the result of a command that was refused. */
 export function commandRefused(verdict) {
   const also = verdict.warned.length ? `\n\nAlso found, and not what stopped the command, because the rule is set to warn:\n\n${explain(verdict.warned)}` : ''
-  return `Refused by the harness: this command was not run.\n\n${explain(verdict.blocked, lessonsForNaming())}${also}${settingsNote(verdict)}`
+  return `Refused by the harness: this command was not run.\n\n${explain(verdict.blocked, lessonsToName())}${also}${settingsNote(verdict)}`
 }
 
 /** What an agent and the person read about a command that broke a rule set to warn. */
@@ -80,7 +95,7 @@ export function commandWarned(verdict) {
 /** What an agent reads as its next instruction when its turn is not allowed to end. */
 export function turnSentBack(verdict) {
   const also = verdict.warned.length ? `\n\nAlso found, and not what holds the turn, because the rule is set to warn:\n\n${explain(verdict.warned)}` : ''
-  return `Sent back by the harness: the turn has not ended.\n\n${explain(verdict.blocked, lessonsForNaming())}${also}${settingsNote(verdict)}`
+  return `Sent back by the harness: the turn has not ended.\n\n${explain(verdict.blocked, lessonsToName())}${also}${settingsNote(verdict)}`
 }
 
 /**
