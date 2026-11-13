@@ -240,6 +240,8 @@ function graphProbe(lesson) {
   }
   const required = requiredBy(reproduction.label)
   if (!required) return { stopped: false, why: `the task graph has no label ${ticked(reproduction.label)}` }
+  // Only the lesson's own gate counts: a task with another label is held by the gate of that label, whatever it requires (#15).
+  if (required.includes(artifact.check) && reproduction.label !== artifact.label) return { stopped: false, why: `a task labelled ${ticked(reproduction.label)} is held to ${ticked(artifact.check)} by the gate of its own label, not by the gate of ${ticked(artifact.label)} this lesson names` }
   if (required.includes(artifact.check)) return { stopped: true, why: `the task graph requires ${ticked(artifact.check)} of a change labelled ${ticked(reproduction.label)}` }
   return { stopped: false, why: `a task labelled ${ticked(reproduction.label)} needs only ${listed(required.map(ticked))}, so it passes without ${ticked(artifact.check)}` }
 }
@@ -247,8 +249,8 @@ function graphProbe(lesson) {
 /**
  * Whether the artifact of the enforced `lesson` stops its reproduction now:
  * `{ stopped, why }`, `why` saying what stops it or what lets it through.
- * Only the lesson's own artifact counts: a reproduction another rule or check
- * refuses is not stopped by it. `cwd` is where the reproduction is run,
+ * Only the lesson's own artifact counts: a reproduction another rule, check or
+ * gate refuses is not stopped by it. `cwd` is where the reproduction is run,
  * `transcriptPath` the transcript of the agent that asks, `agentId` that
  * subagent's id, and `root()` the root-owned settings file as `readRootFile()`
  * reads it. Whether an acceptance check has a pass that counts is read from
