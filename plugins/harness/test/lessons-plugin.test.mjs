@@ -21,7 +21,7 @@ const manifest = () => JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin
 const hooks = () => JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks
 
 test('the plugin ships the lessons: their server, and a hook that runs before every lessons tool call, edit and command, which Claude Code waits for', (t) => {
-  assert.deepEqual(manifest().mcpServers?.lessons, { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/lessons.mjs'] })
+  assert.deepEqual(manifest().mcpServers?.lessons, { command: '/bin/sh', args: ['${CLAUDE_PLUGIN_ROOT}/runtime/run', '${CLAUDE_PLUGIN_ROOT}/servers/lessons.mjs'] })
 
   const groups = hooks().PreToolUse.filter((group) => group.hooks.some((hook) => hook.args?.some((arg) => arg.endsWith('/hooks/lessons.mjs'))))
   assert.equal(groups.length, 1, 'one registration before tool calls')
@@ -29,7 +29,7 @@ test('the plugin ships the lessons: their server, and a hook that runs before ev
   for (const tool of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', `${LESSONS_PREFIX}record`, `${LESSONS_PREFIX}list`, `${LESSONS_PREFIX}baseline`]) assert.ok(runsBefore(tool), `it runs before ${tool}`)
   for (const tool of ['Read', 'mcp__plugin_harness_check__declare']) assert.ok(!runsBefore(tool), `it does not run before ${tool}`)
   const [hook] = groups[0].hooks
-  assert.equal(hook.command, 'node', 'run through node directly, with the script as an argument')
+  assert.deepEqual([hook.command, hook.args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
   assert.notEqual(hook.async, true, 'a hook that is not waited for cannot refuse a write')
   assert.ok(hook.timeout >= 10 && hook.timeout <= 30)
 
