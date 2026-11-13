@@ -30,18 +30,35 @@
  * could not be read. Any other failure is one line in
  * `<harness home>/logs/errors.log`.
  *
+ * When a session starts it also tells the person, in one line of its own,
+ * when the harness is not locked: when its code, the Node.js that runs it or
+ * the managed setting that keeps it switched on can be changed without
+ * `sudo` (`lib/lock.mjs`). The line is the hook's `systemMessage`, which
+ * Claude Code's hooks reference names as the field that reaches the person
+ * ("To surface a message to the user on any platform, return
+ * `systemMessage` in JSON output"); the context, `additionalContext`,
+ * "doesn't appear as a chat message in the interface". A locked harness is
+ * told nothing, and the line is never put into the context.
+ *
  * Unlike the receipt hook this one prints, so it does not use `observe()`. It
  * does not call `process.exit()` either: the process ends by itself once the
  * context has been written out whole.
  */
 
+import { lstatSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from './check.mjs'
+import { systemOwner } from './gates/root-settings.mjs'
 import { harnessHome, logError } from './home.mjs'
 import { readHookInput } from './hook.mjs'
+import { lockLine, lockProblem } from './lock.mjs'
 import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from './state.mjs'
 import { NoPlace, byLine, lineText, placeOf } from './state-place.mjs'
 import { claimBrief, leaveBrief, leaveTicket } from './state-tickets.mjs'
 import { parseTaskLine } from './task.mjs'
+
+/** The plugin's folder: the one this hook was loaded from, which is the code that runs. */
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
 
 /** What a session on a detached HEAD whose first prompt names no task is told. */
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
@@ -146,18 +163,35 @@ function ticketFor(input) {
   })
 }
 
-/** Answer the one hook event Claude Code hands on stdin. */
-export function stateHook() {
+/**
+ * Answer the one hook event Claude Code hands on stdin.
+ *
+ * `dropIn` is the managed setting that keeps the harness on, the fixed path
+ * `hooks/state.mjs` hands in (`DROP_IN_FILE`). `ownerOf`, `lstat` and
+ * `release` are left to the system; a test hands its own, as
+ * `test/lock-stand-in.mjs` does.
+ */
+export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, release } = {}) {
   let event = null
+  let systemMessage = null
+  let additionalContext = null
   try {
     // A reader that goes away early must not turn into a crash.
     process.stdout.on('error', () => {})
     const input = readHookInput()
     event = input.hook_event_name ?? null
+    // First, so that the person is told even when the state cannot be read.
+    if (event === 'SessionStart') systemMessage = lockLine(lockProblem({ pluginRoot: PLUGIN_ROOT, interpreter: process.execPath, dropIn, platform: process.platform, release }, { ownerOf, lstat }))
     if (event === 'PreToolUse' && typeof input.tool_name === 'string' && input.tool_name.startsWith(TOOL_PREFIX)) ticketFor(input)
     if (event === 'PreToolUse' && input.tool_name === 'Agent') briefFor(input)
-    const additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : event === 'SubagentStart' ? subagentContext(input) : null
-    if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }))
+    additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : event === 'SubagentStart' ? subagentContext(input) : null
+  } catch (error) {
+    logError('state', error, { event })
+  }
+  const answer = { ...(systemMessage ? { systemMessage } : {}), ...(additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {}) }
+  if (Object.keys(answer).length === 0) return
+  try {
+    process.stdout.write(JSON.stringify(answer))
   } catch (error) {
     logError('state', error, { event })
   }

@@ -6,11 +6,14 @@
  * When a session starts it hands the session the recorded state of its
  * task; when a subagent starts, the state of the task its brief's
  * `HARNESS-TASK` line names; before a call of a state tool it leaves the
- * server a ticket saying who calls. What it does and how it fails is in
- * `lib/state-hook.mjs`. It can never keep a session from starting or a call
- * from being made.
+ * server a ticket saying who calls. When a session starts it also tells the
+ * person when the harness is not locked, reading the managed setting at the
+ * one place fixed for the system (`DROP_IN_FILE`), which nothing an agent
+ * can set moves. What it does and how it fails is in `lib/state-hook.mjs`.
+ * It can never keep a session from starting or a call from being made.
  */
 
 import { stateHook } from '../lib/state-hook.mjs'
+import { DROP_IN_FILE } from '../lib/lock.mjs'
 
-stateHook()
+stateHook(DROP_IN_FILE)
