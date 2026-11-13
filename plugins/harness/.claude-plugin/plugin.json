@@ -19,6 +19,10 @@
     "graph": {
       "command": "/bin/sh",
       "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs"]
+    },
+    "lessons": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/lessons.mjs"]
     }
   },
   "commands": {

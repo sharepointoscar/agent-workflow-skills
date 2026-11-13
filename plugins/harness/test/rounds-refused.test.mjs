@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { CHECK_SERVER } from './helpers/check.mjs'
 import { GRAPH_SERVER } from './helpers/graph.mjs'
+import { LESSONS_SERVER } from './helpers/lessons.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 import { INITIALIZE, INITIALIZED, STATE_SERVER, serve } from './helpers/state-server.mjs'
 import { FAILURES, atTheLimit, beforeBash, beforeFileTool, built, edit, qaFails, readRounds, roundsErrors, roundsFile } from './helpers/rounds.mjs'
@@ -95,7 +96,7 @@ test('a person can lower the limit: a limit of 1 in the repository settings hold
 test('a person can rely on no agent setting the count, the limit or the task a checkout is filed under through a tool: no tool server of the plugin offers a tool or an argument for them', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/19-rounds')
-  for (const server of [STATE_SERVER, CHECK_SERVER, GRAPH_SERVER]) {
+  for (const server of [STATE_SERVER, CHECK_SERVER, GRAPH_SERVER, LESSONS_SERVER]) {
     const { answer } = serve(box, repo, [INITIALIZE, INITIALIZED, { jsonrpc: '2.0', id: 2, method: 'tools/list' }], { server })
     const tools = answer(2)?.result?.tools
     assert.ok(Array.isArray(tools) && tools.length, `the server lists its tools: ${server}`)

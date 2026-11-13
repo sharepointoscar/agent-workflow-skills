@@ -820,10 +820,11 @@ case to 600. When `gh` cannot answer, the entry is recorded all the same and the
 title is not known and why; it is not asked again. A record written before titles were kept asks
 once, at its next record. Later records, `show` and a starting session ask GitHub nothing.
 
-**Recording.** The agent calls a tool. The plugin ships three tool servers, all declared in its
+**Recording.** The agent calls a tool. The plugin ships four tool servers, all declared in its
 manifest under `mcpServers`: `servers/state.mjs` for the state, `servers/check.mjs` for the
-check of a task (see [Proof of done](#proof-of-done)), and `servers/graph.mjs` for the task graph
-(see [The task graph](#the-task-graph)). This part is about the first; Claude Code starts it with the session, and one server
+check of a task (see [Proof of done](#proof-of-done)), `servers/graph.mjs` for the task graph
+(see [The task graph](#the-task-graph)), and `servers/lessons.mjs` for the lessons (see
+[Lessons](#lessons)). This part is about the first; Claude Code starts it with the session, and one server
 answers the session and every subagent. It is written by hand with no dependencies: JSON-RPC 2.0
 over stdin and stdout, one message per line (`initialize`, `tools/list`, `tools/call`).
 
@@ -2011,8 +2012,8 @@ codes from the transcripts of the session and its subagents, and never takes a s
 evidence.
 
 **The check is written before the work.** An agent declares it with one tool call,
-`mcp__plugin_harness_check__declare`, to `servers/check.mjs`, the second of the three tool servers
-the plugin ships (the first keeps the state of a task, the third its task graph):
+`mcp__plugin_harness_check__declare`, to `servers/check.mjs`, the second of the four tool servers
+the plugin ships (the first keeps the state of a task, the third its task graph, the fourth its lessons):
 
 | Argument | What it is |
 |---|---|
@@ -2424,6 +2425,78 @@ person's approval of them leaves were tested with the transcript shape seen live
   that transcript (`cleanupPeriodDays`, 30 days by default) it no longer counts. A person approves
   it again. Kept so by Bear, 2026-11-12: a stored approval is one a script could copy.
 
+### Lessons
+
+When something goes wrong, the lesson is recorded once, as a constraint on the layer of the harness
+that owns it, so the same class of failure is stopped by the system next time instead of by the
+model remembering. A lesson names the failure, its class, the owning layer, the artifact of that
+layer that stops it, and the reproduction that made it happen. The artifact is one the plugin
+already has: the lessons store holds no rule of its own and refuses nothing. The lessons are kept in
+`~/.claude/harness/lessons/lessons.json` by `servers/lessons.mjs`, the fourth tool server the plugin
+ships, and `hooks/lessons.mjs` runs before every call of its tools.
+
+| Tool | What it does |
+|---|---|
+| `mcp__plugin_harness_lessons__record` | Records a lesson. Accepted only when its artifact stops its reproduction, run against the real enforcer as it is now; otherwise refused with `Not accepted: the failure still reproduces with the constraint in place`, saying why. Recorded twice, it is kept once. |
+| `mcp__plugin_harness_lessons__list` | Every lesson with its class, layer, artifact and whether its reproduction is stopped now, worked out on every call: a rule set to warn in the root-owned file moves its lesson to `Not stopped now`. |
+| `mcp__plugin_harness_lessons__baseline` | Held for a person: the result of the baseline comparison of a lesson that changes the global rules, `gain` or `no-gain`, with a note. |
+
+**The layers.** A layer that does not exist is refused, and the refusal lists these four. Each owns
+one kind of artifact, and an artifact of another kind is refused.
+
+| Layer | Artifact (`kind`) | Its reproduction, and what stops it |
+|---|---|---|
+| `harness: tools and permissions` | a mechanical rule (`rule`): `git-add-all`, `commit-on-default-branch`, `pr-squash-or-rebase` or `bare-issue-number` | a `command`, or the last `message` of a turn, run through the rule's own check with the mode the settings give it; only `block` stops it, and a refusal by another rule does not count |
+| `loop: required check` | an acceptance check of the task (`check`), declared through the check server | a `message` that reports the task passed; stopped while the check is agreed by a person and has no pass that counts, as the turn is sent back over it until a different agent records one. Once it has one, a turn is no longer sent back over it, so the lesson is refused, or listed under `Not stopped now` |
+| `graph: split or gate rule` | a gate of the task graph (`graph`, a `label` and the `check` it requires), or its rule that two tasks never own one file (`graph`, `rule: never-shared`) | the `label` a task had, checked against the table in `lib/graph-labels.mjs`: stopped only by a task with the gate's own label, as a task with another label is held by the gate of its own label, whatever it requires; or the `nodes` of a graph, run through its declare check |
+| `harness: memory` | an entry in a rules file (`memory`, a `file` and the `entry` word for word) | never run: an entry refuses nothing. It counts as an artifact only in a file a mechanical check can see: the global rules, `~/.claude/CLAUDE.md`, whose version every receipt records, or an instruction file the agent's own transcript shows was loaded |
+
+`uncommitted-files` is checked against the files of a checkout, so no command or message reproduces
+it, and a lesson that names it is refused.
+
+**A refusal names the lesson.** A command refused by a rule, and a turn sent back by a rule, carry
+one line for each lesson that points at the rule: ``Lesson `lesson-1` (staging files nobody named):
+"<the failure>"``. A turn sent back because an acceptance check has no pass names the lesson beside
+the check: ``"empty-basket" (no agent has recorded a result for it; lesson `lesson-1` requires
+it: "<the failure>")``.
+A pass the task graph refuses for want of the `verified` or `second-opinion` gate of the task's
+label, a declaration refused because two of its tasks can own one file, and a start refused because
+a running task of another graph owns one of the task's files name the lesson in the refusal:
+``Lesson `lesson-1` requires it: "<the failure>".`` Only a lesson about that gate of that label, or
+about `never-shared`, is named: a lesson about the gate of `data` is not named when a `security`
+task is refused. Any fault in naming the lessons never stops a refusal: a lessons file that cannot
+be read, or anything else that goes wrong there, leaves the lessons out, and the reason goes to the
+error log.
+
+**Guidance only.** A lesson with no artifact, or whose entry is in a loaded instruction file other
+than the global rules, stops nothing. Only a person accepts it: the record call is held at Claude
+Code's approval prompt in any permission mode, saying that nothing stops the failure, and it is
+listed under `Unenforced, guidance only`. It counts only while the transcript shows that a person
+approved that one call, by the rule an agreement to a check is held to, read every time and never
+stored. A call the permission mode let through is listed as `not accepted as guidance only`.
+
+**Awaiting baseline.** A lesson whose entry is in the global rules changes the rules every session
+reads, and a change to them is kept only on a measured gain. It is listed as `awaiting baseline`
+until a person records the comparison's result with the baseline tool, at the approval prompt; then
+it moves to `Kept on a measured gain` or `Not kept`. The harness records the result only: it does
+not run the comparison.
+
+**No agent writes the lessons.** A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `lessons`
+folder, and a Bash line that names it in any letter case and could write, are refused, not held: a
+lesson is recorded through the server, which checks it, and a person changes the file from their
+own terminal. Reading it is not refused.
+
+**Things that look wrong and aren't.**
+
+- An edit refused because a running task owns its file names no lesson about `never-shared`. The
+  edit hook holds that file for the task; the declaration and the start that would let two tasks
+  own it are what name the lesson.
+- A lesson about a check is tied to the task it was recorded in: the check of one issue is not the
+  check of the next.
+- A lesson about a check, listed by an agent not working in that task's checkout, reads as stopped
+  even once its check has a pass: whether a pass counts is read from the checkout of the task, and
+  where none is found no pass counts, as the stop hook counts none there.
+
 ### Settings
 
 | Environment variable | Does | Default |
@@ -2541,10 +2614,20 @@ you add one, or installed copies stay on the old version.
 node --test plugins/harness/test/*.test.mjs
 ```
 
-They need only `node`, `git` and `ps`. Nothing is mocked: each test makes real repositories in a temporary
+They need only `node`, `git` and `ps`. Nothing is mocked, but for the one test-only fault injector
+below: each test makes real repositories in a temporary
 directory, runs the real hook and command as child processes, and points `HOME` and `HARNESS_HOME`
 inside that directory, so your own home is never read or written. The `gh` the tests see is a
 stand-in that records what it was asked, which is how they prove nothing is posted unasked.
+
+The one exception is a test-only fault injector, `test/helpers/lessons-fault.mjs`.
+Only the three `test/lessons-fault-*.test.mjs` tests use it. They prove the fail-closed catches: a
+banned command is still refused, a turn that reports an unproved task verified is still sent back, and
+a task-graph refusal still holds when naming the lessons behind them fails. No input makes
+`lessonsForNaming` throw, so the injector loads a module with `--import`, through `NODE_OPTIONS` in
+the test's sandbox, that swaps `lib/lesson.mjs` for a copy whose `lessonsForNaming` throws. No
+plugin code reads a variable for it, and the loader is written to a temporary folder, so it is never
+installed with the plugin.
 
 ## Upgrading from the old layout
 

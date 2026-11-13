@@ -14,7 +14,8 @@ import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
 import { checkoutFiledFor, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
-import { harnessHome } from './home.mjs'
+import { harnessHome, logError } from './home.mjs'
+import { SPLIT_RULE, graphLessonsSaid, lessonsForNaming } from './lesson.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 import { takeTicket } from './state-tickets.mjs'
@@ -149,6 +150,23 @@ const named = (words) => (words.length > 80 ? `${words.slice(0, 79)}…` : words
 /** A call the tool refuses: the text says why and what to send instead. */
 export class Refusal extends Error {}
 
+/**
+ * What a refusal by the gate `{ label, check }` or the rule `{ rule }` of the
+ * task graph adds for the lessons that point at it, as a sentence, or `''`:
+ * the agent reads which failure the graph is there to stop (#15). Naming a
+ * lesson never stops a refusal: whatever goes wrong here, the sentence is
+ * left out, the reason goes to the error log, and the refusal stands.
+ */
+function lessonsSaid(artifact) {
+  try {
+    const said = graphLessonsSaid(lessonsForNaming(), artifact)
+    return said ? ` ${said.charAt(0).toUpperCase()}${said.slice(1)}.` : ''
+  } catch (error) {
+    logError('graph', error, { note: 'a refusal was made without naming its lessons' })
+    return ''
+  }
+}
+
 /** The arguments of a call of `tool`: named, none the tool does not take, none it needs missing. Throws `Refusal`. */
 function checkArguments(tool, args) {
   const schema = GRAPH_TOOLS.find((each) => each.name === tool).inputSchema
@@ -215,7 +233,7 @@ function declareFor(caller, args) {
   try {
     result = declareGraph(file, { ctx, task, closedBy }, checkNodes(args.nodes), caller)
   } catch (error) {
-    if (error instanceof RefusedGraph) throw new Refusal(`${error.message} Nothing was declared.`)
+    if (error instanceof RefusedGraph) throw new Refusal(`${error.message}${error.message.includes(NEVER_SHARED) ? lessonsSaid({ rule: SPLIT_RULE }) : ''} Nothing was declared.`)
     throw error
   }
   const { record, outcome } = result
@@ -274,8 +292,8 @@ function startFor(caller, args) {
   const node = nodeFor(where, args.node, 'start')
   const name = nodeLabel(node)
   const at = liveView(where.record, where.ctx.root).nodes.find((each) => each.node.issue === node.issue)
-  const refuse = (why) => {
-    throw new Refusal(`${name} ${why}. Nothing was started. ${DECLARED_IS_DATA}`)
+  const refuse = (why, artifact = null) => {
+    throw new Refusal(`${name} ${why}.${artifact ? lessonsSaid(artifact) : ''} Nothing was started. ${DECLARED_IS_DATA}`)
   }
   if (at.state === 'running') refuse(`is running already, since ${lastRun(node).started.at}`)
   if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at.changed, at.lost)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
@@ -287,7 +305,7 @@ function startFor(caller, args) {
     for (const other of record.nodes) {
       if (recordedState(other) !== 'running') continue
       const shared = sharedFile(node.files, other.files)
-      if (shared) refuse(`cannot start: ${quoted(shared[0])} of #${node.issue} and ${quoted(shared[1])} of ${nodeLabel(other)} of the task graph of ${graphLabel(record)} can match the same file, and #${other.issue} is running. ${NEVER_SHARED}. It starts once #${other.issue} has passed or failed`)
+      if (shared) refuse(`cannot start: ${quoted(shared[0])} of #${node.issue} and ${quoted(shared[1])} of ${nodeLabel(other)} of the task graph of ${graphLabel(record)} can match the same file, and #${other.issue} is running. ${NEVER_SHARED}. It starts once #${other.issue} has passed or failed`, { rule: SPLIT_RULE })
     }
   }
   // A failed task runs again with the feedback it failed with, and a reopened one with the reason a person approved.
@@ -325,12 +343,13 @@ function failFor(caller, args) {
 /**
  * What the check of the issue of `node` (#14) proves now: `{ check,
  * evaluation }`, read against the checkout of the branch it was declared
- * on. Calls `refuse` with why it proves nothing.
+ * on. Calls `refuse` with why it proves nothing, and with the gate of its
+ * label that refuses it when that is the gate for a verified check.
  */
 function proofOf(where, node, refuse, transcriptPath = null) {
   const issue = `issue #${node.issue}`
   const { check, evaluation } = workOf(where, node, refuse, transcriptPath)
-  if (evaluation.state !== 'verified') refuse(`the check of ${issue} is ${evaluation.state}, not verified. The ${CHECK_SHOW_TOOL} tool, called in the checkout of its branch, says what is missing`)
+  if (evaluation.state !== 'verified') refuse(`the check of ${issue} is ${evaluation.state}, not verified. The ${CHECK_SHOW_TOOL} tool, called in the checkout of its branch, says what is missing`, { label: node.label, check: 'verified' })
   const outside = evaluation.scope.changed.filter((file) => !inFiles(node.files, file))
   if (outside.length) refuse(`the diff of its check touches ${outside.length === 1 ? 'a file' : `${outside.length} files`} the task does not own: ${outside.slice(0, 10).map(quoted).join(', ')}. The files it owns are ${node.files.map(quoted).join(', ')}`)
   return { check, evaluation }
@@ -361,19 +380,20 @@ function workOf(where, node, refuse, transcriptPath = null) {
 
 /**
  * Whether `node` shows every check its label requires besides a verified
- * check, on the commit `head`: calls `refuse` with the first it does not.
- * `check` is the check of its issue, and `builders` the agents that built
- * its work.
+ * check, on the commit `head`: calls `refuse` with the first it does not, and
+ * with the gate of its label that refuses it. `check` is the check of its
+ * issue, and `builders` the agents that built its work.
  */
 function requiredChecks(node, { head, check, builders }, refuse) {
   if (!requiredBy(node.label).includes('second-opinion')) return
   const needs = `its label ${node.label} requires second-opinion, ${CHECKS['second-opinion']}`
+  const gate = { label: node.label, check: 'second-opinion' }
   const review = lastRun(node).reviews.at(-1) ?? null
-  if (!review) refuse(`${needs}, and none is recorded on commit ${short(head)}. An agent that neither built nor verified the work records one with the ${REVIEW_TOOL} tool`)
-  if (review.commit !== head) refuse(`${needs}, and the one recorded is on commit ${short(review.commit)}, while the work is now at ${short(head)}. A second opinion counts only on the commit it was given on`)
-  if (review.result !== 'pass') refuse(`${needs}, and the second opinion recorded on commit ${short(head)} is a ${review.result}`)
-  if (builders.some((builder) => sameAgent(builder, review))) refuse(`${needs}, and the agent that gave the one recorded built the work too`)
-  if (check.verifications.some((verification) => sameAgent(verification, review))) refuse(`${needs}, and the agent that gave the one recorded verified the check of issue #${node.issue} too`)
+  if (!review) refuse(`${needs}, and none is recorded on commit ${short(head)}. An agent that neither built nor verified the work records one with the ${REVIEW_TOOL} tool`, gate)
+  if (review.commit !== head) refuse(`${needs}, and the one recorded is on commit ${short(review.commit)}, while the work is now at ${short(head)}. A second opinion counts only on the commit it was given on`, gate)
+  if (review.result !== 'pass') refuse(`${needs}, and the second opinion recorded on commit ${short(head)} is a ${review.result}`, gate)
+  if (builders.some((builder) => sameAgent(builder, review))) refuse(`${needs}, and the agent that gave the one recorded built the work too`, gate)
+  if (check.verifications.some((verification) => sameAgent(verification, review))) refuse(`${needs}, and the agent that gave the one recorded verified the check of issue #${node.issue} too`, gate)
 }
 
 function labelFor(caller, args) {
@@ -438,8 +458,9 @@ function passFor(caller, args) {
   const node = nodeFor(where, args.node, 'pass')
   const name = nodeLabel(node)
   const state = liveState(node, where.ctx.root)
-  const refuse = (why) => {
-    throw new Refusal(`${name} cannot pass: ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
+  // A refusal by a gate of the task's label names the lessons behind that gate (#15).
+  const refuse = (why, gate = null) => {
+    throw new Refusal(`${name} cannot pass: ${why}.${gate ? lessonsSaid(gate) : ''} Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
   if (state === 'waiting') throw new Refusal(`${name} has not started, so it cannot pass: start it with the ${START_TOOL} tool, and record its pass once the check of issue #${node.issue} is verified. Nothing was recorded. ${DECLARED_IS_DATA}`)
   if (state === 'failed') throw new Refusal(`${name} failed, so it cannot pass: start it again with the ${START_TOOL} tool, with the feedback it failed with. Nothing was recorded. ${DECLARED_IS_DATA}`)
