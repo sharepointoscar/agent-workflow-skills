@@ -137,3 +137,22 @@ test("a person can rely on a subagent briefed for another issue in a checkout fi
   assert.match(first, /filed under issue #19\b/, `says the checkout is filed under issue #19: ${first}`)
   assert.match(first, /recorded under issue #19\b/, `and that its work is recorded under issue #19: ${first}`)
 })
+
+test("a person can rely on a subagent briefed for another issue in a checkout whose task has no state yet still being told where its work is recorded: one line names both tasks, and it is not handed the other issue's state", (t) => {
+  const { box, repo, builder } = built(t)
+  const other = worktree(box, repo, 21, 'next')
+  recordState(box, other, 'decision', DECIDED_21)
+  assert.equal(existsSync(stateFile(box, '19')), false, 'task 19 has no state yet')
+  const transcriptPath = transcriptOf(box, builder.sessionId)
+
+  const launched = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'delegate', prompt: 'HARNESS-TASK shop#21\nfix the total', subagent_type: 'general-purpose' }, tool_use_id: 'toolu_agent_line_21_none' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(launched.status, 0, launched.stderr)
+  const started = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', agent_id: 'a21b2c3d4e5f6072', agent_type: 'general-purpose', hook_event_name: 'SubagentStart' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(started.status, 0, started.stderr)
+  const handed = started.stdout ? JSON.parse(started.stdout).hookSpecificOutput.additionalContext : ''
+
+  assert.ok(!handed.includes(DECIDED_21), `it is not handed the state of the issue its brief names: ${handed}`)
+  assert.ok(handed.includes('HARNESS-TASK shop#21'), `it is told its brief names the line: ${handed}`)
+  assert.match(handed, /filed under issue #19\b/, `that the checkout is filed under issue #19: ${handed}`)
+  assert.match(handed, /recorded under issue #19\b/, `and that its work is recorded under issue #19: ${handed}`)
+})
