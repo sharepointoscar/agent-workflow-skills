@@ -29,13 +29,19 @@
  * The session is told in one line (`lockLine()`); a locked harness is told
  * nothing.
  *
+ * On WSL nothing is checked: Claude Code's managed settings page says "On
+ * WSL, `/etc/claude-code` is user-writable as well", so root owning every
+ * path there would prove nothing. WSL is known by its kernel, which names
+ * itself `microsoft` in `uname -r` or `/proc/version`.
+ *
  * Where the drop-in is looked for is fixed for the system. No environment
  * variable, argument or settings key moves it, because an agent can set all
  * three; the functions here take it as a parameter only so that a test can
  * point them at a sandbox.
  */
 
-import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { release as kernelRelease } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readRootFile, rootSettingsFile, systemOwner, writableBy } from './gates/root-settings.mjs'
 
@@ -155,21 +161,33 @@ function settingFault(dropIn, look) {
   return null
 }
 
+/** What the kernel says it is: `uname -r`, and `/proc/version` where there is one. */
+function systemRelease() {
+  let version = ''
+  try {
+    version = readFileSync('/proc/version', 'utf8')
+  } catch {}
+  return `${kernelRelease()}\n${version}`
+}
+
 /**
  * What keeps the harness from being locked, or `null` when it is.
  *
  * `pluginRoot` is the plugin's folder, `interpreter` the Node.js running it,
  * `dropIn` the managed setting's path (`dropInFile()`), `platform` as
- * `process.platform` names it. `ownerOf` says who owns a path and whether
+ * `process.platform` names it, `release` what the kernel says it is (the
+ * system's own unless a test gives one). `ownerOf` says who owns a path and whether
  * this account can write it, and `lstat` what a path is; the hook leaves both
  * to the system. Returns `{ check, target, path, reason }`: which of the
  * three failed (`'code'`, `'interpreter'`, `'setting'`), the thing checked,
  * the path that failed and what is wrong with it; or `{ check: 'platform',
- * platform }` where nothing can be checked. Never throws.
+ * platform }` where nothing can be checked (`platform` is `'wsl'` on WSL).
+ * Never throws.
  */
-export function lockProblem({ pluginRoot, interpreter, dropIn, platform }, { ownerOf = systemOwner, lstat = lstatSync } = {}) {
+export function lockProblem({ pluginRoot, interpreter, dropIn, platform, release }, { ownerOf = systemOwner, lstat = lstatSync } = {}) {
   // Node on Windows says root owns every file, so nothing it says of owners can be used there.
   if (platform === 'win32' || typeof dropIn !== 'string' || dropIn === '') return { check: 'platform', platform }
+  if (platform === 'linux' && /microsoft/i.test(release ?? systemRelease())) return { check: 'platform', platform: 'wsl' }
   const look = { ownerOf, lstat }
   try {
     return codeFault(pluginRoot, look) ?? interpreterFault(interpreter, look) ?? settingFault(dropIn, look)
@@ -185,6 +203,7 @@ export function lockLine(problem) {
   if (!problem) return null
   const { check, target, path, reason } = problem
   if (check === 'platform') {
+    if (problem.platform === 'wsl') return "The harness cannot be locked on WSL: Claude Code's documentation says the folder it reads managed settings from there, /etc/claude-code, is user-writable, so an agent running as you can switch the harness off."
     if (problem.platform === 'win32') return 'The harness cannot check on Windows whether it is locked: it cannot tell there who owns a file, so it cannot say whether an agent running as you can switch it off.'
     return "The harness cannot check here whether it is locked: Claude Code's documentation names no managed settings folder for this system, so nothing root-owned is known to keep it switched on."
   }
