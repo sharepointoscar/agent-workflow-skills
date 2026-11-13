@@ -48,4 +48,8 @@ test('the README tells a person how lessons become constraints: the layers, the 
   for (const needle of ['harness: tools and permissions', 'harness: memory', 'loop: required check', 'graph: split or gate rule', `${LESSONS_PREFIX}record`, `${LESSONS_PREFIX}list`, `${LESSONS_PREFIX}baseline`, 'guidance only', 'awaiting baseline', 'lessons/lessons.json', 'uncommitted-files']) {
     assert.ok(section.includes(needle), `the section mentions ${needle}`)
   }
+  // Only the lesson's own artifact stops its reproduction (ruling 3 of #15).
+  for (const needle of ['a refusal by another rule does not count', 'has no pass that counts', 'held by the gate of its own label', "not working in that task's checkout"]) {
+    assert.ok(section.includes(needle), `the section says ${needle}`)
+  }
 })
