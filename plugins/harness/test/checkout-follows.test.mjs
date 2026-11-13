@@ -115,3 +115,22 @@ test('a person can see that a passed task needs review after its branch is renam
   assert.match(shown, /#13 · "The total is shown": needs_review/, `the change after the pass shows: ${shown}`)
   assert.match(shown, new RegExp(`"src/total/index\\.mjs" changed after commit ${commit.slice(0, 7)}, which it passed on`))
 })
+
+// QA ruling 5: the graph finds a node's checkout by the record of the checkout, not by its branch.
+test('a person can pass a task whose branch was renamed after it was verified: the graph reads its work in the checkout filed under it, and a checkout of another task that checks out its branch is not taken for it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/6-shop')
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total')] }).isError, false)
+  const w13 = worktree(box, repo, 13)
+  assert.equal(runRoundsHook(box, editPayload(box, { cwd: w13, path: join(w13, 'src', 'total', 'index.mjs') })).held, null)
+  assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false)
+  verified(box, w13, 'total')
+
+  box.git(w13, 'branch', '-m', 'scratch')
+  // The first checkout, filed under issue 6 by its first change, then checks out a new branch of the old name.
+  assert.equal(runRoundsHook(box, editPayload(box, { cwd: repo, path: join(repo, 'src', 'shop.mjs') })).held, null)
+  box.git(repo, 'checkout', '-q', '-b', 'wt/13-work')
+  const passed = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(passed.isError, false, `the renamed checkout is still the node's: ${passed.text}`)
+  assert.match(callGraph(box, repo, 'show', {}).text, /#13 · "The total is shown": passed/)
+})
