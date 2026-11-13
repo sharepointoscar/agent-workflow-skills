@@ -205,7 +205,7 @@ function recordFor(caller, args, root) {
   const { lesson, acceptedAs } = found
   let stopped = null
   if (acceptedAs === ACCEPTED.enforced) {
-    stopped = probe(lesson, { cwd: caller.cwd, transcriptPath: caller.transcript_path, root })
+    stopped = probe(lesson, { cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id, root })
     if (!stopped.stopped) throw new Refusal(`Not accepted: the failure still reproduces with the constraint in place: ${stopped.why}. A lesson is accepted only when its artifact stops its reproduction: name the artifact that does, or make it stop it first. Nothing was recorded.`)
   }
   // A person approved this very lesson at the prompt the hook held the call at; nothing else accepts one as guidance only.
@@ -309,7 +309,7 @@ function listFor(caller, _args, root) {
   for (const lesson of lessons) {
     const reproduction = `Reproduction: ${reproductionSaid(lesson)}`
     if (lesson.accepted_as === ACCEPTED.enforced) {
-      const now = probe(lesson, { cwd: caller.cwd, transcriptPath: caller.transcript_path, root })
+      const now = probe(lesson, { cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id, root })
       parts[now.stopped ? 'enforced' : 'notStopped'].push(rowOf(lesson, [`Artifact: ${artifactSaid(lesson.artifact)}`, `${reproduction}: ${now.stopped ? 'stopped' : 'not stopped'}, ${now.why}`]))
     } else if (lesson.accepted_as === ACCEPTED.guidance) {
       const approval = guidanceCounts(lesson)

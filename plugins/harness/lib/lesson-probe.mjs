@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { UnreadableCheck, checkPath, readCheck } from './check.mjs'
-import { agreementOf, transcriptsOf } from './check-state.mjs'
+import { agreementOf, evaluate, transcriptsOf } from './check-state.mjs'
 import { claimOf } from './check-stop.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, requiredBy } from './graph-labels.mjs'
 import { NEVER_SHARED, RefusedGraph, checkNodes } from './graph.mjs'
@@ -26,7 +26,7 @@ import { invocations } from './rules/command.mjs'
 import { STOP_CHECKS } from './rules/stop.mjs'
 import { TOOL_CHECKS } from './rules/tool.mjs'
 import { judge } from './rules/verdict.mjs'
-import { placeOf } from './state-place.mjs'
+import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 import { readTranscript, subagentsDir } from './transcript.mjs'
 
@@ -194,7 +194,18 @@ function ruleProbe(lesson, { cwd, root }) {
   return { stopped: false, why: `the rule ${ticked(rule)} is switched off, ${runs}` }
 }
 
-function checkProbe(lesson, { transcriptPath }) {
+/** The checkout of the task the acceptance check `artifact` is of, when the agent that asks works in it; `null` otherwise. */
+function checkoutOf(artifact, { cwd, transcriptPath, agentId }) {
+  try {
+    const { ctx, task } = placeOf({ cwd, transcriptPath, agentId }, 'nothing is checked')
+    return ctx.name === artifact.repo && task.key === artifact.task ? ctx.root : null
+  } catch (error) {
+    if (error instanceof NoPlace) return null
+    throw error
+  }
+}
+
+function checkProbe(lesson, { cwd, transcriptPath, agentId }) {
   const { check, repo, task, label } = lesson.artifact
   const claim = claimOf(lesson.reproduction.message)
   if (!claim.verified) return { stopped: false, why: `the harness holds a turn to its acceptance checks only when it reports the task passed, verified or certified, and ${quoted(lesson.reproduction.message)} does not` }
@@ -209,6 +220,9 @@ function checkProbe(lesson, { transcriptPath }) {
   if (!record.contract.checks.some((each) => each.id === check)) return { stopped: false, why: `the check of ${label} in ${repo} no longer has the acceptance check ${quoted(check)}` }
   const agreement = agreementOf(record, transcriptsOf(record, transcriptPath))
   if (!agreement.counts) return { stopped: false, why: `the check of ${label} in ${repo} is not agreed by a person${agreement.why ? ` (${agreement.why})` : ''}, so an agent can still change it, and a proposal holds no pass` }
+  // Only the lesson's own check counts: one that already has a pass that counts sends back no turn, whatever another check does (#15).
+  const own = evaluate(record, { root: checkoutOf(lesson.artifact, { cwd, transcriptPath, agentId }), transcriptPath }).checks.find((each) => each.id === check)
+  if (own.result === 'pass') return { stopped: false, why: `the acceptance check ${quoted(check)} of ${label} in ${repo} has a pass that counts, so it no longer sends back a turn that reports the task passed` }
   return { stopped: true, why: `a turn that reports ${label} passed is sent back until an agent that built none of the work records a pass for ${quoted(check)}` }
 }
 
@@ -233,14 +247,18 @@ function graphProbe(lesson) {
 /**
  * Whether the artifact of the enforced `lesson` stops its reproduction now:
  * `{ stopped, why }`, `why` saying what stops it or what lets it through.
- * `cwd` is where the reproduction is run, `transcriptPath` the transcript of
- * the agent that asks, and `root()` the root-owned settings file as
- * `readRootFile()` reads it.
+ * Only the lesson's own artifact counts: a reproduction another rule or check
+ * refuses is not stopped by it. `cwd` is where the reproduction is run,
+ * `transcriptPath` the transcript of the agent that asks, `agentId` that
+ * subagent's id, and `root()` the root-owned settings file as `readRootFile()`
+ * reads it. Whether an acceptance check has a pass that counts is read from
+ * the checkout of its task, when the agent that asks works in it; elsewhere
+ * no pass counts, as the stop hook counts none where no checkout is found.
  */
-export function probe(lesson, { cwd = null, transcriptPath = null, root }) {
+export function probe(lesson, { cwd = null, transcriptPath = null, agentId = null, root }) {
   const kind = lesson.artifact?.kind
   if (kind === 'rule') return ruleProbe(lesson, { cwd, root })
-  if (kind === 'check') return checkProbe(lesson, { transcriptPath })
+  if (kind === 'check') return checkProbe(lesson, { cwd, transcriptPath, agentId })
   if (kind === 'graph') return graphProbe(lesson)
   return { stopped: false, why: kind === 'memory' ? 'an entry in a rules file refuses nothing' : 'there is no artifact to stop it' }
 }
