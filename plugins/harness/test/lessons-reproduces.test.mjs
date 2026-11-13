@@ -14,7 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { sandbox } from './helpers/sandbox.mjs'
-import { CONTRACT, callCheck } from './helpers/check.mjs'
+import { CONTRACT, OTHER_SESSION, Work, agreedCheck, callCheck } from './helpers/check.mjs'
 import { ADD_ALL_LESSON, callLessons, readLessonsFile } from './helpers/lessons.mjs'
 import { writeRootFile } from './root-owned.mjs'
 
@@ -73,6 +73,33 @@ test('a person can rely on a lesson not being accepted against a check no person
     reproduction: { message: 'Every agreed check passed. The task is verified.' },
   })
   assert.match(said, /the check of issue #14 in shop is not agreed/)
+})
+
+test('a person can rely on a lesson about an acceptance check being accepted only while that check holds the turn: once the check has a pass that counts, the turn is sent back over another check, and the lesson is not accepted', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/14-proof')
+  agreedCheck(box, repo)
+  const work = new Work(box, repo)
+  work.run(CONTRACT.test_command, { ok: false }).edit('src/total.mjs').run(CONTRACT.test_command).run(CONTRACT.suite_command)
+  work.commit()
+  const other = new Work(box, repo, { sessionId: OTHER_SESSION, prompt: 'verify the agreed checks' })
+  other.run('node scripts/open-basket.mjs --items 0', { result: 'total 0.00' })
+  const passed = other.call('verify', { check: 'empty-basket', result: 'pass', evidence: other.lastCall })
+  assert.equal(passed.isError, false, passed.text)
+
+  const verified = 'Every agreed check passed. The task is verified.'
+  const { sentBack } = work.stop(verified)
+  assert.match(sentBack, /"total-shown" \(no agent has recorded a result for it\)/, `the turn is still sent back, over the check with no result: ${sentBack}`)
+  assert.doesNotMatch(sentBack, /"empty-basket" \(/, 'and not over the check that has a pass')
+
+  const said = stillReproduces(box, repo, {
+    failure: 'A task was reported verified while nobody had opened the empty basket.',
+    class: 'a pass reported without its acceptance check',
+    layer: 'loop: required check',
+    artifact: { kind: 'check', check: 'empty-basket' },
+    reproduction: { message: verified },
+  })
+  assert.match(said, /the acceptance check "empty-basket" of issue #14 in shop has a pass that counts, so it no longer sends back a turn that reports the task passed/)
 })
 
 test('a person can rely on a lesson not being accepted when its task-graph gate is not met by the label the failure came with', (t) => {
