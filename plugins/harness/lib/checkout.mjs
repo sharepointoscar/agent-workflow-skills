@@ -14,7 +14,9 @@
  * From then on the rounds, the checks, the task state, the receipts and the
  * task graph take a checkout's task from its record (`pinnedTask()`), not
  * from the name of HEAD's branch. A checkout with no record is named by its
- * branch, as before.
+ * branch, as before. Work done on a branch that is no longer checked out
+ * when a turn ends is filed under that branch's task only when the checkout
+ * was filed under it at some time (`leftFiledUnder()`).
  *
  * A `HARNESS-TASK` line names the task of the agent whose prompt or brief it
  * opens, and a checkout with no record is filed under it at that agent's
@@ -68,7 +70,7 @@ import { harnessHome, logError, tildify } from './home.mjs'
 import { NO_PERSON, repairParagraphs } from './rounds-hold.mjs'
 import { taskLabel } from './state.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { fileSafe, taskFor } from './task.mjs'
+import { NoTask, fileSafe, taskFor } from './task.mjs'
 
 export const SCHEMA = 'harness-checkout/1'
 /** The settled holds kept: a hold whose call has a result can no longer move anything. Unsettled ones are all kept. */
@@ -296,6 +298,38 @@ export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } 
   if (!record) return null
   const head = headTask(ctx)
   return head && head.key === record.task.key ? head : record.task
+}
+
+/**
+ * The task the work done on a branch of the checkout `ctx` that is not
+ * checked out now (`ctx.left`) is filed under: the branch's own task when the
+ * checkout was filed under it at some time, before or after a move a person
+ * approved, else the task the checkout is filed under. A branch switched to
+ * and back from within one turn was never one a person filed the checkout
+ * under, so its work is the checkout's. `null` when the checkout has no
+ * record, or one that cannot be read, which is logged. The record is only
+ * read here, not brought up to date.
+ */
+export function leftFiledUnder(ctx, { home = harnessHome() } = {}) {
+  if (!ctx?.root) return null
+  const file = checkoutPath(home, ctx.root)
+  let record
+  try {
+    record = readCheckout(file)
+  } catch (error) {
+    if (!(error instanceof UnreadableCheckout)) throw error
+    logError('checkout', error, { file, note: 'the work of a branch not checked out was named by its branch here, and the file is left as it is' })
+    return null
+  }
+  if (!record) return null
+  let own = null
+  try {
+    own = headTask(ctx)
+  } catch (error) {
+    if (!(error instanceof NoTask)) throw error
+  }
+  const filed = [record.task, ...record.moves.flatMap((move) => [move.from, move.to])]
+  return own && filed.some((task) => task.key === own.key) ? own : record.task
 }
 
 /**

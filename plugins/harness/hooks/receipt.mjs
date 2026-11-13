@@ -45,7 +45,7 @@ import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { checkResult } from '../lib/check-state.mjs'
-import { lineFiledUnder, pinnedTask } from '../lib/checkout.mjs'
+import { leftFiledUnder, lineFiledUnder, pinnedTask } from '../lib/checkout.mjs'
 import { ROOT_SETTINGS_FILE, readRootFile } from '../lib/gates/root-settings.mjs'
 import { roundsResult } from '../lib/rounds.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
@@ -61,11 +61,12 @@ let event = null
  * hook: the reason is logged, once for each place however many agents worked
  * there, and nothing is filed. What is checked out in a checkout that has a
  * record, a branch or a detached HEAD, is filed under the record's task; a
- * branch that is not checked out (`ctx.left`) names its own.
+ * branch that is not checked out (`ctx.left`) names its own only when the
+ * checkout was filed under that task at some time (`leftFiledUnder()`).
  */
 const notFiled = new Set()
 function taskOf(ctx) {
-  const pinned = !ctx.left || ctx.branch === null ? pinnedTask(ctx) : null
+  const pinned = !ctx.left || ctx.branch === null ? pinnedTask(ctx) : leftFiledUnder(ctx)
   if (pinned) return pinned
   try {
     return taskFor(ctx)
