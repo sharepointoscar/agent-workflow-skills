@@ -265,6 +265,22 @@ test('where the harness cannot check who owns a file, the line says it cannot be
   assert.equal(lockLine(other), "The harness cannot check here whether it is locked: Claude Code's documentation names no managed settings folder for this system, so nothing root-owned is known to keep it switched on.")
 })
 
+test('on WSL the line says the harness cannot be locked there, even with every path root\'s, because Claude Code says its managed settings folder there is user-writable', (t) => {
+  // Claude Code's managed settings page: "On WSL, `/etc/claude-code` is user-writable as well".
+  const box = sandbox(t)
+  const at = installation(box)
+  const wsl = 'The harness cannot be locked on WSL: Claude Code\'s documentation says the folder it reads managed settings from there, /etc/claude-code, is user-writable, so an agent running as you can switch the harness off.'
+  // The kernel names itself so on WSL 2 and on WSL 1, in `uname -r` and in /proc/version.
+  for (const release of ['5.15.153.1-microsoft-standard-WSL2', '4.4.0-19041-Microsoft', '6.8.0-45-generic\nLinux version 5.15.167.4-microsoft-standard-WSL2 (root@f9c826d3017f) (gcc (GCC) 11.2.0)']) {
+    const problem = lockProblem({ pluginRoot: at.plugin, interpreter: at.node, dropIn: at.dropIn, platform: 'linux', release }, { ownerOf: ownerOf(), lstat: lstatIn(box) })
+    assert.deepEqual(problem, { check: 'platform', platform: 'wsl' }, release)
+    assert.equal(lockLine(problem), wsl)
+  }
+  // Any other Linux is checked as it is.
+  const linux = lockProblem({ pluginRoot: at.plugin, interpreter: at.node, dropIn: at.dropIn, platform: 'linux', release: '6.8.0-45-generic\nLinux version 6.8.0-45-generic (buildd@lcy02-amd64-075)' }, { ownerOf: ownerOf(), lstat: lstatIn(box) })
+  assert.equal(linux, null)
+})
+
 test('the managed setting is looked for in the folder Claude Code reads managed settings from, as a drop-in of its own', () => {
   assert.equal(dropInFile('darwin'), '/Library/Application Support/ClaudeCode/managed-settings.d/50-harness.json')
   assert.equal(dropInFile('linux'), '/etc/claude-code/managed-settings.d/50-harness.json')
