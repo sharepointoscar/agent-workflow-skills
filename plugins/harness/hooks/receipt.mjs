@@ -45,7 +45,7 @@ import { foldersHolding, harnessHome, logError } from '../lib/home.mjs'
 import { observe } from '../lib/hook.mjs'
 import { byLine, isSameTask, notCheckedOut, withHost } from '../lib/receipt-place.mjs'
 import { checkResult } from '../lib/check-state.mjs'
-import { pinnedTask } from '../lib/checkout.mjs'
+import { lineFiledUnder, pinnedTask } from '../lib/checkout.mjs'
 import { ROOT_SETTINGS_FILE, readRootFile } from '../lib/gates/root-settings.mjs'
 import { roundsResult } from '../lib/rounds.mjs'
 import { buildRun, commitDirs, didWork, firstPromptOf, isReceipt, isSameRun, localize, mergeReceipt, receiptPath, rulesVersion, runKey, withAgents, workedDirs } from '../lib/receipt.mjs'
@@ -141,8 +141,13 @@ function filingsOf(built, isMain, session) {
   const filedBy = (how) => (filing) => ({ ...filing, run: { ...filing.run, filed_by: how, checkout: filing.named ? (filing.ctx.root !== null ? 'found' : 'not_found') : null } })
   const whole = (filing, how) => (filing ? [filedBy(how)({ ...filing, run: built.run })] : [])
   const dirs = [...workedDirs(built), session.cwd].filter(Boolean)
+  // A line does not win over the record of the checkout it names: the work is filed under the checkout's task until a person moves it.
+  const lined = (line) => {
+    const filing = byLine(line, dirs, { contextOf })
+    return { ...filing, task: lineFiledUnder(filing.ctx, filing.task) }
+  }
   const own = isMain ? session.line : taskLine(built.firstPrompt, "a subagent's brief")
-  if (own) return whole(byLine(own, dirs, { contextOf }), 'own_line')
+  if (own) return whole(lined(own), 'own_line')
 
   if (!isMain) {
     // No line of its own: the work tree its last commit landed in, when that
@@ -156,7 +161,7 @@ function filingsOf(built, isMain, session) {
     }
 
     const here = !built.cwd || built.cwd === session.cwd || (session.ctx !== null && workTreeOf(built.cwd) === session.ctx.root)
-    if (here && session.line) return whole(byLine(session.line, dirs, { contextOf }), 'session_line')
+    if (here && session.line) return whole(lined(session.line), 'session_line')
   }
   const place = isMain ? session.ctx : session.placeOf(built.cwd)
   if (!place) return []

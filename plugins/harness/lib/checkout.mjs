@@ -13,19 +13,26 @@
  *
  * From then on the rounds, the checks, the task state, the receipts and the
  * task graph take a checkout's task from its record (`pinnedTask()`), not
- * from the name of HEAD's branch. A `HARNESS-TASK` line still names the task
- * of the agent whose prompt or brief it opens. A checkout with no record is
- * named by its branch, as before.
+ * from the name of HEAD's branch. A checkout with no record is named by its
+ * branch, as before.
  *
- * When HEAD names another task than the record, the next change a file tool
- * makes to the work tree is held at the person's approval prompt, naming
- * both. That is a branch renamed for another issue or for none, another
- * branch checked out, or a detached HEAD. A branch named again for the same
- * issue is the same task. A person's approval of that one call, as
+ * A `HARNESS-TASK` line names the task of the agent whose prompt or brief it
+ * opens, and a checkout with no record is filed under it at that agent's
+ * first change there. It does not win over a record: the line is written by
+ * the agent that starts a subagent, so a line naming another task would be
+ * the same rename by another route. Work it names in a checkout filed under
+ * another task is filed under the checkout's (`lineFiledUnder()`).
+ *
+ * When HEAD, or the line of the agent making the change, names another task
+ * than the record, the next change a file tool makes to the work tree is
+ * held at the person's approval prompt, naming both. That is a branch
+ * renamed for another issue or for none, another branch checked out, a
+ * detached HEAD, or a line for another task. A branch named again for the
+ * same issue is the same task. A person's approval of that one call, as
  * `personApproved()` reads it from the transcript:
  *
- *   for a branch that names another task, moves the checkout to it; what
- *   the old task has, its rounds, check, state and receipts, is kept
+ *   for a branch or a line that names another task, moves the checkout to
+ *   it; what the old task has, its rounds, check, state and receipts, is kept
  *   for a detached HEAD, which names no task, keeps the checkout's task and
  *   lets work go on there until HEAD is on a branch again
  *
@@ -126,13 +133,19 @@ const kept = (task) => ({ key: task.key, issue: task.issue ?? null, feature: tas
 export const headTask = (ctx) => (ctx.branch ? kept(taskFor(ctx)) : null)
 
 /**
- * What HEAD names against the record: `{ to }`, the task the checkout would
- * move to, or `{ to: null }` for a detached HEAD a person has not let work
- * go on with, or `null` when HEAD names the checkout's task. A branch named
- * again for the same issue is the same task: tasks are told apart by `key`.
+ * What a change would be filed under against the record: `{ to, line }`, the
+ * task the checkout would move to, and whether a `HARNESS-TASK` line named
+ * it; or `{ to: null }` for a detached HEAD a person has not let work go on
+ * with; or `null` when the change is the checkout's task's. `head` is HEAD's
+ * task (`headTask()`), and `named` the task the line of the agent making the
+ * change names, when it names this checkout's work, else `null`: the line
+ * names it in place of HEAD. A branch named again for the same issue is the
+ * same task: tasks are told apart by `key`.
  */
-export function changeOf(record, head) {
-  if (head) return head.key === record.task.key ? null : { to: head }
+export function changeOf(record, head, named = null) {
+  const wanted = named ? kept(named) : head
+  if (wanted && wanted.key !== record.task.key) return { to: wanted, line: Boolean(named) }
+  if (head) return null
   return record.detached ? null : { to: null }
 }
 
@@ -209,13 +222,14 @@ export function settleCheckout({ ctx, home = harnessHome(), transcriptPath = nul
 }
 
 /**
- * File the checkout `ctx` under the task HEAD names, when it has no record:
- * the first change a file tool makes to its work tree. Returns the record,
- * the one already there when another call filed it first. Nothing is filed
- * on a detached HEAD, which names no task.
+ * File the checkout `ctx` under the task HEAD names, or `task` when the line
+ * of the agent making the change names one, when it has no record: the first
+ * change made to its work tree. Returns the record, the one already there
+ * when another call filed it first. Nothing is filed on a detached HEAD with
+ * no line, which names no task.
  */
-export function pinCheckout({ ctx, home = harnessHome() }) {
-  const head = headTask(ctx)
+export function pinCheckout({ ctx, home = harnessHome(), task = null }) {
+  const head = task ? kept(task) : headTask(ctx)
   if (!head) return null
   const file = checkoutPath(home, ctx.root)
   // Filed already, as it is at most calls: no lock is taken to find that out.
@@ -280,6 +294,18 @@ export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } 
   return head && head.key === record.task.key ? head : record.task
 }
 
+/**
+ * The task work a `HARNESS-TASK` line names as `task` is filed under in the
+ * checkout `ctx`: the checkout's own when it is filed under another task, as
+ * it is until a person moves it there, else the line's. `ctx` with no `root`
+ * is no checkout, and the line's task stands.
+ */
+export function lineFiledUnder(ctx, task, options = {}) {
+  if (!ctx?.root) return task
+  const pinned = pinnedTask(ctx, options)
+  return pinned && pinned.key !== task.key ? pinned : task
+}
+
 const labelOf = (task) => taskLabel({ task: task.key, issue: task.issue ?? null, branch: task.branch ?? null })
 const roundsOf = (count) => `${count} round${count === 1 ? '' : 's'}`
 
@@ -303,12 +329,15 @@ function releasedParagraph(was, now, { limit, from, to }) {
  * names another task than the one it is filed under. `rounds` is what the
  * move releases (`releasedParagraph()`), or `null` when it is not known.
  */
-export function heldMove({ from, to, repo, root, rounds = null }) {
+export function heldMove({ from, to, repo, root, rounds = null, line = false }) {
   const was = labelOf(from)
   const now = labelOf(to)
+  const names = line
+    ? `the HARNESS-TASK line that opens the prompt or brief of the agent making this change names ${now}. An agent wrote that line, for itself or for a subagent it started, so a line does not move a checkout either`
+    : `HEAD now names ${now}: its branch was renamed, or another branch was checked out in it`
   return [
     HELD,
-    `The checkout ${tildify(root)} is filed under the task ${was} in ${repo}, and HEAD now names ${now}: its branch was renamed, or another branch was checked out in it. A checkout's task is what its round limit, its check, its state and its receipts are kept under, so a new name does not start them over. Until a person moves the checkout, its work stays ${was}'s.`,
+    `The checkout ${tildify(root)} is filed under the task ${was} in ${repo}, and ${names}. A checkout's task is what its round limit, its check, its state and its receipts are kept under, so a new name does not start them over. Until a person moves the checkout, its work stays ${was}'s.`,
     ...(rounds ? [releasedParagraph(was, now, rounds)] : []),
     `Approve and the change goes ahead, and the checkout is filed under ${now} from now on. What ${was} has, its rounds, its check, its state and its receipts, is kept as it is. Decline, or leave it unanswered in a run with nobody there, and nothing is changed: the checkout stays ${was}'s, and its next change is asked about again.`,
     TO_AN_AGENT,

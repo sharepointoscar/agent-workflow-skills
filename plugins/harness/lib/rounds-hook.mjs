@@ -10,7 +10,7 @@
  */
 
 import { join } from 'node:path'
-import { changeOf, checkoutsDir, deniedCheckoutWrite, headTask, heldDetached, heldMove, holdCheckout, pinCheckout, settleCheckout } from './checkout.mjs'
+import { changeOf, checkoutsDir, deniedCheckoutWrite, headTask, heldDetached, heldMove, holdCheckout, pinCheckout, realRoot, settleCheckout } from './checkout.mjs'
 import { writesOf } from './check-evidence.mjs'
 import { commandInto, fileToolInto, shown } from './check-hold.mjs'
 import { repoContext } from './git.mjs'
@@ -102,22 +102,37 @@ function spellsWriteInto(line, cwd, ctx) {
 }
 
 /**
- * For a change about to be made to the work tree of the checkout the agent
- * works in: the checkout filed under HEAD's task when it has no record yet,
- * and nothing more; or, for a file tool, when HEAD names another task than
- * the record, the change kept as held for a person, as `{ from, to, repo,
- * root, ctx }` (`to` is `null` for a detached HEAD). `null` when nothing is
- * held. A shell command is never held here: what it changed is counted when
- * the turn ends. One that spells out a write into the work tree files a
- * checkout with no record, as a file tool's change does, and one that only
- * reads, such as `git status`, files nothing. `known` is the checkout of
- * `cwd` when the caller has read it already.
+ * The task the `HARNESS-TASK` line of the agent of `place` names, when the
+ * line names the work of the checkout `ctx` the agent works in, else `null`.
+ * A line for a branch that is not checked out there names no work of it.
  */
-function checkoutChange(call, args, cwd, home, known = null) {
-  const ctx = known ?? repoContext(cwd)
+function lineHere(place, ctx) {
+  if (!place?.line || !place.lineTask || !place.ctx.root || place.ctx.left) return null
+  return realRoot(place.ctx.root) === realRoot(ctx.root) ? place.lineTask : null
+}
+
+/**
+ * For a change about to be made to the work tree of the checkout the agent
+ * works in: the checkout filed under its task when it has no record yet, and
+ * nothing more; or, for a file tool, when that task is another than the
+ * record's, the change kept as held for a person, as `{ from, to, line,
+ * repo, root, ctx }` (`to` is `null` for a detached HEAD). `null` when
+ * nothing is held. The change's task is the one the agent's `HARNESS-TASK`
+ * line names when it names this checkout's work, else HEAD's.
+ *
+ * A shell command is never held here: what it changed is counted when the
+ * turn ends. One that spells out a write into the work tree files a
+ * checkout with no record, as a file tool's change does, and one that only
+ * reads, such as `git status`, files nothing. `place` is the agent's
+ * (`placeIn()`), or `null`.
+ */
+function checkoutChange(call, args, cwd, home, place) {
+  // Named by its directory, the place is the checkout the agent works in, so git is not asked about it twice.
+  const ctx = place && place.line === null ? place.ctx : repoContext(cwd)
   if (!ctx?.root) return null
+  const named = lineHere(place, ctx)
   if (call.tool === 'Bash') {
-    if (spellsWriteInto(args.command, cwd, ctx)) pinCheckout({ ctx, home })
+    if (spellsWriteInto(args.command, cwd, ctx)) pinCheckout({ ctx, home, task: named })
     return null
   }
   if (fileToolInto(call.tool, args, cwd, ctx.root) === null) return null
@@ -128,23 +143,24 @@ function checkoutChange(call, args, cwd, home, known = null) {
     onUnreadable: (error, path) => logError('rounds', error, { file: path, note: 'the record of the checkout was taken as none, and is written over now' }),
   })
   if (!record) {
-    pinCheckout({ ctx, home })
+    pinCheckout({ ctx, home, task: named })
     return null
   }
-  const change = changeOf(record, headTask(ctx))
+  const change = changeOf(record, headTask(ctx), named)
   if (!change) return null
   if (call.tool_use_id) holdCheckout(file, call, change.to)
-  return { from: record.task, to: change.to, repo: ctx.name, root: ctx.root, ctx }
+  return { from: record.task, to: change.to, line: change.line ?? false, repo: ctx.name, root: ctx.root, ctx }
 }
 
 /**
  * A checkout with no record is filed under its task once the rounds hook has
  * counted a change to its work, however the change was made: a builder that
  * uses only commands that do not spell out what they write is kept to its
- * task from then on too.
+ * task from then on too. A line for a branch that is not checked out there
+ * files nothing.
  */
 function fileCounted(place, found, home) {
-  if (place.line === null && found?.record.rounds.length) pinCheckout({ ctx: place.ctx, home })
+  if (found?.record.rounds.length && place.ctx.root && !place.ctx.left) pinCheckout({ ctx: place.ctx, home, task: place.line ? place.lineTask : null })
 }
 
 /**
@@ -165,8 +181,7 @@ function beforeCall(input, root) {
   const toolUseId = textOf(input.tool_use_id)
   const call = { tool_use_id: toolUseId, tool, session_id: textOf(input.session_id), agent_id: textOf(input.agent_id), transcript_path: textOf(input.transcript_path) }
   const place = placeIn(input)
-  // Named by its directory, the place is the checkout the agent works in, so git is not asked about it twice.
-  const moved = checkoutChange(call, args, cwd, home, place && place.line === null ? place.ctx : null)
+  const moved = checkoutChange(call, args, cwd, home, place)
   // A checkout moving to another task is the person's to allow before anything is counted for either task.
   if (moved?.to) return askToolCall(heldMove({ ...moved, rounds: releasedBy(moved.ctx, moved.from, moved.to, input, root) }))
 

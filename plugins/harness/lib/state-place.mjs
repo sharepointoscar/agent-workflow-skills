@@ -6,10 +6,12 @@
  * names it first: the first line of a subagent's own brief, else, for a
  * subagent with no line of its own that works where its session does, the
  * first line of the session's first prompt, which is also the line of the
- * session's own agent. With no line, the checkout the agent works in names
- * it: the task its record says it is filed under (`lib/checkout.mjs`),
- * whatever its branch is called now, else the issue its branch is named for,
- * else the feature number, else the branch itself. A directory outside any
+ * session's own agent. A line does not win over the record of the checkout
+ * it names, though: work it names in a checkout filed under another task is
+ * that task's, until a person moves the checkout (`lib/checkout.mjs`). With
+ * no line, the checkout the agent works in names it: the task its record
+ * says it is filed under, whatever its branch is called now, else the issue
+ * its branch is named for, else the feature number, else the branch itself. A directory outside any
  * repository, and a detached HEAD in a checkout with no record, name no
  * task, so nothing is filed for them without a line.
  *
@@ -17,7 +19,7 @@
  */
 
 import { join } from 'node:path'
-import { pinnedTask } from './checkout.mjs'
+import { lineFiledUnder, pinnedTask } from './checkout.mjs'
 import { repoContext, workTreeOf } from './git.mjs'
 import { firstPromptOf } from './receipt.mjs'
 import { byLine as filedByLine, withHost } from './receipt-place.mjs'
@@ -85,6 +87,15 @@ export function byLine(line, dirs) {
   return withHost(filedByLine(line, dirs), [], 'state')
 }
 
+/**
+ * The place a line named, `{ ctx, task, line, lineTask }`: `task` is the one
+ * the record of its checkout is filed under when that is another, and
+ * `lineTask` the line's own.
+ */
+function lined(place, transcriptPath) {
+  return { ...place, task: lineFiledUnder(place.ctx, place.task, { transcriptPath }), lineTask: place.task }
+}
+
 /** The sentence said when nothing names a task, for an agent `outside` any repository or on a `detached` HEAD. */
 function noPlace(reason, malformed, outcome) {
   const where = reason === 'outside' ? 'This agent is not working inside a git repository and' : 'HEAD is on no branch (a detached HEAD) and'
@@ -98,7 +109,8 @@ function noPlace(reason, malformed, outcome) {
 /**
  * The repository and task of an agent: `{ ctx, task, line }`, `line` being
  * the `HARNESS-TASK` line that named the task, or `null` when its directory
- * did. `cwd` is where the agent works, `transcriptPath` its session's
+ * did; a place a line named also has `lineTask`, the task the line names
+ * (`lined()`). `cwd` is where the agent works, `transcriptPath` its session's
  * transcript, `agentId` the subagent's id, `null` for the session's own
  * agent. A line that starts with `HARNESS-TASK` and is in neither form is
  * passed over, as the receipt passes over it.
@@ -110,13 +122,13 @@ export function placeOf({ cwd, transcriptPath = null, agentId = null }, outcome)
   const { session, own } = promptsOf(transcriptPath, agentId)
   const first = parseTaskLine(agentId ? own.text : session.text)
   const malformed = first?.malformed ?? null
-  if (first && !malformed) return byLine(first, [cwd, (agentId ? own : session).cwd])
+  if (first && !malformed) return lined(byLine(first, [cwd, (agentId ? own : session).cwd]), transcriptPath)
 
   if (agentId) {
     // No line of its own: one that works where its session does is filed under the session's line, as its receipt is.
     const sessions = parseTaskLine(session.text)
     const here = workTreeOf(cwd)
-    if (sessions && !sessions.malformed && here && here === workTreeOf(session.cwd)) return byLine(sessions, [cwd, session.cwd])
+    if (sessions && !sessions.malformed && here && here === workTreeOf(session.cwd)) return lined(byLine(sessions, [cwd, session.cwd]), transcriptPath)
   }
 
   const ctx = repoContext(cwd)
