@@ -17,7 +17,7 @@
 
 import { DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, noteTranscript, quoted, readCheck } from './check.mjs'
 import { checksSummary, evaluate, sameAgent } from './check-state.mjs'
-import { harnessHome } from './home.mjs'
+import { harnessHome, logError } from './home.mjs'
 import { checkLessonsSaid, lessonsForNaming } from './lesson.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
@@ -131,7 +131,7 @@ export function stopFinding(input) {
   const missing = evaluation.missing.map((item) => item.text)
   if (!missing.length) {
     // A check a lesson points at is named with the lesson, so the refusal says which failure it is there to stop (#15).
-    const lessons = lessonsForNaming()
+    const lessons = lessonsToName()
     const lessonsOf = (id) => checkLessonsSaid(lessons, ctx.name, task.key, id)
     for (const check of evaluation.checks.filter((each) => each.result === 'fail')) {
       const lesson = lessonsOf(check.id)
@@ -145,6 +145,21 @@ export function stopFinding(input) {
     }
   }
   return missing.length ? finding(claim, label, ctx.name, evaluation.state, missing) : null
+}
+
+/**
+ * The lessons a turn sent back names, or none. Naming a lesson never stops a
+ * turn being sent back: the Stop hook lets a turn end when it breaks, so
+ * whatever goes wrong in reading the lessons is caught here, the reason goes
+ * to the error log, and the turn is sent back without them.
+ */
+function lessonsToName() {
+  try {
+    return lessonsForNaming()
+  } catch (error) {
+    logError('check', error, { note: 'a turn was sent back without naming its lessons' })
+    return []
+  }
 }
 
 function finding(claim, label, repo, state, missing) {
