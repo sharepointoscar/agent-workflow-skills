@@ -2433,10 +2433,20 @@ you add one, or installed copies stay on the old version.
 node --test plugins/harness/test/*.test.mjs
 ```
 
-They need only `node`, `git` and `ps`. Nothing is mocked: each test makes real repositories in a temporary
+They need only `node`, `git` and `ps`. Nothing is mocked, but for the one test-only fault injector
+below: each test makes real repositories in a temporary
 directory, runs the real hook and command as child processes, and points `HOME` and `HARNESS_HOME`
 inside that directory, so your own home is never read or written. The `gh` the tests see is a
 stand-in that records what it was asked, which is how they prove nothing is posted unasked.
+
+The one exception is a test-only fault injector, `test/helpers/lessons-fault.mjs`.
+Only the three `test/lessons-fault-*.test.mjs` tests use it. They prove the fail-closed catches: a
+banned command is still refused, a turn that reports an unproved task verified is still sent back, and
+a task-graph refusal still holds when naming the lessons behind them fails. No input makes
+`lessonsForNaming` throw, so the injector loads a module with `--import`, through `NODE_OPTIONS` in
+the test's sandbox, that swaps `lib/lesson.mjs` for a copy whose `lessonsForNaming` throws. No
+plugin code reads a variable for it, and the loader is written to a temporary folder, so it is never
+installed with the plugin.
 
 ## Upgrading from the old layout
 
