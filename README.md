@@ -301,7 +301,8 @@ an agent running as you can change either:
 - `COMMIT` is the full 40-character hash of the `main` commit you approved. Read `COMMIT` on GitHub
   yourself, not from a terminal, a file or the output of anything an agent can write to. The clone
   is checked out at that commit, and the plugin is copied only when the clone is at exactly that
-  hash: a short hash or a branch name copies nothing.
+  hash and the commit holds `plugins/harness`: a short hash, a branch name or a commit from before
+  the harness copies nothing.
 - `NODE` is the Node.js release the harness runs on, and `ARCH` this machine's, worked out from
   `uname`. The archive is checked against its line in that release's `SHASUMS256.txt`, and only its
   `bin/node` is taken out, and only when it matches.
@@ -330,7 +331,7 @@ sudo /bin/rm -Rf "$SRC"
 sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
 sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
 sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
-if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" = "$COMMIT" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; fi
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" != "$COMMIT" ]; then echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; elif [ -d "$SRC/code/plugins/harness" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: $COMMIT has no plugins/harness, so the plugin was not copied"; fi
 sudo /usr/bin/tee "$ROOT/.claude-plugin/marketplace.json" >/dev/null <<'EOF'
 { "name": "harness-managed", "owner": { "name": "root" }, "description": "The harness plugin, installed by root so that an agent cannot switch it off.", "plugins": [ { "name": "harness", "source": "./plugins/harness" } ] }
 EOF
@@ -345,13 +346,14 @@ sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name
 sudo /bin/rm -Rf "$SRC"
 ```
 
-A clone that is not at `COMMIT` prints `STOP` and copies nothing, so the version line finds no
-Node.js to run. An archive that does not match its line prints `FAILED`, one with no line prints
-that no checksum line was found, and either way no Node.js is put in place. The line that checks the
-archive must print `OK`, and the version line the Node.js version (`v22…`). Do not go on until both
-do: without the plugin the drop-in below switches on nothing, and the gates hook is registered to
-fail closed, so once the drop-in is in place a `runtime/node` that cannot start refuses every Bash
-command and every file write. Then write the drop-in, which switches the harness on:
+A clone that is not at `COMMIT`, or a `COMMIT` with no `plugins/harness`, prints `STOP` and copies
+nothing, so the version line finds no Node.js to run. An archive that does not match its line
+prints `FAILED`, one with no line prints that no checksum line was found, and either way no Node.js
+is put in place. The line that checks the archive must print `OK`, and the version line the Node.js
+version (`v22…`). Do not go on until both do: without the plugin the drop-in below switches on
+nothing, and the gates hook is registered to fail closed, so once the drop-in is in place a
+`runtime/node` that cannot start refuses every Bash command and every file write. Then write the
+drop-in, which switches the harness on:
 
 ```bash
 sudo /usr/bin/tee "$SETTINGS/50-harness.json" >/dev/null <<EOF
@@ -376,9 +378,9 @@ Remove the lock as below, and do not rely on it until that is solved.
 yourself, and run these with `ROOT`, `SRC` and `SETTINGS` set as above. To move to another Node.js
 release, set `NODE` to it, as nodejs.org/dist names it (`v22.…`); its archive is checked against
 that release's own `SHASUMS256.txt`. The old plugin folder is removed only once the clone is at
-`COMMIT`, so a refused update leaves the plugin that was there, and a new one leaves behind no file
-the commit no longer has. The same `STOP`, `OK` and version lines apply. Then start a new session
-and run the `claude plugin list --json` check again.
+`COMMIT` and holds `plugins/harness`, so a refused update leaves the plugin that was there, and a
+new one leaves behind no file the commit no longer has. The same `STOP`, `OK` and version lines
+apply. Then start a new session and run the `claude plugin list --json` check again.
 
 ```bash
 COMMIT=""   # the full 40-character hash of the main commit you approved, as you read it on GitHub
@@ -388,7 +390,7 @@ sudo /bin/rm -Rf "$SRC"
 sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
 sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
 sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
-if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" = "$COMMIT" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; fi
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" != "$COMMIT" ]; then echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; elif [ -d "$SRC/code/plugins/harness" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: $COMMIT has no plugins/harness, so the plugin was not copied"; fi
 sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/SHASUMS256.txt" "https://nodejs.org/dist/$NODE/SHASUMS256.txt"
 sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/node-$NODE-$ARCH.tar.gz" "https://nodejs.org/dist/$NODE/node-$NODE-$ARCH.tar.gz"
 sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
