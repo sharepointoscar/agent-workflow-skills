@@ -2280,8 +2280,15 @@ it, and a lesson that names it is refused.
 one line for each lesson that points at the rule: ``Lesson `lesson-1` (staging files nobody named):
 "<the failure>"``. A turn sent back because an acceptance check has no pass names the lesson beside
 the check: ``"empty-basket" (no agent has recorded a result for it; lesson `lesson-1` requires
-it: "<the failure>")``. A lessons file that cannot be read never stops a refusal; the reason goes to
-the error log.
+it: "<the failure>")``.
+A pass the task graph refuses for want of the `verified` or `second-opinion` gate of the task's
+label, a declaration refused because two of its tasks can own one file, and a start refused because
+a running task of another graph owns one of the task's files name the lesson in the refusal:
+``Lesson `lesson-1` requires it: "<the failure>".`` Only a lesson about that gate of that label, or
+about `never-shared`, is named: a lesson about the gate of `data` is not named when a `security`
+task is refused. Any fault in naming the lessons never stops a refusal: a lessons file that cannot
+be read, or anything else that goes wrong there, leaves the lessons out, and the reason goes to the
+error log.
 
 **Guidance only.** A lesson with no artifact, or whose entry is in a loaded instruction file other
 than the global rules, stops nothing. Only a person accepts it: the record call is held at Claude
@@ -2303,8 +2310,9 @@ own terminal. Reading it is not refused.
 
 **Things that look wrong and aren't.**
 
-- A lesson against a gate of the task graph is accepted, but the graph's own refusal does not name
-  it yet. Refusals by a mechanical rule and by an acceptance check do.
+- An edit refused because a running task owns its file names no lesson about `never-shared`. The
+  edit hook holds that file for the task; the declaration and the start that would let two tasks
+  own it are what name the lesson.
 - A lesson about a check is tied to the task it was recorded in: the check of one issue is not the
   check of the next.
 - A lesson about a check, listed by an agent not working in that task's checkout, reads as stopped
