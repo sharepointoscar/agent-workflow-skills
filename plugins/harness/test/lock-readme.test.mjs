@@ -7,8 +7,9 @@
  * lock it. A test cannot run `sudo`, so this holds the commands to what the
  * harness checks: the marketplace and the drop-in they write are the ones
  * `lib/lock.mjs` asks for, at the places it looks, in the order that never
- * leaves every call refused, and each program run as root is named by its
- * full path.
+ * leaves every call refused, each program run as root is named by its full
+ * path, and nothing run as root follows a link, since the checkout it copies
+ * is the person's own and an agent could have left one there.
  */
 
 import { test } from 'node:test'
@@ -44,6 +45,8 @@ function heredoc(text, ending) {
 const LOCK = section('### Locking the harness')
 const SCRIPT = blocks(LOCK, 'bash').join('\n')
 const ROOT = { darwin: '/Library/Application Support/ClaudeCode/harness-marketplace', linux: '/opt/claude-harness-marketplace' }
+/** How `runtime/run` and `runtime/node` get their exec bit: through find, on regular files only. */
+const EXEC_BITS = 'sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \\( -name run -o -name node \\) -exec /bin/chmod 755 {} +'
 
 test('the README locks the harness under "The harness plugin", in the folders the harness checks', () => {
   assert.ok(section('## The harness plugin').includes('### Locking the harness'))
@@ -84,7 +87,7 @@ test('the README installs in the order that never leaves every call refused, and
   }
   assert.ok(at('sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"') < at('"$ROOT/plugins/harness/runtime/node" --version'))
   assert.ok(at('"$ROOT/plugins/harness/runtime/node" --version') < at(`sudo /usr/bin/tee "$SETTINGS/${DROP_IN_NAME}"`), 'the copied Node.js is seen to start before the drop-in switches the plugin on')
-  assert.ok(at('sudo /bin/chmod 755 "$ROOT/plugins/harness/runtime/run" "$ROOT/plugins/harness/runtime/node"') < at(`sudo /usr/bin/tee "$SETTINGS/${DROP_IN_NAME}"`))
+  assert.ok(at(EXEC_BITS) < at(`sudo /usr/bin/tee "$SETTINGS/${DROP_IN_NAME}"`))
   const lines = SCRIPT.split('\n')
   const removed = (line) => {
     const i = lines.indexOf(line)
@@ -98,7 +101,31 @@ test('every program the README runs as root is named by its full path, and nothi
   const sudos = [...SCRIPT.matchAll(/sudo (\S+)/g)].map((match) => match[1])
   assert.ok(sudos.length >= 10)
   for (const program of sudos) assert.match(program, /^\/(usr\/)?(s?bin)\/[a-z]+$/, `sudo ${program}`)
-  for (const line of SCRIPT.split('\n').filter((line) => line.includes('find '))) assert.match(line, /-exec \/bin\/chmod /, 'what find runs as root is named too')
+  const execs = [...SCRIPT.matchAll(/-exec (\S+)/g)].map((match) => match[1])
+  assert.ok(execs.length >= 4)
+  for (const program of execs) assert.match(program, /^\/(usr\/)?(s?bin)\/[a-z]+$/, `what find runs as root is named too: ${program}`)
+})
+
+test('nothing the README runs as root follows a link the checkout could hold', () => {
+  const lines = SCRIPT.split('\n')
+  const asRoot = lines.filter((line) => line.startsWith('sudo '))
+  // The copy keeps a link as a link: `-P` is "No symbolic links are followed" (macOS) and "never follow symbolic links in SOURCE" (GNU).
+  const copies = asRoot.filter((line) => line.includes(' plugins/harness '))
+  assert.ok(copies.length >= 2, 'the plugin is copied when locking and when updating')
+  for (const line of copies) assert.match(line, /^sudo \/bin\/cp -RP plugins\/harness "\$ROOT\/plugins\/"$/, line)
+  // Owners and modes are set through find, which never follows a link, and only on folders and regular files.
+  for (const line of asRoot.filter((line) => /\/(chown|chmod) /.test(line) && line.includes('$ROOT'))) {
+    assert.match(line, /^sudo \/usr\/bin\/find "\$ROOT[^"]*" (-type d|-type f) /, `set through find: ${line}`)
+  }
+  for (const program of ['/usr/sbin/chown', '/bin/chmod']) assert.ok(asRoot.some((line) => line.includes(`-exec ${program} `)), program)
+  // A runtime/node already there, a link perhaps, is removed before Node.js is copied in, so the copy writes a file of its own.
+  const node = 'sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"'
+  const at = lines.flatMap((line, i) => (line === node ? [i] : []))
+  assert.equal(at.length, 2, 'Node.js is copied when locking and when updating')
+  for (const i of at) assert.equal(lines[i - 1], 'sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"', 'the line before the copy of Node.js')
+  assert.equal(lines.filter((line) => line === EXEC_BITS).length, 2, 'the two scripts get their exec bit when locking and when updating')
+  const text = LOCK.replace(/\s+/g, ' ')
+  assert.ok(text.includes('No command run as root follows a link'), 'the README says why')
 })
 
 test('the README ends the install by checking where Claude Code reads the plugin from, and says to stop on a copy under the home folder', () => {
