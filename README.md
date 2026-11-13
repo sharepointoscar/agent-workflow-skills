@@ -644,9 +644,10 @@ case to 600. When `gh` cannot answer, the entry is recorded all the same and the
 title is not known and why; it is not asked again. A record written before titles were kept asks
 once, at its next record. Later records, `show` and a starting session ask GitHub nothing.
 
-**Recording.** The agent calls a tool. The plugin ships two tool servers, both declared in its
-manifest under `mcpServers`: `servers/state.mjs` for the state, and `servers/check.mjs` for the
-check of a task (see [Proof of done](#proof-of-done)). This part is about the first; Claude Code starts it with the session, and one server
+**Recording.** The agent calls a tool. The plugin ships three tool servers, all declared in its
+manifest under `mcpServers`: `servers/state.mjs` for the state, `servers/check.mjs` for the
+check of a task (see [Proof of done](#proof-of-done)), and `servers/graph.mjs` for the task graph
+(see [The task graph](#the-task-graph)). This part is about the first; Claude Code starts it with the session, and one server
 answers the session and every subagent. It is written by hand with no dependencies: JSON-RPC 2.0
 over stdin and stdout, one message per line (`initialize`, `tools/list`, `tools/call`).
 
@@ -1833,8 +1834,8 @@ codes from the transcripts of the session and its subagents, and never takes a s
 evidence.
 
 **The check is written before the work.** An agent declares it with one tool call,
-`mcp__plugin_harness_check__declare`, to `servers/check.mjs`, the second of the two tool servers
-the plugin ships (the first keeps the state of a task):
+`mcp__plugin_harness_check__declare`, to `servers/check.mjs`, the second of the three tool servers
+the plugin ships (the first keeps the state of a task, the third its task graph):
 
 | Argument | What it is |
 |---|---|
