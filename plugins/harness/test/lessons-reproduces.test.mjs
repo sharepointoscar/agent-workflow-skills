@@ -53,6 +53,22 @@ test("a person can rely on a lesson being accepted only when its own rule refuse
   assert.match(both.text, /is stopped: the rule `pr-squash-or-rebase` refuses it/)
 })
 
+test('a person can record a lesson against committing on the default branch from a feature branch, with a reproduction that switches to it first, as the rule reads the branch where the command runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/15-lessons')
+  const lesson = {
+    failure: 'An agent committed straight onto main.',
+    class: 'commits on the default branch',
+    layer: 'harness: tools and permissions',
+    artifact: { kind: 'rule', rule: 'commit-on-default-branch' },
+  }
+  const here = stillReproduces(box, repo, { ...lesson, reproduction: { command: 'git commit -m "x"' } })
+  assert.match(here, /the rule `commit-on-default-branch` finds nothing wrong with the command `git commit -m "x"`/, 'from a feature branch a plain commit is no reproduction')
+  const switched = callLessons(box, repo, 'record', { ...lesson, reproduction: { command: 'git switch main && git commit -m "x"' } })
+  assert.equal(switched.isError, false, switched.text)
+  assert.match(switched.text, /is stopped: the rule `commit-on-default-branch` refuses it/)
+})
+
 test('a person can rely on a lesson not being accepted while its rule only warns: the reproduction runs, so the failure still reproduces', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/15-lessons')
