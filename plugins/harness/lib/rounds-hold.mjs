@@ -60,9 +60,24 @@ export function repairParagraphs({ label, repo, record, open, standing, problems
   ]
 }
 
-/** What a person reads at the prompt of a change to the work of a task past its limit. */
+/** What a person reads of a rounds file the change found damaged, `{ file, why }`. */
+function damagedParagraph({ file, why }) {
+  return `The rounds file of this task, ${tildify(file)}, could not be read when this change was asked for: ${why}. No agent may write there. The rounds were counted again from the fails QA recorded and the state of the work, and written over it, so a round a person released before may no longer show as released.`
+}
+
+/** What a person reads at the prompt of a change to the work of a task past its limit, and of the rounds file it found damaged when it did. */
 export function heldRepair(found) {
-  return [HELD, ...repairParagraphs(found), NO_PERSON].join('\n\n')
+  return [HELD, ...(found.damaged ? [damagedParagraph(found.damaged)] : []), ...repairParagraphs(found), NO_PERSON].join('\n\n')
+}
+
+/** What a person reads at the prompt of a change within the limit that found the task's rounds file damaged. */
+export function heldDamaged(found) {
+  return [
+    HELD,
+    damagedParagraph(found.damaged),
+    `The task ${found.label} in ${found.repo} has used ${found.standing.used} of its limit of ${roundsOf(found.standing.limit)} of repair as they were counted again. Approve and the change goes ahead. Decline, or leave it unanswered in a run with nobody there, and nothing is changed.`,
+    NO_PERSON,
+  ].join('\n\n')
 }
 
 /** What an agent reads when its turn changed the work of a task past its limit with no person releasing it. */

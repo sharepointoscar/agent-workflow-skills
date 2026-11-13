@@ -10,14 +10,14 @@
  */
 
 import { join } from 'node:path'
-import { changeOf, checkoutsDir, deniedCheckoutWrite, headTask, heldDetached, heldMove, holdCheckout, pinCheckout, realRoot, settleCheckout } from './checkout.mjs'
+import { changeOf, checkoutsDir, deniedCheckoutWrite, headTask, heldDetached, heldMove, heldUnreadable, holdCheckout, pinCheckout, realRoot, sentBackUnreadable, settleCheckout, toldPersonUnreadable, unreadableCheckout } from './checkout.mjs'
 import { writesOf } from './check-evidence.mjs'
 import { commandInto, fileToolInto, shown } from './check-hold.mjs'
 import { repoContext } from './git.mjs'
 import { harnessHome, logError } from './home.mjs'
 import { askToolCall, denyToolCall, guard, pass, sendBack, tellPerson } from './hook.mjs'
 import { readRootFile } from './gates/root-settings.mjs'
-import { deniedRoundsWrite, heldRepair, sentBackRounds, toldPersonRounds } from './rounds-hold.mjs'
+import { deniedRoundsWrite, heldDamaged, heldRepair, sentBackRounds, toldPersonRounds } from './rounds-hold.mjs'
 import { UnreadableRounds, roundsDir, roundsLimit, roundsResult, settleRounds } from './rounds.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { taskLabel } from './state.mjs'
@@ -36,19 +36,28 @@ function placeIn(input) {
   }
 }
 
-/** The task's rounds brought up to date, with what the words about them need. `root` reads the root-owned settings file. */
+/**
+ * The task's rounds brought up to date, with what the words about them
+ * need: `damaged` is `{ file, why }` when the rounds file could not be read
+ * and was counted again, else `null`. `root` reads the root-owned settings
+ * file.
+ */
 function settled(place, input, root, hold = null) {
   const { ctx, task } = place
+  let damaged = null
   const found = settleRounds({
     ctx,
     task,
     transcriptPath: textOf(input.transcript_path),
     root: root(),
     hold,
-    onUnreadable: (error, file) => logError('rounds', error, { file, note: 'the rounds were counted again from the check, and written over it' }),
+    onUnreadable: (error, file) => {
+      damaged = { file, why: error.message }
+      logError('rounds', error, { file, note: 'the rounds were counted again from the check, and written over it' })
+    },
   })
   if (!found) return null
-  return { ...found, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), repo: ctx.name }
+  return { ...found, damaged, label: taskLabel({ task: task.key, issue: task.issue, branch: task.branch }), repo: ctx.name }
 }
 
 /**
@@ -125,6 +134,9 @@ function lineHere(place, ctx) {
  * checkout with no record, as a file tool's change does, and one that only
  * reads, such as `git status`, files nothing. `place` is the agent's
  * (`placeIn()`), or `null`.
+ *
+ * A record that cannot be read is never written over: a file tool's change
+ * is then held as `{ unreadable: { file, why, repo, root } }`, naming it.
  */
 function checkoutChange(call, args, cwd, home, place) {
   // Named by its directory, the place is the checkout the agent works in, so git is not asked about it twice.
@@ -136,12 +148,17 @@ function checkoutChange(call, args, cwd, home, place) {
     return null
   }
   if (fileToolInto(call.tool, args, cwd, ctx.root) === null) return null
+  let unreadable = null
   const { file, record } = settleCheckout({
     ctx,
     home,
     transcriptPath: call.transcript_path,
-    onUnreadable: (error, path) => logError('rounds', error, { file: path, note: 'the record of the checkout was taken as none, and is written over now' }),
+    onUnreadable: (error, path) => {
+      unreadable = { file: path, why: error.message, repo: ctx.name, root: ctx.root }
+      logError('rounds', error, { file: path, note: 'the change was held for a person, and the file is left as it is' })
+    },
   })
+  if (unreadable) return { unreadable }
   if (!record) {
     pinCheckout({ ctx, home, task: named })
     return null
@@ -182,6 +199,8 @@ function beforeCall(input, root) {
   const call = { tool_use_id: toolUseId, tool, session_id: textOf(input.session_id), agent_id: textOf(input.agent_id), transcript_path: textOf(input.transcript_path) }
   const place = placeIn(input)
   const moved = checkoutChange(call, args, cwd, home, place)
+  // A record that cannot be read names no task: nothing is counted for any until a person has seen it.
+  if (moved?.unreadable) return askToolCall(heldUnreadable(moved.unreadable))
   // A checkout moving to another task is the person's to allow before anything is counted for either task.
   if (moved?.to) return askToolCall(heldMove({ ...moved, rounds: releasedBy(moved.ctx, moved.from, moved.to, input, root) }))
 
@@ -190,13 +209,25 @@ function beforeCall(input, root) {
   if (place) fileCounted(place, found, home)
   const repair = intoWork && found?.standing.held ? logged(found) : null
   if (moved) return askToolCall(heldDetached({ task: moved.from, repo: moved.repo, root: moved.root, repair }))
-  return repair ? askToolCall(heldRepair(repair)) : pass()
+  if (repair) return askToolCall(heldRepair(repair))
+  // A rounds file that could not be read was counted again, and the change that found it is the person's to see, at any count.
+  return intoWork && found?.damaged ? askToolCall(heldDamaged(found)) : pass()
 }
 
-/** When a turn ends: send it back once when the work was changed past the limit with no person releasing the round. */
+/**
+ * When a turn ends: send it back once when the work was changed past the
+ * limit with no person releasing the round, or when the record of the
+ * checkout it ends in cannot be read, and nothing is counted for any task.
+ */
 function atStop(input, root) {
   // Claude Code reports the stop of its own helper agents as a subagent's, with no agent type. They do no work for a person.
   if (input.hook_event_name === 'SubagentStop' && !input.agent_type) return pass()
+  const here = repoContext(textOf(input.cwd) ?? process.cwd())
+  const unreadable = here?.root ? unreadableCheckout(here, harnessHome()) : null
+  if (unreadable) {
+    const words = { ...unreadable, repo: here.name, root: here.root }
+    return input.stop_hook_active === true ? tellPerson(toldPersonUnreadable(words)) : sendBack(sentBackUnreadable(words))
+  }
   const place = placeIn(input)
   const found = place ? settled(place, input, root) : null
   if (place) fileCounted(place, found, harnessHome())

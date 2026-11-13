@@ -50,7 +50,12 @@
  *                can be read from them later
  *
  * No agent may write into the folder (`lib/rounds-hook.mjs`), and no tool
- * takes the record or a checkout's task as an argument.
+ * takes the record or a checkout's task as an argument. A record that is
+ * there and cannot be read is never taken as none and written over: that
+ * would file the checkout under whatever HEAD is called now. Every change a
+ * file tool makes to its work tree is held for a person, naming the file,
+ * and a turn that ends there is sent back once (`lib/rounds-hook.mjs`),
+ * until a person puts the file right or removes it.
  */
 
 import { readFileSync, realpathSync } from 'node:fs'
@@ -187,8 +192,7 @@ const transcriptsOf = (record, transcriptPath) => [...record.transcripts, ...(tr
  * The record of the checkout `ctx`, brought up to date and written when it
  * changed: `{ file, record }`, `record` being `null` when the checkout has
  * none. `onUnreadable` is told when the file is there and is not a record:
- * it is then taken as none, and written over the next time the checkout is
- * filed.
+ * `record` is then `null` too, and the file is left as it is.
  */
 export function settleCheckout({ ctx, home = harnessHome(), transcriptPath = null, onUnreadable = () => {} }) {
   const file = checkoutPath(home, ctx.root)
@@ -226,27 +230,27 @@ export function settleCheckout({ ctx, home = harnessHome(), transcriptPath = nul
  * of the agent making the change names one, when it has no record: the first
  * change made to its work tree. Returns the record, the one already there
  * when another call filed it first. Nothing is filed on a detached HEAD with
- * no line, which names no task.
+ * no line, which names no task, and nothing is written over a record that
+ * cannot be read: `null` is returned for both.
  */
 export function pinCheckout({ ctx, home = harnessHome(), task = null }) {
   const head = task ? kept(task) : headTask(ctx)
   if (!head) return null
   const file = checkoutPath(home, ctx.root)
-  // Filed already, as it is at most calls: no lock is taken to find that out.
-  try {
-    const there = readCheckout(file)
-    if (there) return there
-  } catch (error) {
-    if (!(error instanceof UnreadableCheckout)) throw error
-  }
-  return withLock(file, () => {
-    let there = null
+  const there = () => {
     try {
-      there = readCheckout(file)
+      return readCheckout(file) ?? false
     } catch (error) {
       if (!(error instanceof UnreadableCheckout)) throw error
+      return null
     }
-    if (there) return there
+  }
+  // Filed already, as it is at most calls: no lock is taken to find that out.
+  const found = there()
+  if (found !== false) return found
+  return withLock(file, () => {
+    const again = there()
+    if (again !== false) return again
     const now = new Date().toISOString()
     const record = { schema: SCHEMA, root: realRoot(ctx.root), repo: ctx.name, task: head, pinned_at: now, detached: false, holds: [], moves: [], transcripts: [], updated_at: now }
     writeJsonAtomic(file, record)
@@ -284,11 +288,11 @@ export function holdCheckout(file, call, to) {
  * record, for every reader of a checkout's task: the task HEAD names when it
  * is that task, so its branch is the one checked out now, else the record's.
  * `ctx` needs only `root` and `branch`. A record that cannot be read is
- * logged and taken as none.
+ * logged and taken as none here, and left as it is.
  */
 export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } = {}) {
   if (!ctx?.root) return null
-  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'the checkout was named by its branch, and the record is written over the next time it is filed' }) })
+  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'the checkout was named by its branch here, the file is left as it is, and every change to its work is held for a person until the file is put right' }) })
   if (!record) return null
   const head = headTask(ctx)
   return head && head.key === record.task.key ? head : record.task
@@ -359,6 +363,38 @@ export function heldDetached({ task, repo, root, repair = null }) {
     ...(repair ? repairParagraphs(repair) : []),
     repair ? NO_PERSON : TO_AN_AGENT,
   ].join('\n\n')
+}
+
+/** Why the record of the checkout `ctx` cannot be read, as `{ file, why }`, or `null` when it can or there is none. */
+export function unreadableCheckout(ctx, home = harnessHome()) {
+  const file = checkoutPath(home, ctx.root)
+  try {
+    readCheckout(file)
+    return null
+  } catch (error) {
+    if (error instanceof UnreadableCheckout) return { file, why: error.message }
+    throw error
+  }
+}
+
+/** What a person reads at the prompt of a change in a checkout whose record cannot be read: `why` is what is wrong with the file. */
+export function heldUnreadable({ file, why, repo, root }) {
+  return [
+    HELD,
+    `The record of which task the checkout ${tildify(root)} in ${repo} is filed under cannot be read: ${why}. It is ${tildify(file)}, where no agent may write. A checkout's task is what its round limit, its check, its state and its receipts are kept under, so the harness does not take the checkout as filed under nothing and start it over under the name of its branch.`,
+    'Approve and this one change goes ahead, and the next one is asked about again. The file is left as it is. To file the checkout again, put the file right or remove it from your own terminal: the checkout is then filed under the task HEAD names at its next change. Decline, or leave it unanswered in a run with nobody there, and nothing is changed.',
+    TO_AN_AGENT,
+  ].join('\n\n')
+}
+
+/** What an agent reads when its turn ends in a checkout whose record cannot be read. */
+export function sentBackUnreadable({ file, why, repo, root }) {
+  return `The harness cannot read the record of which task the checkout ${tildify(root)} in ${repo} is filed under: ${why}. It is ${tildify(file)}. Until a person puts it right or removes it, which task the work here belongs to is not known, so its round limit cannot be kept. Do not change, move or remove the file, and do not change the work again. End the turn saying that the record cannot be read and that it is waiting for a person.`
+}
+
+/** What a person is told when a turn sent back for a record that cannot be read ends anyway. */
+export function toldPersonUnreadable({ file, why, repo, root }) {
+  return `The record of which task the checkout ${tildify(root)} in ${repo} is filed under cannot be read: ${why}. It is ${tildify(file)}, where no agent may write. Until you put it right or remove it from your own terminal, every change a file tool makes there is held for you, and every turn that ends there is sent back once.`
 }
 
 /** The refusal of a call that would write where the record of each checkout is kept. */
