@@ -36,6 +36,23 @@ test('a person can rely on a lesson whose reproduction still succeeds not being 
   assert.match(said, /the rule `git-add-all` finds nothing wrong with the command `git add src\/total\.mjs`/)
 })
 
+test("a person can rely on a lesson being accepted only when its own rule refuses its reproduction: another rule's refusal of the same command does not count", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/15-lessons')
+  // `git add .` is refused by `git-add-all`; a lesson filed under another rule is not stopped by that refusal.
+  for (const rule of ['pr-squash-or-rebase', 'commit-on-default-branch']) {
+    const said = stillReproduces(box, repo, { ...ADD_ALL_LESSON, artifact: { kind: 'rule', rule } })
+    assert.match(said, new RegExp(`the rule \`${rule}\` finds nothing wrong with the command \`git add \\.\``), said)
+  }
+  // `gh pr merge 5 --squash` is refused by `pr-squash-or-rebase`, not by the `git-add-all` this lesson names.
+  const squash = stillReproduces(box, repo, { ...ADD_ALL_LESSON, reproduction: { command: 'gh pr merge 5 --squash' } })
+  assert.match(squash, /the rule `git-add-all` finds nothing wrong with the command `gh pr merge 5 --squash`/)
+  // A line that breaks the lesson's own rule as well is stopped by its own rule, and the lesson is accepted.
+  const both = callLessons(box, repo, 'record', { ...ADD_ALL_LESSON, artifact: { kind: 'rule', rule: 'pr-squash-or-rebase' }, reproduction: { command: 'git add . && gh pr merge 5 --squash' } })
+  assert.equal(both.isError, false, both.text)
+  assert.match(both.text, /is stopped: the rule `pr-squash-or-rebase` refuses it/)
+})
+
 test('a person can rely on a lesson not being accepted while its rule only warns: the reproduction runs, so the failure still reproduces', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/15-lessons')
