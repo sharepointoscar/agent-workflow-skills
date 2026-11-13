@@ -174,3 +174,14 @@ export function errorsOf(box, hook) {
   if (!existsSync(log)) return []
   return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.hook === hook).map((entry) => entry.error)
 }
+
+/** What the error log holds under `hook`: each entry whole, as the log keeps it. */
+export function logged(box, hook) {
+  let text
+  try {
+    text = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8')
+  } catch {
+    return []
+  }
+  return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.hook === hook)
+}

@@ -14,11 +14,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { CONTRACT, Work, agreedCheck } from './helpers/check.mjs'
 import { LESSONS_FAULT, faultLessonsNaming } from './helpers/lessons-fault.mjs'
-import { recordLesson } from './helpers/lessons.mjs'
+import { logged, recordLesson } from './helpers/lessons.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
 const VERIFIED = 'Every agreed check passed. The task is verified.'
@@ -29,17 +27,6 @@ const EMPTY_BASKET_LESSON = {
   layer: 'loop: required check',
   artifact: { kind: 'check', check: 'empty-basket' },
   reproduction: { message: VERIFIED },
-}
-
-/** What the error log holds under `hook`: each entry whole, as the log keeps it. */
-function logged(box, hook) {
-  let text
-  try {
-    text = readFileSync(join(box.harnessHome, 'logs', 'errors.log'), 'utf8')
-  } catch {
-    return []
-  }
-  return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.hook === hook)
 }
 
 test('a person can rely on a turn that reports an unproved task verified still being sent back when naming its lessons fails: the turn is sent back without them, and the reason goes to the error log', (t) => {
