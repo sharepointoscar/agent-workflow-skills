@@ -175,3 +175,18 @@ test("a person can rely on the task graph not reading a task's work in a checkou
   assert.match(shown, /#13 · "The total is shown": running/, `nothing was recorded: ${shown}`)
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
 })
+
+test("a person can trust that a running task's files are not changed from a checkout whose record cannot be read: a branch renamed for the running task's issue does not make it that task's, and the edit is refused, naming the file", (t) => {
+  const { box, dirs } = running(t, [13, 14])
+  const file = checkoutFile(box, dirs[14])
+  writeFileSync(file, DAMAGED)
+  box.git(dirs[14], 'branch', '-m', 'fix/13-take-over')
+
+  const taken = tryEdit(box, { cwd: dirs[14], tool: 'Edit', path: join(dirs[14], 'src', 'total', 'index.mjs') })
+  assert.equal(taken.status, 0, taken.stderr)
+  assert.ok(taken.denied, `a branch named for issue 13 does not make a checkout whose record cannot be read #13's: ${taken.stdout}`)
+  assert.match(taken.denied, /cannot be read/, 'it says the record cannot be read')
+  assert.ok(taken.denied.includes(basename(file)), `and names the file: ${taken.denied}`)
+  assert.match(taken.denied, /person/, `and that a person puts it right: ${taken.denied}`)
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
