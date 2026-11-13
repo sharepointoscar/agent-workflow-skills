@@ -19,7 +19,7 @@ import { claimOf } from './check-stop.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, requiredBy } from './graph-labels.mjs'
 import { NEVER_SHARED, RefusedGraph, checkNodes } from './graph.mjs'
 import { harnessHome, tildify } from './home.mjs'
-import { ACCEPTED, RefusedLesson, listed, quoted, ticked } from './lesson.mjs'
+import { ACCEPTED, RefusedLesson, SPLIT_RULE, listed, quoted, ticked } from './lesson.mjs'
 import { RULES_PATH } from './receipt.mjs'
 import { RULES } from './rules/catalog.mjs'
 import { invocations } from './rules/command.mjs'
@@ -36,8 +36,8 @@ const RUN_AGAINST = { 'git-add-all': 'command', 'commit-on-default-branch': 'com
 const NOT_REPRODUCED = { 'uncommitted-files': 'is checked against the files of a checkout, so no command or message reproduces it' }
 const RUN_SAID = { command: 'a command', message: 'the last message of a turn' }
 
-/** The one rule of the task graph that splits the work. */
-export const SPLIT_RULE = 'never-shared'
+/** The one rule of the task graph that splits the work (`lib/lesson.mjs`). */
+export { SPLIT_RULE }
 
 const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/
 

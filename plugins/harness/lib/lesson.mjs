@@ -8,7 +8,7 @@
  * an entry in a rules file. The artifact is one the plugin already has. The
  * lessons store holds no rule and refuses nothing: whatever refuses is the
  * artifact, and its refusal names the lesson (`lib/rules/verdict.mjs`,
- * `lib/check-stop.mjs`).
+ * `lib/check-stop.mjs`, `lib/graph-tools.mjs`).
  *
  * A lesson is accepted only when its constraint stops its reproduction
  * (`lib/lesson-probe.mjs`). One with no artifact is guidance only, which only
@@ -66,6 +66,9 @@ export const FILE_MAX = 1024
 export const NAME_MAX = 60
 export const NOTE_MAX = 300
 const NODES_MAX_CHARS = 8000
+
+/** The one rule of the task graph that splits the work. */
+export const SPLIT_RULE = 'never-shared'
 
 /** A lesson the harness refuses to take, with what to send instead. The tools add what was not done. */
 export class RefusedLesson extends Error {}
@@ -278,6 +281,19 @@ export function ruleLessonLines(lessons, rule) {
 export function checkLessonsSaid(lessons, repo, taskKey, id) {
   return lessons
     .filter((lesson) => lesson.artifact?.kind === 'check' && lesson.artifact.repo === repo && lesson.artifact.task === taskKey && lesson.artifact.check === id)
+    .map((lesson) => `lesson ${ticked(lesson.id)} requires it: ${quoted(lesson.failure)}`)
+    .join('; ')
+}
+
+/**
+ * What a refusal by the task graph says of the lessons that point at what
+ * refused, or `''`: `{ label, check }` names the gate of a label, `{ rule }`
+ * the rule that splits the work. Only the lesson's own gate or rule is named.
+ */
+export function graphLessonsSaid(lessons, { label, check, rule }) {
+  const own = (artifact) => (rule !== undefined ? artifact.rule === rule : artifact.rule === undefined && artifact.label === label && artifact.check === check)
+  return lessons
+    .filter((lesson) => lesson.artifact?.kind === 'graph' && own(lesson.artifact))
     .map((lesson) => `lesson ${ticked(lesson.id)} requires it: ${quoted(lesson.failure)}`)
     .join('; ')
 }
