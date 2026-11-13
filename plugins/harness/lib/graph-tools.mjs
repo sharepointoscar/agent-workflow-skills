@@ -13,8 +13,8 @@ import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DE
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
 import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
-import { checkoutFiledFor, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
-import { harnessHome, logError } from './home.mjs'
+import { checkoutSearch, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
+import { harnessHome, logError, tildify } from './home.mjs'
 import { SPLIT_RULE, graphLessonsSaid, lessonsForNaming } from './lesson.mjs'
 import { NoPlace, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
@@ -296,7 +296,7 @@ function startFor(caller, args) {
     throw new Refusal(`${name} ${why}.${artifact ? lessonsSaid(artifact) : ''} Nothing was started. ${DECLARED_IS_DATA}`)
   }
   if (at.state === 'running') refuse(`is running already, since ${lastRun(node).started.at}`)
-  if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at.changed, at.lost)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
+  if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
   if (at.state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it does not run again: a passed task is frozen, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (at.waitingFor.length) refuse(`cannot start: it waits for ${listed(at.waitingFor.map((issue) => nodeLabel(nodeIn(where.record, issue))))}, which ${has(at.waitingFor.length)} not passed`)
   // Within a graph no two tasks own the same file (`checkNodes()`); across the graphs of a repository, no two run on one.
@@ -359,9 +359,12 @@ function proofOf(where, node, refuse, transcriptPath = null) {
  * The check of the issue of `node` (#14) and where it stands now, read
  * against the checkout filed under its task, or else one filed under no
  * other task with the branch it was declared on checked out
- * (`checkoutFiledFor()`), with the transcript
+ * (`checkoutSearch()`), with the transcript
  * `transcriptPath` read besides the ones it names: `{ check, evaluation }`.
- * Calls `refuse` when there is no check or no such checkout.
+ * Calls `refuse` when there is no check or no such checkout, and when none
+ * is filed under its task while the record of a checkout of the repository
+ * cannot be read (`checkoutSearch()`): that one may be the task's, so no
+ * checkout is taken for its work by its branch.
  */
 function workOf(where, node, refuse, transcriptPath = null) {
   const issue = `issue #${node.issue}`
@@ -373,9 +376,16 @@ function workOf(where, node, refuse, transcriptPath = null) {
     refuse(`the check of ${issue} could not be read: ${error.message}`)
   }
   if (!check) refuse(`no check is declared for ${issue}. Its builder declares one with the ${CHECK_DECLARE_TOOL} tool, in the checkout of its branch, and a person agrees to it`)
-  const checkout = check.branch ? checkoutFiledFor(where.ctx.root, check.branch) : null
+  const found = check.branch ? checkoutSearch(where.ctx.root, check.branch) : null
+  if (found?.unreadable) refuse(unreadableWork(issue, check.branch, found.unreadable, where.ctx.name))
+  const checkout = found?.path ?? null
   if (!checkout) refuse(`the check of ${issue} was declared on the branch ${quoted(check.branch ?? 'none')}, and no checkout of the repository is filed under its task or has that branch checked out, so its work cannot be read`)
   return { check, evaluation: evaluate(check, { root: checkout, transcriptPath }) }
+}
+
+/** Why the work of `issue`, whose check was declared on `branch`, cannot be read while the record of the checkout `unreadable` (`checkoutSearch()`) in `repo` cannot. */
+function unreadableWork(issue, branch, { file, why, root }, repo) {
+  return `the record of which task the checkout ${tildify(root)} in ${repo} is filed under cannot be read: ${why}. It is ${tildify(file)}, where no agent may write. That checkout may be the one filed under ${issue}, so the harness does not take a checkout of the branch ${quoted(branch)} for its work instead, and the work of ${issue} cannot be read until a person puts the file right or removes it from their own terminal. Do not change, move or remove the file: tell the person`
 }
 
 /**

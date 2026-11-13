@@ -13,14 +13,33 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Work, transcriptOf } from './helpers/check.mjs'
-import { checkoutRecord } from './helpers/checkout.mjs'
+import { checkoutFile, checkoutRecord } from './helpers/checkout.mjs'
+import { worktree } from './helpers/graph.mjs'
 import { stopPayload } from './helpers/sandbox.mjs'
-import { BRANCH, atTheLimit, edit, readRounds, roundsErrors, roundsFile, shellChange, stop } from './helpers/rounds.mjs'
+import { BRANCH, atTheLimit, built, edit, readRounds, roundsErrors, roundsFile, shellChange, stop } from './helpers/rounds.mjs'
+import { STATE_HOOK, callTool, recordState, runHook } from './helpers/state-server.mjs'
 
 const PATIENT = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+const DECIDED_19 = 'Task 19 counts a round at each turn sent back'
+const DECIDED_21 = 'Task 21 keeps the total in cents'
+
+const stateFile = (box, task) => join(box.harnessHome, 'state', 'shop', `${task}.json`)
+
+/**
+ * The built task 19, with a decision recorded under it, and issue 21 worked
+ * on in a worktree of its own, with a decision of its own.
+ */
+function twoStates(t) {
+  const { box, repo, builder } = built(t)
+  recordState(box, repo, 'decision', DECIDED_19, { sessionId: builder.sessionId, transcriptPath: transcriptOf(box, builder.sessionId) })
+  const other = worktree(box, repo, 21, 'next')
+  recordState(box, other, 'decision', DECIDED_21)
+  assert.equal(checkoutRecord(box, repo)?.task.key, '19', 'the checkout is filed under task 19')
+  return { box, repo, builder, state21: readFileSync(stateFile(box, '21'), 'utf8') }
+}
 
 /** A subagent of the builder's session whose brief opens with a line naming issue 21, working in `dir` on `branch`. */
 const lined = (box, builder, dir, branch = BRANCH, agentId = 'a21b2c3d4e5f6071') =>
@@ -80,4 +99,60 @@ test('a person can start a subagent on a new issue in a fresh checkout without b
   assert.equal(first.held, null, `a fresh checkout is not held: ${first.held}`)
   assert.equal(checkoutRecord(box, other)?.task.key, '21', 'it is filed under the issue its line names')
   assert.equal(checkoutRecord(box, repo)?.task.key, '19', 'and the first checkout keeps its own')
+})
+
+test("a person can rely on a subagent briefed for another issue in a checkout filed under a task recording its state under the checkout's task: what it records goes under that task, and the other issue's state is left as it was", (t) => {
+  const { box, repo, builder, state21 } = twoStates(t)
+  const sub = lined(box, builder, repo)
+
+  const recorded = callTool(box, repo, 'record', { kind: 'decision', text: 'Round the total half up' }, { sessionId: builder.sessionId, transcriptPath: transcriptOf(box, builder.sessionId), agentId: sub.agentId, agentType: 'general-purpose', env: PATIENT })
+  assert.equal(recorded.isError, false, recorded.text)
+  assert.match(recorded.text, /issue #19\b/, `it is recorded under the task the checkout is filed under: ${recorded.text}`)
+  assert.doesNotMatch(recorded.text, /#21\b/, 'not under the issue its brief names')
+  const decisions = JSON.parse(readFileSync(stateFile(box, '19'), 'utf8')).decisions.map((entry) => entry.text)
+  assert.deepEqual(decisions, [DECIDED_19, 'Round the total half up'], 'the state of task 19 holds it')
+  assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
+
+  // The tools do read the brief's line: with no record of the checkout, the line names the task.
+  rmSync(checkoutFile(box, repo))
+  const unfiled = callTool(box, repo, 'record', { kind: 'decision', text: 'Keep the total in cents' }, { sessionId: builder.sessionId, transcriptPath: transcriptOf(box, builder.sessionId), agentId: sub.agentId, agentType: 'general-purpose', env: PATIENT })
+  assert.match(unfiled.text, /issue #21\b/, `with no record, the same subagent records under the issue its brief names: ${unfiled.text}`)
+})
+
+test("a person can rely on a subagent briefed for another issue in a checkout filed under a task being handed the state its work is recorded under: the checkout's task's state, with one line saying so, and never the other issue's", (t) => {
+  const { box, repo, builder } = twoStates(t)
+  const transcriptPath = transcriptOf(box, builder.sessionId)
+
+  const launched = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'delegate', prompt: 'HARNESS-TASK shop#21\nfix the total', subagent_type: 'general-purpose' }, tool_use_id: 'toolu_agent_line_21' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(launched.status, 0, launched.stderr)
+  const started = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', agent_id: 'a21b2c3d4e5f6071', agent_type: 'general-purpose', hook_event_name: 'SubagentStart' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(started.status, 0, started.stderr)
+  const handed = started.stdout ? JSON.parse(started.stdout).hookSpecificOutput.additionalContext : ''
+
+  assert.ok(!handed.includes(DECIDED_21), `the subagent is never handed the state of the issue its brief names: ${handed}`)
+  assert.ok(handed.includes(DECIDED_19), `it is handed the state of the task its work is recorded under: ${handed}`)
+  assert.match(handed, /^Task: issue #19 /m, 'that is task 19')
+  const [first] = handed.split('\n')
+  assert.ok(first.includes('HARNESS-TASK shop#21'), `its first line names the brief's line: ${first}`)
+  assert.match(first, /filed under issue #19\b/, `says the checkout is filed under issue #19: ${first}`)
+  assert.match(first, /recorded under issue #19\b/, `and that its work is recorded under issue #19: ${first}`)
+})
+
+test("a person can rely on a subagent briefed for another issue in a checkout whose task has no state yet still being told where its work is recorded: one line names both tasks, and it is not handed the other issue's state", (t) => {
+  const { box, repo, builder } = built(t)
+  const other = worktree(box, repo, 21, 'next')
+  recordState(box, other, 'decision', DECIDED_21)
+  assert.equal(existsSync(stateFile(box, '19')), false, 'task 19 has no state yet')
+  const transcriptPath = transcriptOf(box, builder.sessionId)
+
+  const launched = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'delegate', prompt: 'HARNESS-TASK shop#21\nfix the total', subagent_type: 'general-purpose' }, tool_use_id: 'toolu_agent_line_21_none' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(launched.status, 0, launched.stderr)
+  const started = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', agent_id: 'a21b2c3d4e5f6072', agent_type: 'general-purpose', hook_event_name: 'SubagentStart' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(started.status, 0, started.stderr)
+  const handed = started.stdout ? JSON.parse(started.stdout).hookSpecificOutput.additionalContext : ''
+
+  assert.ok(!handed.includes(DECIDED_21), `it is not handed the state of the issue its brief names: ${handed}`)
+  assert.ok(handed.includes('HARNESS-TASK shop#21'), `it is told its brief names the line: ${handed}`)
+  assert.match(handed, /filed under issue #19\b/, `that the checkout is filed under issue #19: ${handed}`)
+  assert.match(handed, /recorded under issue #19\b/, `and that its work is recorded under issue #19: ${handed}`)
 })

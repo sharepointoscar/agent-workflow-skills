@@ -293,11 +293,16 @@ export function holdCheckout(file, call, to) {
  * record, for every reader of a checkout's task: the task HEAD names when it
  * is that task, so its branch is the one checked out now, else the record's.
  * `ctx` needs only `root` and `branch`. A record that cannot be read is
- * logged and taken as none here, and left as it is.
+ * logged and taken as none here, and left as it is. Only the receipt then
+ * names the checkout by its branch. The check, the state and the task graph
+ * never get that far: `placeOf()` in `lib/state-place.mjs`, and
+ * `checkoutSearch()` and `ownersOf()` in `lib/graph-state.mjs` (its tools,
+ * its edit gate and the files a passed node changed since), ask
+ * `unreadableCheckout()` first and name no task.
  */
 export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } = {}) {
   if (!ctx?.root) return null
-  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'the checkout was named by its branch here, the file is left as it is, and every change to its work is held for a person until the file is put right' }) })
+  const { record } = settleCheckout({ ctx, home, transcriptPath, onUnreadable: (error, file) => logError('checkout', error, { file, note: 'only a receipt names the checkout by its branch here; the check, the state and the task graph name no task there, the file is left as it is, and every change to its work is held for a person until the file is put right' }) })
   if (!record) return null
   const head = headTask(ctx)
   return head && head.key === record.task.key ? head : record.task

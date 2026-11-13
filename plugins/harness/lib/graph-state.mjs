@@ -15,7 +15,7 @@ import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
 import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
 import { oneLine } from './state.mjs'
-import { pinnedTask } from './checkout.mjs'
+import { pinnedTask, unreadableCheckout } from './checkout.mjs'
 import { taskFor } from './task.mjs'
 
 /**
@@ -38,13 +38,21 @@ export function checkoutsOf(root) {
 
 /**
  * The checkout of the repository `root` is part of whose work is the task
- * `branch` names: the one filed under that task (`lib/checkout.mjs`),
- * whatever is checked out in it now, else one with `branch` checked out that
- * is filed under no other task, else `null`. A rename does not lose a node's
- * checkout, and a checkout of another task that checks out a branch of that
- * name is not taken for it.
+ * `branch` names, as `{ path, unreadable }`. `path` is the one filed under
+ * that task (`lib/checkout.mjs`), whatever is checked out in it now, else one
+ * with `branch` checked out that is filed under no other task, else `null`. A
+ * rename does not lose a node's checkout, and a checkout of another task that
+ * checks out a branch of that name is not taken for it.
+ *
+ * When none is found filed under the task while the record of a checkout of
+ * the repository cannot be read, `path` is `null` and `unreadable` is `{
+ * file, why, root }` for that checkout, else `unreadable` is `null`. The
+ * harness cannot tell whether that checkout is the one filed under the task,
+ * whatever its branch is called now, so no checkout is taken for the task's
+ * work by its branch: `workOf()` in `lib/graph-tools.mjs` refuses, and
+ * `changedAfterPass()` takes the work as changed.
  */
-export function checkoutFiledFor(root, branch) {
+export function checkoutSearch(root, branch) {
   let key = null
   try {
     key = taskFor({ branch }).key
@@ -53,8 +61,12 @@ export function checkoutFiledFor(root, branch) {
   }
   const entries = checkoutsOf(root).map((entry) => ({ ...entry, filed: pinnedTask({ root: entry.path, branch: entry.branch }) }))
   const filed = key === null ? null : entries.find((entry) => entry.filed?.key === key)
-  if (filed) return filed.path
-  return entries.find((entry) => entry.branch === branch && (!entry.filed || entry.filed.key === key))?.path ?? null
+  if (filed) return { path: filed.path, unreadable: null }
+  for (const entry of entries) {
+    const unreadable = entry.filed ? null : unreadableCheckout({ root: entry.path })
+    if (unreadable) return { path: null, unreadable: { ...unreadable, root: entry.path } }
+  }
+  return { path: entries.find((entry) => entry.branch === branch && (!entry.filed || entry.filed.key === key))?.path ?? null, unreadable: null }
 }
 
 /** The task the checkout `ctx` is filed under, else the one its branch names, else `null`. */
@@ -64,21 +76,28 @@ function taskOfCheckout(ctx) {
 
 /**
  * The files `node` owns that changed after the commit of the pass that
- * stands for it: `{ changed, lost }`. They are read in the checkout filed
- * under the task of the branch it passed on, whatever its branch is called
- * now, or else the checkout of that branch (`checkoutFiledFor()`), committed
- * or not, and new files git does not ignore; with no such checkout, on that
- * branch. `lost` says the commit it passed on
+ * stands for it: `{ changed, lost, damaged }`. They are read in the checkout
+ * filed under the task of the branch it passed on, whatever its branch is
+ * called now, or else the checkout of that branch (`checkoutSearch()`),
+ * committed or not, and new files git does not ignore; with no such
+ * checkout, on that branch. `lost` says the commit it passed on
  * is not in the repository any more, so nothing can be compared with it. A
  * branch that is gone leaves nothing to compare, and nothing is said to have
- * changed. `root` is any checkout of the repository.
+ * changed. `damaged` is `{ file, why, root }` when no checkout is filed under
+ * the task and the record of one of the repository's checkouts cannot be
+ * read, else `null`: that checkout may hold its work, so nothing is compared,
+ * in a checkout or on the branch, and the work is taken as changed until a
+ * person puts the file right. `root` is any checkout of the repository.
  */
 export function changedAfterPass(node, root) {
   const passed = standingPass(node)
-  const none = { changed: [], lost: false }
+  const none = { changed: [], lost: false, damaged: null }
   if (!passed?.commit || !passed.branch || !root) return none
-  if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { changed: [], lost: true }
-  const checkout = checkoutFiledFor(root, passed.branch)
+  if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { ...none, lost: true }
+  const found = checkoutSearch(root, passed.branch)
+  // Which checkout holds its work is not known, so it is not looked for by its branch.
+  if (found.unreadable) return { ...none, damaged: found.unreadable }
+  const checkout = found.path
   let files
   if (checkout) files = changedSince(checkout, passed.commit)
   else {
@@ -87,32 +106,33 @@ export function changedAfterPass(node, root) {
     const out = git(root, 'diff', '--name-only', '--no-renames', '-z', passed.commit, branch)
     files = out === null ? null : out.split('\0').filter(Boolean)
   }
-  if (files === null) return { changed: [], lost: true }
-  return { changed: files.filter((file) => inFiles(node.files, file)).sort(), lost: false }
+  if (files === null) return { ...none, lost: true }
+  return { ...none, changed: files.filter((file) => inFiles(node.files, file)).sort() }
 }
 
 /**
- * Where `node` stands now: `{ state, changed, lost, reopen, unproven }`. It
- * is the state its runs record (see the top of `lib/graph.mjs`), except that
- * a passed node a person reopened is `reopened` (`reopen` is that reopen),
- * and a passed node a file of which changed after the commit it passed on,
- * or whose commit is gone, is `needs_review`: its check reruns before it
+ * Where `node` stands now: `{ state, changed, lost, damaged, reopen,
+ * unproven }`. It is the state its runs record (see the top of
+ * `lib/graph.mjs`), except that a passed node a person reopened is
+ * `reopened` (`reopen` is that reopen), and a passed node a file of which
+ * changed after the commit it passed on, whose commit is gone, or whose
+ * checkout is not known (`changedAfterPass()`), is `needs_review`: its check reruns before it
  * passes again. `unproven` is the last reopen recorded that does not count,
  * as `{ at, why }`. `root` is any checkout of the repository; without one,
  * nothing is compared with the commit it passed on.
  */
 export function liveStatus(node, root) {
   const state = recordedState(node)
-  if (state !== 'passed') return { state, changed: [], lost: false, reopen: null, unproven: null }
+  if (state !== 'passed') return { state, changed: [], lost: false, damaged: null, reopen: null, unproven: null }
   const reopens = lastRun(node).reopens ?? []
   let unproven = null
   for (const reopen of [...reopens].reverse()) {
     const approval = reopenApproval(reopen, node)
-    if (approval.counts) return { state: 'reopened', changed: [], lost: false, reopen, unproven: null }
+    if (approval.counts) return { state: 'reopened', changed: [], lost: false, damaged: null, reopen, unproven: null }
     unproven ??= { at: reopen.at, why: approval.why }
   }
   const after = changedAfterPass(node, root)
-  return { state: after.changed.length || after.lost ? 'needs_review' : 'passed', ...after, reopen: null, unproven }
+  return { state: after.changed.length || after.lost || after.damaged ? 'needs_review' : 'passed', ...after, reopen: null, unproven }
 }
 
 /**
@@ -203,12 +223,15 @@ function checkoutHolding(path) {
 
 /**
  * The nodes of the open graphs of the repository that holds `path` that own
- * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout }`
- * each (`state`, `changed` and `lost` as `liveStatus()` gives them), where
+ * it: `{ record, node, state, changed, lost, damaged, pass, file, ctx, ownCheckout, unreadable }`
+ * each (`state`, `changed`, `lost` and `damaged` as `liveStatus()` gives them), where
  * `file` is the path from the top of the repository and `ownCheckout` says
  * whether the checkout that holds `path` is filed under the issue of the
  * node (`lib/checkout.mjs`), else on a branch named for it, where its own
- * work is done. `cache` keeps what git said of each checkout,
+ * work is done. When the record of that checkout cannot be read, which task
+ * it is filed under is not known: `ownCheckout` is `null`, and `unreadable`
+ * is `{ file, why, root }`, else `null`; it is not taken as a node's checkout
+ * by its branch. `cache` keeps what git said of each checkout,
  * for the paths of one call. `[]` when the path is in no repository or the
  * repository has no graph.
  */
@@ -219,7 +242,8 @@ export function ownersOf(home, path, cache = new Map()) {
   if (!checkout) return []
   if (!cache.has(checkout)) {
     const ctx = repoContext(checkout)
-    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: taskOfCheckout(ctx)?.issue ?? null } : null)
+    const unreadable = ctx?.root ? unreadableCheckout(ctx, home) : null
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: unreadable ? null : (taskOfCheckout(ctx)?.issue ?? null), unreadable: unreadable && { ...unreadable, root: ctx.root } } : null)
   }
   const known = cache.get(checkout)
   if (!known || !known.graphs.length) return []
@@ -229,7 +253,7 @@ export function ownersOf(home, path, cache = new Map()) {
   const owners = []
   for (const { record } of known.graphs) {
     for (const node of record.nodes) {
-      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.issue === node.issue })
+      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.unreadable ? null : known.issue === node.issue, unreadable: known.unreadable })
     }
   }
   return owners

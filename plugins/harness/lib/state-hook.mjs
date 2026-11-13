@@ -7,7 +7,11 @@
  * waiting for approval. The task is the one the `HARNESS-TASK` line of the
  * session's first prompt names, when its transcript holds one, else the one
  * the current branch names (`lib/state-place.mjs`). On a detached HEAD with
- * no line it says, in one sentence, that nothing is kept for the work there. Claude Code runs `SessionStart` when a
+ * no line it says, in one sentence, that nothing is kept for the work there.
+ * In a checkout whose record of its task cannot be read (`lib/checkout.mjs`)
+ * it hands no state, to a session or to a subagent whose brief has a line,
+ * and says why, naming the file, and that a person puts it right. Claude
+ * Code runs `SessionStart` when a
  * session starts, is resumed or forked, after `/clear`, and after its context
  * was compacted. The hook answers all of them the same way, because in each
  * the state is either missing from the context or may have changed since it
@@ -17,8 +21,9 @@
  * ticket for the call, saying which agent is calling and where it works
  * (`lib/state-tickets.mjs`). On `PreToolUse` for `Agent` it keeps the
  * `HARNESS-TASK` line of the brief, and on `SubagentStart` it hands the
- * subagent the state of the task its brief's line names, saying which line
- * that is. It says nothing before a call: it never decides whether a call
+ * subagent the state of the task its work is recorded under, saying which
+ * line that is: the task the line names, unless the checkout is filed under
+ * another. It says nothing before a call: it never decides whether a call
  * may go ahead.
  *
  * It can never keep a session from starting or a call from being made.
@@ -49,12 +54,13 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from './check.mjs'
+import { lineFiledUnder } from './checkout.mjs'
 import { systemOwner } from './gates/root-settings.mjs'
 import { harnessHome, logError } from './home.mjs'
 import { readHookInput } from './hook.mjs'
 import { lockLine, lockProblem } from './lock.mjs'
-import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from './state.mjs'
-import { NoPlace, byLine, lineText, placeOf } from './state-place.mjs'
+import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath, taskLabel } from './state.mjs'
+import { NoPlace, byLine, lineText, placeOf, unreadablePlace } from './state-place.mjs'
 import { claimBrief, leaveBrief, leaveTicket } from './state-tickets.mjs'
 import { parseTaskLine } from './task.mjs'
 
@@ -81,6 +87,13 @@ function reachedRoot(startedAs) {
 /** What a session on a detached HEAD whose first prompt names no task is told. */
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
 
+/**
+ * What a session or a subagent that starts in a checkout whose record cannot
+ * be read is told: `why` says so and names the file, as the check and state
+ * tools' refusals there do, and it is told to leave it to a person.
+ */
+const unreadableAtStart = (why) => `${why} Do not change, move or remove the file. Tell the person the record cannot be read, and that it is theirs to put right or remove from their own terminal.`
+
 /** The text to put into the context of the session starting in `cwd`, or `null` for nothing. */
 function stateContext(cwd, transcriptPath) {
   let place
@@ -88,6 +101,8 @@ function stateContext(cwd, transcriptPath) {
     place = placeOf({ cwd, transcriptPath }, 'nothing is handed to this session')
   } catch (error) {
     if (!(error instanceof NoPlace)) throw error
+    // A record of the checkout that cannot be read names no task, so no state is handed, and the session is told why.
+    if (error.reason === 'unreadable') return unreadableAtStart(error.message)
     // Outside any repository there is no task to have state; a detached HEAD is said, not logged: nothing went wrong.
     return error.reason === 'detached' ? DETACHED_AT_START : null
   }
@@ -146,26 +161,45 @@ function briefFor(input) {
   })
 }
 
+/** A task as a person reads it: `issue #19`. */
+const labelOf = (task) => taskLabel({ task: task.key, issue: task.issue ?? null, branch: task.branch ?? null })
+
 /**
- * What a subagent that starts is handed: the state of the task its brief's
- * line names, under a line that says which, or `null` for a brief with no
- * line or a task with no state.
+ * What a subagent that starts is handed: the state of the task its work is
+ * recorded under, under a line that says which, or `null` for a brief with
+ * no line or a task with no state. That is the task its brief's line names,
+ * unless the checkout is filed under another (`lineFiledUnder()` in
+ * `lib/checkout.mjs`): its state tools then record under the checkout's
+ * task, so it is handed that task's state, never the line's, and the line
+ * says so even when that task has no state yet. In a checkout whose record
+ * of its task cannot be read the line names no task, as it names none for
+ * the session start: the subagent is handed no state, and is told why,
+ * naming the file.
  */
 function subagentContext(input) {
   const brief = claimBrief(harnessHome(), input.session_id, typeof input.agent_type === 'string' ? input.agent_type : null)
   const line = lineOf(brief?.line)
   if (!line) return null
   const { ctx, task } = byLine(line, [input.cwd, brief.cwd])
-  const file = statePath(harnessHome(), ctx.name, task.key)
+  const unreadable = unreadablePlace(ctx, 'nothing is handed to this subagent')
+  if (unreadable) return `This subagent's brief starts with \`${lineText(line)}\`.\n\n${unreadableAtStart(unreadable.message)}`
+  // The checkout's record is the authority: its state tools record where it does.
+  const filed = lineFiledUnder(ctx, task, { transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : null })
+  const moved = filed.key !== task.key
+  const file = statePath(harnessHome(), ctx.name, filed.key)
   // Which line it is handed the state for: were it ever paired with another subagent's brief, the subagent can see so.
-  const handed = `This subagent's brief starts with \`${lineText(line)}\`, so it is handed the recorded state of that task.`
+  const said = moved
+    ? `This subagent's brief starts with \`${lineText(line)}\`, which names ${labelOf(task)}, but this checkout is filed under ${labelOf(filed)}, so its work is recorded under ${labelOf(filed)}`
+    : `This subagent's brief starts with \`${lineText(line)}\``
+  const handed = `${said}, so it is handed the recorded state of that task.`
   try {
     const state = readState(file)
-    return state ? `${handed}\n\n${renderContext(state)}` : null
+    if (state) return `${handed}\n\n${renderContext(state)}`
+    return moved ? `${said}. No state is recorded for ${labelOf(filed)} yet.` : null
   } catch (error) {
     if (!(error instanceof UnreadableState)) throw error
     logError('state', error, { event: 'SubagentStart', file })
-    return `${handed}\n\n${renderUnreadable({ ctx, task, file, reason: error.message })}`
+    return `${handed}\n\n${renderUnreadable({ ctx, task: filed, file, reason: error.message })}`
   }
 }
 

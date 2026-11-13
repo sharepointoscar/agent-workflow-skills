@@ -576,8 +576,16 @@ file tool would make to that work tree is held at the approval prompt, naming th
 wrong with it; approving lets that one change go ahead, and the next is asked about again. A turn
 that ends there is sent back once, and then you are told. The file is left as it is: put it right or
 remove it from your own terminal, and the next change records the checkout again under the task HEAD
-names. Meanwhile the check, the state and the receipts name the checkout by its branch, and the
-error log says why.
+names. Meanwhile the check and the state do not name the checkout by its branch either, nor by a
+`HARNESS-TASK` line: their tools, and the task graph's, refuse there, naming the file; a turn that
+reports the task done is sent back once, naming it; and a session that starts there, or a subagent
+whose brief starts with a line, is handed no state, and is told instead that the record cannot be read, naming the file, and that it is yours to
+put right. The harness cannot tell whether that checkout holds a task's work, so while no checkout
+whose record can be read is filed under a task, the task graph takes none for it by its branch, from
+whichever checkout it is asked: the task's pass and its second opinion are refused, a change in that
+checkout to a running task's files is refused, and a passed task shows as needing review, each naming
+the file, until you put it right or remove it. Only the receipts name the checkout by its branch, and
+the error log says why.
 
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
@@ -941,7 +949,10 @@ state it is handed.
 **What a subagent is handed.** A subagent does not see what its session was given, so a subagent
 whose brief starts with a `HARNESS-TASK` line is handed the state of that task when it starts, on
 `SubagentStart`, under a line that names the line it was handed it for. A brief with no line, or a
-task with no state, hands it nothing. `SubagentStart` carries no brief and no id of the `Agent`
+task with no state, hands it nothing. In a checkout filed under another task, what it records goes
+under the checkout's task, so it is handed that task's state, never the line's, under a line saying
+its brief names the one task, the checkout is filed under the other, and its work is recorded there;
+it gets that line even when the checkout's task has no state yet. `SubagentStart` carries no brief and no id of the `Agent`
 call (seen on Claude Code 2.1.311), so the hook keeps the line of each `Agent` call's brief when
 the call is made, on `PreToolUse`, and a subagent that starts takes the newest one kept for its
 session and type. Seen live, each `Agent` call's hook runs after the previous subagent started and

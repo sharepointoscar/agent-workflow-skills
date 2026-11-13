@@ -13,20 +13,28 @@
  * says it is filed under, whatever its branch is called now, else the issue
  * its branch is named for, else the feature number, else the branch itself. A directory outside any
  * repository, and a detached HEAD in a checkout with no record, name no
- * task, so nothing is filed for them without a line.
+ * task, so nothing is filed for them without a line. Nor does a checkout
+ * whose record cannot be read: which task it is filed under is not known, so
+ * the task is taken from neither its branch nor a line until a person puts
+ * the file right, as the rounds hook holds its changes until then.
  *
  * A line is filed as the receipt hook files it: both ask `receipt-place.mjs`.
  */
 
 import { join } from 'node:path'
-import { lineFiledUnder, pinnedTask } from './checkout.mjs'
+import { lineFiledUnder, pinnedTask, unreadableCheckout } from './checkout.mjs'
 import { repoContext, workTreeOf } from './git.mjs'
+import { tildify } from './home.mjs'
 import { firstPromptOf } from './receipt.mjs'
 import { byLine as filedByLine, withHost } from './receipt-place.mjs'
 import { NoTask, TASK_LINE_FORMS, parseTaskLine, taskFor } from './task.mjs'
 import { readTranscript, subagentsDir } from './transcript.mjs'
 
-/** A reason nothing can be filed for an agent. The message is one sentence, for the agent; `reason` is `outside` or `detached`. */
+/**
+ * A reason nothing can be filed for an agent. The message is for the agent;
+ * `reason` is `outside`, `detached` or `unreadable`, the last with the
+ * `file` of the checkout's record.
+ */
 export class NoPlace extends Error {
   name = 'NoPlace'
   constructor(message, reason) {
@@ -92,8 +100,35 @@ export function byLine(line, dirs) {
  * the record of its checkout is filed under when that is another, and
  * `lineTask` the line's own.
  */
-function lined(place, transcriptPath) {
+function lined(place, transcriptPath, outcome) {
+  unreadableHere(place.ctx, outcome)
   return { ...place, task: lineFiledUnder(place.ctx, place.task, { transcriptPath }), lineTask: place.task }
+}
+
+/** Throw `unreadablePlace()` when there is one. */
+function unreadableHere(ctx, outcome) {
+  const error = unreadablePlace(ctx, outcome)
+  if (error) throw error
+}
+
+/**
+ * The `NoPlace` that says the record of the checkout `ctx` cannot be read,
+ * with the file as `file`, or `null` when it can, or there is none. The
+ * record is the only source of which task a checkout is filed under, so the
+ * task is not taken from its branch or a line instead: that would show and
+ * file the work under another task while its changes are held for a person.
+ * `outcome` ends the sentence that says so.
+ */
+export function unreadablePlace(ctx, outcome) {
+  if (!ctx?.root) return null
+  const unreadable = unreadableCheckout(ctx)
+  if (!unreadable) return null
+  const error = new NoPlace(
+    `The record of which task the checkout ${tildify(ctx.root)} in ${ctx.name} is filed under cannot be read: ${unreadable.why}. It is ${tildify(unreadable.file)}, where no agent may write. Until a person puts it right or removes it, the harness takes the task from neither the branch nor a HARNESS-TASK line, so ${outcome}.`,
+    'unreadable',
+  )
+  error.file = unreadable.file
+  return error
 }
 
 /** The sentence said when nothing names a task, for an agent `outside` any repository or on a `detached` HEAD. */
@@ -115,25 +150,27 @@ function noPlace(reason, malformed, outcome) {
  * agent. A line that starts with `HARNESS-TASK` and is in neither form is
  * passed over, as the receipt passes over it.
  *
- * Throws `NoPlace` when nothing names a task; `outcome` ends the sentence
- * that says so ("nothing was recorded").
+ * Throws `NoPlace` when nothing names a task, or the record of the checkout
+ * that would cannot be read; `outcome` ends the sentence that says so
+ * ("nothing was recorded").
  */
 export function placeOf({ cwd, transcriptPath = null, agentId = null }, outcome) {
   const { session, own } = promptsOf(transcriptPath, agentId)
   const first = parseTaskLine(agentId ? own.text : session.text)
   const malformed = first?.malformed ?? null
-  if (first && !malformed) return lined(byLine(first, [cwd, (agentId ? own : session).cwd]), transcriptPath)
+  if (first && !malformed) return lined(byLine(first, [cwd, (agentId ? own : session).cwd]), transcriptPath, outcome)
 
   if (agentId) {
     // No line of its own: one that works where its session does is filed under the session's line, as its receipt is.
     const sessions = parseTaskLine(session.text)
     const here = workTreeOf(cwd)
-    if (sessions && !sessions.malformed && here && here === workTreeOf(session.cwd)) return lined(byLine(sessions, [cwd, session.cwd]), transcriptPath)
+    if (sessions && !sessions.malformed && here && here === workTreeOf(session.cwd)) return lined(byLine(sessions, [cwd, session.cwd]), transcriptPath, outcome)
   }
 
   const ctx = repoContext(cwd)
   if (!ctx) throw noPlace('outside', malformed, outcome)
-  // A checkout keeps the task it was filed under, whatever its branch is renamed to.
+  // A checkout keeps the task it was filed under, whatever its branch is renamed to, and one whose record cannot be read names none.
+  unreadableHere(ctx, outcome)
   const pinned = pinnedTask(ctx, { transcriptPath })
   if (pinned) return { ctx, task: pinned, line: null }
   try {

@@ -17,7 +17,8 @@
  * Before an edit, a write or a shell command it refuses one that would
  * change a file owned by a node of a task graph that passed its check, or
  * one owned by a running node, outside a checkout of that node's own branch
- * (`lib/graph.mjs`).
+ * (`lib/graph.mjs`), or in a checkout whose record of its task cannot be read
+ * (`lib/checkout.mjs`), which is not taken as the node's by its branch.
  *
  * In a repository with no graph it refuses nothing, and while no graph is
  * kept anywhere it answers before running git at all.
@@ -35,7 +36,7 @@ import { CLOSE_TOOL, REOPEN_TOOL, TOOL_PREFIX, afterPass, graphDir, graphLabel, 
 import { graphFileCommand, graphFileWrite, heldClose, heldReopen } from '../lib/graph-hold.mjs'
 import { hasPassed, liveView, ownersOf } from '../lib/graph-state.mjs'
 import { Refusal, graphFor, reasonOf, standingOf } from '../lib/graph-tools.mjs'
-import { harnessHome } from '../lib/home.mjs'
+import { harnessHome, tildify } from '../lib/home.mjs'
 import { askToolCall, denyToolCall, guard, pass } from '../lib/hook.mjs'
 import { NoPlace } from '../lib/state-place.mjs'
 import { leaveTicket } from '../lib/state-tickets.mjs'
@@ -113,8 +114,9 @@ function targetsOf(input) {
 }
 
 /** What the agent is told when the file it would change belongs to a node that passed, whether or not it needs review. */
-function frozen({ record, node, state, changed, lost, pass: passed, file }) {
-  const review = state === 'needs_review' ? ` It needs review: ${afterPass(passed, changed, lost)}, so its check reruns before it passes again; until then it stays frozen.` : ''
+function frozen(owner) {
+  const { record, node, state, pass: passed, file } = owner
+  const review = state === 'needs_review' ? ` It needs review: ${afterPass(passed, owner)}, so its check reruns before it passes again; until then it stays frozen.` : ''
   return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}).${review} A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
 }
 
@@ -125,9 +127,20 @@ function elsewhere({ record, node, file, ctx }) {
 }
 
 /**
+ * What the agent is told when the file it would change belongs to a running
+ * node and the record of which task the checkout that holds it is filed
+ * under cannot be read: the checkout is not taken as the node's by its branch.
+ */
+function unknownCheckout({ record, node, file, ctx, unreadable }) {
+  const run = lastRun(node)
+  return `${quoted(file)} is owned by ${nodeLabel(node)}, which is running, since ${run.started.at}, in the task graph of ${graphLabel(record)} in ${record.repo}. Its files are changed only in the checkout where its own work is done, and the record of which task the checkout ${tildify(unreadable.root)} in ${ctx.name} is filed under cannot be read: ${unreadable.why}. It is ${tildify(unreadable.file)}, where no agent may write, so the harness does not take this checkout as #${node.issue}'s by its branch. Nothing was changed. Do not change, move or remove the file: tell the person the record cannot be read, and that it is theirs to put right or remove from their own terminal. ${DECLARED_IS_DATA}`
+}
+
+/**
  * Before an edit, a write or a command: refuse one that changes a file a
  * passed node owns, anywhere, or a file a running node owns, anywhere but a
- * checkout of the node's own branch. Which checkout holds the file decides,
+ * checkout of the node's own branch, and anywhere the record of the checkout
+ * that holds it cannot be read. Which checkout holds the file decides,
  * not where the agent works: an agent can write to any checkout by its path.
  */
 function beforeWrite(input) {
@@ -137,6 +150,8 @@ function beforeWrite(input) {
   for (const target of targets) {
     for (const owner of ownersOf(harnessHome(), target, cache)) {
       if (hasPassed(owner.state)) return denyToolCall(frozen(owner))
+      // Which task the checkout is filed under is not known, so it is not taken as the node's by its branch.
+      if (owner.state === 'running' && owner.unreadable) return denyToolCall(unknownCheckout(owner))
       if (owner.state === 'running' && !owner.ownCheckout) return denyToolCall(elsewhere(owner))
     }
   }
