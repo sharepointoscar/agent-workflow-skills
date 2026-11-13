@@ -213,3 +213,22 @@ test("a person can rely on a passed task not being judged unchanged in a checkou
   rmSync(file)
   assert.match(callGraph(box, repo, 'show', {}).text, /#13 · "The total is shown": passed/, 'once a person removes the file, it shows passed again, with no rerun')
 })
+
+test("a person can rely on a subagent briefed with a HARNESS-TASK line in a checkout whose record cannot be read not being handed the line's task's state: it is told the record cannot be read, naming the file, and that a person puts it right", (t) => {
+  const { box, repo, file, state21 } = damaged(t)
+  const transcriptPath = transcriptOf(box, LINE_SESSION)
+  const env = { HARNESS_GIT_TIMEOUT_MS: '60000' }
+
+  const launched = runHook(box, { session_id: LINE_SESSION, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'delegate', prompt: 'HARNESS-TASK shop#21\nfix the total', subagent_type: 'general-purpose' }, tool_use_id: 'toolu_agent_damaged_1' }, { hook: STATE_HOOK, env })
+  assert.equal(launched.status, 0, launched.stderr)
+  const started = runHook(box, { session_id: LINE_SESSION, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', agent_id: 'a1111111111111111', agent_type: 'general-purpose', hook_event_name: 'SubagentStart' }, { hook: STATE_HOOK, env })
+  assert.equal(started.status, 0, started.stderr)
+
+  const handed = started.stdout ? JSON.parse(started.stdout).hookSpecificOutput.additionalContext : ''
+  assert.ok(!handed.includes(DECIDED_21), `the subagent is not handed the state of issue 21 there: ${handed}`)
+  assert.match(handed, /cannot be read/, `it is told the record cannot be read: ${handed}`)
+  assert.ok(handed.includes(basename(file)), `naming the file: ${handed}`)
+  assert.match(handed, /person/, `and that a person puts it right: ${handed}`)
+  assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
