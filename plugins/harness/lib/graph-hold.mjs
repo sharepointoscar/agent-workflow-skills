@@ -18,7 +18,7 @@ import { harnessHome, tildify } from './home.mjs'
 /** What a person reads at the prompt of a call that reopens `node` of the graph `label` in `repo`, which stands at `at` (`liveStatus()`), with the reason `reason`. */
 export function heldReopen(node, at, reason, label, repo) {
   const pass = standingPass(node)
-  const since = at.state === 'needs_review' ? ` Since then, ${afterPass(pass, at.changed, at.lost)}.` : ''
+  const since = at.state === 'needs_review' ? ` Since then, ${afterPass(pass, at)}.` : ''
   return [
     HELD,
     `An agent asks you to reopen ${nodeLabel(node)} of the task graph of ${label} in ${repo}. It passed its check on commit ${short(pass.commit)} (${pass.at}), so its files are frozen and it does not run again.${since}`,

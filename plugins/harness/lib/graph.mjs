@@ -36,6 +36,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DECLARED_IS_DATA, RefusedContract, filePatterns, quoted } from './check.mjs'
 import { LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
+import { tildify } from './home.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
 import { fileSafe, repoFolders } from './task.mjs'
@@ -383,17 +384,17 @@ export const nodeIn = (record, issue) => record.nodes.find((node) => node.issue 
 
 /**
  * Where every node of the graph `record` stands: `{ nodes, startable }`.
- * Each of `nodes` is `{ node, state, changed, lost, waitingFor }`, where
+ * Each of `nodes` is `{ node, state, changed, lost, damaged, waitingFor }`, where
  * `waitingFor` are the tasks it depends on that have not passed; a task that
  * needs review has not. `startable` are the nodes that can start now:
  * waiting, reopened or failed, with every task they depend on passed.
- * `stateOf` gives the state of a node, or `{ state, changed, lost }` as
+ * `stateOf` gives the state of a node, or `{ state, changed, lost, damaged }` as
  * `liveStatus()` in `graph-state.mjs` does: by default as its runs record it.
  */
 export function graphView(record, stateOf = recordedState) {
   const statuses = new Map(record.nodes.map((node) => {
     const found = stateOf(node)
-    return [node.issue, typeof found === 'string' ? { state: found, changed: [], lost: false } : found]
+    return [node.issue, typeof found === 'string' ? { state: found, changed: [], lost: false, damaged: null } : found]
   }))
   const nodes = record.nodes.map((node) => {
     const waitingFor = node.depends_on.filter((issue) => statuses.get(issue).state !== 'passed')
@@ -410,10 +411,13 @@ const CHANGED_SHOWN = 10
 
 /**
  * What changed after the commit `pass` was recorded on, as a person reads
- * it: `"a" and "b" changed after commit abc1234, which it passed on`.
+ * it: `"a" and "b" changed after commit abc1234, which it passed on`. `at` is
+ * where the node stands (`liveStatus()` in `graph-state.mjs`): its
+ * `changed`, `lost` and `damaged`.
  */
-export function afterPass(pass, changed, lost) {
+export function afterPass(pass, { changed, lost, damaged = null }) {
   if (lost) return `the commit it passed on, ${short(pass.commit)}, is not in the repository any more, so nothing it was verified on is there`
+  if (damaged) return `whether its files changed after commit ${short(pass.commit)}, which it passed on, cannot be told: the record of which task the checkout ${tildify(damaged.root)} is filed under cannot be read (${damaged.why}), and that checkout may hold its work. The file is ${tildify(damaged.file)}, where no agent may write, and until a person puts it right or removes it from their own terminal, the work is taken as changed`
   const named = changed.slice(0, CHANGED_SHOWN).map(quoted)
   const rest = changed.length - named.length
   const files = rest ? `${named.join(', ')} and ${plural(rest, 'other file')}` : listed(named)
@@ -431,7 +435,7 @@ export function renderGraph(record, view) {
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
   const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
   if (view.unclosed) lines.push(`Not closed: a close was recorded at ${view.unclosed.at}, and it does not count: ${view.unclosed.why}.`, '')
-  for (const { node, state, changed, lost, reopen, unproven } of view.nodes) {
+  for (const { node, state, changed, lost, damaged, reopen, unproven } of view.nodes) {
     const run = lastRun(node)
     const pass = standingPass(node)
     lines.push(`${nodeLabel(node)}: ${state}`)
@@ -440,7 +444,7 @@ export function renderGraph(record, view) {
     if (pass) lines.push(`  passed on commit ${short(pass.commit)}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
     if (state === 'reopened') lines.push(`  reopened ${reopen.at}, by a person at the prompt, with the reason ${quoted(reopen.reason)}`)
     if (unproven) lines.push(`  a reopen was recorded at ${unproven.at}, and it does not count: ${unproven.why}`)
-    if (state === 'needs_review') lines.push(`  ${afterPass(pass, changed, lost)}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)
+    if (state === 'needs_review') lines.push(`  ${afterPass(pass, { changed, lost, damaged })}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)
     lines.push(`  label ${node.label}: requires ${listed(requiredBy(node.label))}`)
     lines.push(`  owns ${node.files.map(quoted).join(', ')}`)
     lines.push(`  depends on ${node.depends_on.length ? named(node.depends_on) : 'nothing'}`)

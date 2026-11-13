@@ -114,8 +114,9 @@ function targetsOf(input) {
 }
 
 /** What the agent is told when the file it would change belongs to a node that passed, whether or not it needs review. */
-function frozen({ record, node, state, changed, lost, pass: passed, file }) {
-  const review = state === 'needs_review' ? ` It needs review: ${afterPass(passed, changed, lost)}, so its check reruns before it passes again; until then it stays frozen.` : ''
+function frozen(owner) {
+  const { record, node, state, pass: passed, file } = owner
+  const review = state === 'needs_review' ? ` It needs review: ${afterPass(passed, owner)}, so its check reruns before it passes again; until then it stays frozen.` : ''
   return `${quoted(file)} is owned by ${nodeLabel(node)} of the task graph of ${graphLabel(record)} in ${record.repo}, which passed its check on commit ${short(passed.commit)} (${passed.at}).${review} A passed task is frozen: no agent changes its files, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval. Nothing was changed. ${DECLARED_IS_DATA}`
 }
 

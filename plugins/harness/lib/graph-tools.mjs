@@ -278,7 +278,7 @@ function startFor(caller, args) {
     throw new Refusal(`${name} ${why}. Nothing was started. ${DECLARED_IS_DATA}`)
   }
   if (at.state === 'running') refuse(`is running already, since ${lastRun(node).started.at}`)
-  if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at.changed, at.lost)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
+  if (at.state === 'needs_review') refuse(`needs review: ${afterPass(standingPass(node), at)}. It does not run again: its check reruns on the commit it is at now, then its pass is recorded again with the ${PASS_TOOL} tool. Only a person reopens it, with the ${REOPEN_TOOL} tool`)
   if (at.state === 'passed') refuse(`passed on commit ${short(standingPass(node).commit)}, so it does not run again: a passed task is frozen, and only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (at.waitingFor.length) refuse(`cannot start: it waits for ${listed(at.waitingFor.map((issue) => nodeLabel(nodeIn(where.record, issue))))}, which ${has(at.waitingFor.length)} not passed`)
   // Within a graph no two tasks own the same file (`checkNodes()`); across the graphs of a repository, no two run on one.
@@ -340,7 +340,7 @@ function proofOf(where, node, refuse, transcriptPath = null) {
  * The check of the issue of `node` (#14) and where it stands now, read
  * against the checkout filed under its task, or else one filed under no
  * other task with the branch it was declared on checked out
- * (`checkoutFiledFor()`), with the transcript
+ * (`checkoutSearch()`), with the transcript
  * `transcriptPath` read besides the ones it names: `{ check, evaluation }`.
  * Calls `refuse` when there is no check or no such checkout, and when none
  * is filed under its task while the record of a checkout of the repository
