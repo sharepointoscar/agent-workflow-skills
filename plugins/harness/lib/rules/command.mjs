@@ -108,8 +108,9 @@ const ALIAS_DEPTH = 10
  * (`bash <<EOF`, `sh <<< '…'`, `echo '…' | sh`) when it names no script file.
  * So are `npx` and `npm exec` told to run a script with `-c` (`--call`).
  * So are `xargs` and `find`, and after them the command they are told to run:
- * what `xargs` adds from its input is not on the line, and a placeholder
- * (`{}`, or the one `-I` names) is marked as not known. A command that only
+ * what `xargs` adds from its input is read when the line hands it that input
+ * (`echo . | xargs git add` is `git add .`) and left out otherwise, and a
+ * placeholder (`{}`, or the one `-I` names) is marked as not known. A command that only
  * looks a program up (`command -v git`) runs nothing and is not reported.
  *
  * It never throws on a line it cannot make sense of: what it can read is
@@ -213,7 +214,7 @@ function run({ words, env }, place, reading, input = [], after = new Set()) {
       for (const script of input) walk(readLine(script), { ...place }, reading, after)
     }
   } else if (program === 'xargs') {
-    run(unwrap(xargsRuns(args)), { ...place }, reading, [], after)
+    run(unwrap(xargsRuns(args, input)), { ...place }, reading, [], after)
   } else if (program === 'find') {
     for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, reading, [], after)
   } else if (program === 'npx' || (program === 'npm' && npmExec(args) !== -1)) {
@@ -441,12 +442,49 @@ function ownOptions(words, i, { letters = '', names = [] }) {
 /** A word that holds `marker`, marked as made at run time: the marker is replaced when the command runs. */
 const withPlaceholder = (marker) => (word) => (marker && word.text.includes(marker) ? { ...word, exact: false } : word)
 
-/** The command `xargs` is told to run: the words after its own options. */
-function xargsRuns(args) {
+/** The options of `xargs` after which what it reads is not split at blanks, or is read from a file: `-0`, `-d`, `-a`. */
+const XARGS_SPLITS_OTHERWISE = ['0', 'null', 'd', 'delimiter', 'a', 'arg-file']
+
+/**
+ * The command `xargs` is told to run: the words after its own options. When
+ * the line itself hands xargs what it reads (`input`: an `echo` before a `|`,
+ * a `<<<` string) and no placeholder is in play, the words xargs adds from it
+ * come after, split at blanks and new lines with quotes and backslashes
+ * removed, as xargs splits them: `echo . | xargs git add` runs `git add .`.
+ * With no command, xargs runs `echo`, so nothing is added to read.
+ */
+function xargsRuns(args, input = []) {
   const own = ownOptions(args, 0, XARGS)
   // GNU `-i` and `--replace` use `{}` unless they name another placeholder.
   const marker = own.values.get('I') ?? own.values.get('J') ?? (own.seen.has('i') || own.seen.has('replace') ? '{}' : null)
-  return args.slice(own.next).map(withPlaceholder(marker))
+  const words = args.slice(own.next).map(withPlaceholder(marker))
+  if (!words.length || marker || XARGS_SPLITS_OTHERWISE.some((option) => own.seen.has(option))) return words
+  return [...words, ...xargsWords(input.join('\n')).map((text) => ({ text, exact: true, raw: text }))]
+}
+
+/** What `xargs` makes of the text it reads, by default: words split at blanks and new lines, with quotes and backslashes removed. */
+function xargsWords(text) {
+  const words = []
+  let word = null
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]
+    if (/\s/.test(c)) {
+      if (word !== null) words.push(word)
+      word = null
+    } else if (c === '\\') {
+      word = (word ?? '') + (text[i + 1] ?? '')
+      i += 1
+    } else if (c === '"' || c === "'") {
+      const close = text.indexOf(c, i + 1)
+      const end = close === -1 ? text.length : close
+      word = (word ?? '') + text.slice(i + 1, end)
+      i = end
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  if (word !== null) words.push(word)
+  return words
 }
 
 /**
