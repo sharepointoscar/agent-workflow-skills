@@ -8,6 +8,7 @@
  */
 
 import { quoted } from './check.mjs'
+import { TO_AN_AGENT } from './check-hold.mjs'
 import { tildify } from './home.mjs'
 
 const HELD = "Held by the harness for a person's approval."
@@ -76,7 +77,7 @@ export function heldDamaged(found) {
     HELD,
     damagedParagraph(found.damaged),
     `The task ${found.label} in ${found.repo} has used ${found.standing.used} of its limit of ${roundsOf(found.standing.limit)} of repair as they were counted again. Approve and the change goes ahead. Decline, or leave it unanswered in a run with nobody there, and nothing is changed.`,
-    NO_PERSON,
+    TO_AN_AGENT,
   ].join('\n\n')
 }
 
