@@ -296,22 +296,26 @@ loaded from, a copy of the plugin Claude Code runs from anywhere else is named t
 hand them to an agent. Use a Node.js that is one program on its own: `otool -L "$(command -v
 node)"` (Linux: `ldd`) should list only system libraries, because a library loaded from a folder
 your account can write could change what that Node.js does. As under "Changing a gate", every
-program after `sudo` is the system's own, by its full path.
+program after `sudo` is the system's own, by its full path. No command run as root follows a link:
+the checkout is yours, so an agent could have left one in it that points at a file of root's. The
+copy keeps a link as a link (`cp -RP`), owners and modes are set through `find`, which follows none,
+on folders and regular files only, and `runtime/node` is removed before Node.js is copied in. The
+session-start check then names any link the copy brought along.
 
 ```bash
 claude plugin uninstall harness@claude-skills --scope user   # only if you installed it as above
 ROOT="/Library/Application Support/ClaudeCode/harness-marketplace"   # Linux: /opt/claude-harness-marketplace
 SETTINGS="/Library/Application Support/ClaudeCode/managed-settings.d"   # Linux: /etc/claude-code/managed-settings.d
 sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$ROOT" "$ROOT/.claude-plugin" "$ROOT/plugins" "$SETTINGS"
-sudo /bin/cp -R plugins/harness "$ROOT/plugins/"
+sudo /bin/cp -RP plugins/harness "$ROOT/plugins/"
 sudo /usr/bin/tee "$ROOT/.claude-plugin/marketplace.json" >/dev/null <<'EOF'
 { "name": "harness-managed", "owner": { "name": "root" }, "description": "The harness plugin, installed by root so that an agent cannot switch it off.", "plugins": [ { "name": "harness", "source": "./plugins/harness" } ] }
 EOF
+sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
 sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"
-sudo /usr/sbin/chown -R 0:0 "$ROOT"   # Linux: /bin/chown
-sudo /usr/bin/find "$ROOT" -type d -exec /bin/chmod 755 {} +
-sudo /usr/bin/find "$ROOT" -type f -exec /bin/chmod 644 {} +
-sudo /bin/chmod 755 "$ROOT/plugins/harness/runtime/run" "$ROOT/plugins/harness/runtime/node"
+sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
 "$ROOT/plugins/harness/runtime/node" --version
 ```
 
@@ -346,12 +350,12 @@ so no file the checkout no longer has is left behind. Then start a new session a
 
 ```bash
 sudo /bin/rm -R "$ROOT/plugins/harness"
-sudo /bin/cp -R plugins/harness "$ROOT/plugins/"
+sudo /bin/cp -RP plugins/harness "$ROOT/plugins/"
+sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
 sudo /bin/cp "$(command -v node)" "$ROOT/plugins/harness/runtime/node"
-sudo /usr/sbin/chown -R 0:0 "$ROOT"   # Linux: /bin/chown
-sudo /usr/bin/find "$ROOT" -type d -exec /bin/chmod 755 {} +
-sudo /usr/bin/find "$ROOT" -type f -exec /bin/chmod 644 {} +
-sudo /bin/chmod 755 "$ROOT/plugins/harness/runtime/run" "$ROOT/plugins/harness/runtime/node"
+sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
 "$ROOT/plugins/harness/runtime/node" --version
 ```
 
