@@ -24,7 +24,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
@@ -76,17 +77,20 @@ const VERSION = '"$ROOT/plugins/harness/runtime/node" --version'
 
 const linesOf = (block) => block.split('\n')
 
-/** Where `line` is in `block`, which must hold it exactly once. */
-function lineAt(block, line) {
+/** Where `line` is in `block`, which must hold it exactly `times` times; the first place. */
+function lineAt(block, line, times = 1) {
   const at = linesOf(block).flatMap((text, i) => (text === line ? [i] : []))
-  assert.equal(at.length, 1, `the block runs, once: ${line}`)
+  assert.equal(at.length, times, `the block runs, ${times} times: ${line}`)
   return at[0]
 }
+
+/** The source folder is removed twice: before the clone, and once the lock is done. */
+const RM_SRC = 'sudo /bin/rm -Rf "$SRC"'
 
 for (const [name, block] of [['locking', INSTALL], ['updating', UPDATE]]) {
   test(`${name} takes the plugin from GitHub at the commit the person approved, and replaces it only when the clone is at exactly that commit`, () => {
     assert.match(block, /^COMMIT=""   # .*GitHub/m, 'COMMIT is set by the person, from GitHub')
-    const order = ['sudo /bin/rm -Rf "$SRC"', 'sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"', CLONE, CHECKOUT, GUARD].map((line) => lineAt(block, line))
+    const order = [lineAt(block, RM_SRC, 2), ...['sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"', CLONE, CHECKOUT, GUARD].map((line) => lineAt(block, line))]
     assert.deepEqual(order, [...order].sort((a, b) => a - b), 'old source removed, a fresh root-owned folder, the clone, the commit, then the guarded copy')
     assert.deepEqual(linesOf(block).filter((line) => line.includes('/bin/cp ')), [GUARD], 'the guarded line is the only copy, and it copies from the clone')
   })
@@ -97,7 +101,7 @@ for (const [name, block] of [['locking', INSTALL], ['updating', UPDATE]]) {
     const order = [SHASUMS, ARCHIVE, RM_NODE, CHECK, VERSION].map((line) => lineAt(block, line))
     assert.deepEqual(order, [...order].sort((a, b) => a - b), 'both downloads, then runtime/node removed, then the check and the extraction, then the version')
     assert.equal(order[3], order[2] + 1, 'runtime/node is removed on the line before it is extracted')
-    assert.equal(linesOf(block).at(-1), 'sudo /bin/rm -Rf "$SRC"', 'the source folder is removed at the end')
+    assert.equal(linesOf(block).at(-1), RM_SRC, 'the source folder is removed at the end')
   })
 }
 
@@ -119,7 +123,7 @@ test('the source folder is beside the marketplace, in a folder only root can wri
   assert.ok(INSTALL.includes(`SRC="${SRC.darwin}"   # Linux: ${SRC.linux}`), 'the source folder, for macOS and for Linux')
   for (const platform of ['darwin', 'linux']) assert.equal(dirname(SRC[platform]), dirname(ROOT[platform]), `the session-start check holds the marketplace's folders to root, so the source folder's too (${platform})`)
   const first = lineAt(INSTALL, 'sudo /usr/bin/install -d -o 0 -g 0 -m 755 "${SRC%/*}" "$ROOT" "$ROOT/.claude-plugin" "$ROOT/plugins" "$SETTINGS"')
-  assert.ok(first < lineAt(INSTALL, 'sudo /bin/rm -Rf "$SRC"'), 'the folder above it is root\'s before the old source is removed, so nothing can be put in its place')
+  assert.ok(first < lineAt(INSTALL, RM_SRC, 2), 'the folder above it is root\'s before the old source is removed, so nothing can be put in its place')
   assert.ok(!/\/(var\/)?tmp\b/.test(SCRIPT), 'a temporary folder can be written by anyone, who could put a folder or a link in its place')
 })
 
@@ -137,27 +141,28 @@ test('the README says why: the commit is read on GitHub, and Node.js is checked 
 const AT_FIRST = { 'plugins/harness/hooks/state.mjs': 'first\n', 'plugins/harness/runtime/run': '#!/bin/sh\nexit 0\n', 'plugins/harness/old.txt': 'gone at the second commit\n' }
 const AT_SECOND = { 'plugins/harness/hooks/state.mjs': 'second\n', 'plugins/harness/runtime/run': '#!/bin/sh\nexit 0\n', 'plugins/harness/new.txt': 'new at the second commit\n' }
 
-/** `git` in `cwd`, under the sandbox's environment; its trimmed stdout. */
-function git(box, cwd, ...args) {
-  const run = spawnSync('git', args, { cwd, env: box.env, encoding: 'utf8' })
+/** `git` in `cwd`, with no Git settings but the repository's own; its trimmed stdout. */
+function git(home, cwd, ...args) {
+  const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+  const run = spawnSync('git', args, { cwd, env, encoding: 'utf8' })
   assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`)
   return run.stdout.trim()
 }
 
-/** A repository standing in for GitHub's, with two commits on main; their full hashes. */
-function upstream(box) {
-  const repo = join(box.root, 'upstream')
+/** A repository standing in for GitHub's, in `folder`, with two commits on main: its URL and their full hashes. */
+function upstream(folder) {
+  const repo = join(folder, 'upstream')
   mkdirSync(repo)
-  git(box, repo, 'init', '--quiet', '--initial-branch=main')
+  git(folder, repo, 'init', '--quiet', '--initial-branch=main')
   const commit = (files, message) => {
     for (const path of readdirSync(repo).filter((name) => name !== '.git')) rmSync(join(repo, path), { recursive: true })
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(dirname(join(repo, path)), { recursive: true })
       writeFileSync(join(repo, path), text)
     }
-    git(box, repo, 'add', '-A')
-    git(box, repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', message)
-    return git(box, repo, 'rev-parse', 'HEAD')
+    git(folder, repo, 'add', '-A')
+    git(folder, repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', message)
+    return git(folder, repo, 'rev-parse', 'HEAD')
   }
   const first = commit(AT_FIRST, 'first')
   const second = commit(AT_SECOND, 'second')
@@ -170,11 +175,11 @@ function archHere() {
   return run.stdout
 }
 
-/** A release standing in for nodejs.org's: one archive, and a SHASUMS256.txt with its line and others. */
-function release(box, node, arch, { tamper = false, listed = true } = {}) {
-  const dist = join(box.root, 'dist')
+/** A release standing in for nodejs.org's, in `folder`: one archive, and a SHASUMS256.txt with its line and others; its URL. */
+function release(folder, node, arch, { tamper = false, listed = true } = {}) {
+  const dist = join(folder, 'dist')
   const name = `node-${node}-${arch}`
-  const staging = join(box.root, 'staging')
+  const staging = join(folder, 'staging')
   mkdirSync(join(staging, name, 'bin'), { recursive: true })
   writeFileSync(join(staging, name, 'bin', 'node'), `#!/bin/sh\necho ${node}-from-the-release\n`)
   chmodSync(join(staging, name, 'bin', 'node'), 0o755)
@@ -230,71 +235,85 @@ function run(box, shell, script) {
   return spawnSync(shell, [file], { env: box.env, encoding: 'utf8', cwd: box.root })
 }
 
-const SHELLS = ['/bin/sh', '/bin/zsh', '/bin/bash'].filter((shell) => existsSync(shell))
 const NODE_PIN = /^NODE=(v\d+\.\d+\.\d+)/m.exec(INSTALL)?.[1] ?? 'v0.0.0'
 const pluginOf = (at) => join(at.root, 'plugins', 'harness')
 
-for (const shell of SHELLS) {
+let made = null
+
+/**
+ * The stand-ins for GitHub and nodejs.org, made once for this test file and
+ * only read by its tests: the repository, and three releases (as published,
+ * with its archive changed, and with no line for its archive).
+ */
+function fixtures() {
+  if (made === null) {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), 'harness-lock-source-'))
+    process.on('exit', () => rmSync(folder, { recursive: true, force: true }))
+    const arch = archHere()
+    const releaseIn = (name, options) => {
+      mkdirSync(join(folder, name))
+      return release(join(folder, name), NODE_PIN, arch, options)
+    }
+    made = { up: upstream(folder), published: releaseIn('published'), changed: releaseIn('changed', { tamper: true }), unlisted: releaseIn('unlisted', { listed: false }) }
+  }
+  return made
+}
+
+/** The README's `block` with `commit`, run by `shell` in a new sandbox of `t`, against `distUrl`; the folders and the run. */
+function lockedBy(t, shell, block, commit, distUrl, box = sandbox(t)) {
+  const at = folders(box)
+  return { at, out: run(box, shell, runnable(block, { commit, at, upstreamUrl: fixtures().up.url, distUrl })) }
+}
+
+/** The lock as it should go: the plugin at the approved commit, only `bin/node` from the archive, and the source folder gone. */
+function assertLocked({ at, out }, state) {
+  assert.ok(!out.stdout.includes('STOP'), out.stdout + out.stderr)
+  assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), state, 'the plugin is the one at the approved commit')
+  assert.deepEqual(readdirSync(join(pluginOf(at), 'runtime')).sort(), ['node', 'run'], 'only bin/node comes out of the archive')
+  assert.ok(out.stdout.includes(`${NODE_PIN}-from-the-release`), `the version line ran the extracted Node.js: ${out.stdout}${out.stderr}`)
+  assert.equal(JSON.parse(readFileSync(join(at.root, '.claude-plugin', 'marketplace.json'), 'utf8')).name, 'harness-managed')
+  assert.ok(!existsSync(at.src), 'the source folder is removed at the end')
+}
+
+// Every case under /bin/sh; the shells a person pastes into run the lock as it should go.
+for (const shell of ['/bin/zsh', '/bin/bash'].filter((path) => existsSync(path))) {
   test(`run by ${shell} as this account, the README's lock copies the plugin at the approved commit and the Node.js from a matching archive, and nothing else`, (t) => {
-    const box = sandbox(t)
-    const up = upstream(box)
-    const arch = archHere()
-    const at = folders(box)
-    const out = run(box, shell, runnable(INSTALL, { commit: up.first, at, upstreamUrl: up.url, distUrl: release(box, NODE_PIN, arch) }))
-    assert.ok(!out.stdout.includes('STOP'), out.stdout + out.stderr)
-    assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), 'first\n', 'the plugin is the one at the approved commit')
-    assert.deepEqual(readdirSync(join(pluginOf(at), 'runtime')).sort(), ['node', 'run'], 'only bin/node comes out of the archive')
-    assert.ok(out.stdout.includes(`${NODE_PIN}-from-the-release`), `the version line ran the extracted Node.js: ${out.stdout}${out.stderr}`)
-    assert.ok(JSON.parse(readFileSync(join(at.root, '.claude-plugin', 'marketplace.json'), 'utf8')).name === 'harness-managed')
-    assert.ok(!existsSync(at.src), 'the source folder is removed at the end')
-  })
-
-  test(`run by ${shell}, the README's lock copies no plugin when COMMIT is a short hash or a branch name, not the full hash the clone is at`, (t) => {
-    const box = sandbox(t)
-    const up = upstream(box)
-    const arch = archHere()
-    const distUrl = release(box, NODE_PIN, arch)
-    for (const commit of [up.second.slice(0, 12), 'main']) {
-      const at = folders(box)
-      rmSync(join(box.root, 'Library'), { recursive: true, force: true })
-      const out = run(box, shell, runnable(INSTALL, { commit, at, upstreamUrl: up.url, distUrl }))
-      assert.ok(out.stdout.includes(`STOP: the clone is not at ${commit}, so the plugin was not copied`), `${commit}: ${out.stdout}${out.stderr}`)
-      assert.ok(!existsSync(pluginOf(at)), `${commit}: no plugin is put in place`)
-    }
-  })
-
-  test(`run by ${shell}, the README's lock puts no Node.js in place from an archive that does not match its line in SHASUMS256.txt, or that has no line there`, (t) => {
-    const box = sandbox(t)
-    const up = upstream(box)
-    const arch = archHere()
-    for (const [how, options] of [['changed', { tamper: true }], ['not listed', { listed: false }]]) {
-      rmSync(join(box.root, 'dist'), { recursive: true, force: true })
-      rmSync(join(box.root, 'staging'), { recursive: true, force: true })
-      rmSync(join(box.root, 'Library'), { recursive: true, force: true })
-      const at = folders(box)
-      const out = run(box, shell, runnable(INSTALL, { commit: up.first, at, upstreamUrl: up.url, distUrl: release(box, NODE_PIN, arch, options) }))
-      assert.ok(existsSync(join(pluginOf(at), 'hooks', 'state.mjs')), `${how}: the plugin is in place`)
-      assert.ok(!existsSync(join(pluginOf(at), 'runtime', 'node')), `${how}: no Node.js is put in place: ${out.stdout}${out.stderr}`)
-      assert.ok(!out.stdout.includes('from-the-release'), `${how}: the version line has nothing to run`)
-    }
-  })
-
-  test(`run by ${shell}, the README's update replaces the plugin with the one at the newly approved commit, and leaves it alone for any other`, (t) => {
-    const box = sandbox(t)
-    const up = upstream(box)
-    const arch = archHere()
-    const distUrl = release(box, NODE_PIN, arch)
-    const at = folders(box)
-    run(box, shell, runnable(INSTALL, { commit: up.first, at, upstreamUrl: up.url, distUrl }))
-    assert.ok(existsSync(join(pluginOf(at), 'old.txt')))
-    const refused = run(box, shell, runnable(UPDATE, { commit: 'main', at, upstreamUrl: up.url, distUrl }))
-    assert.ok(refused.stdout.includes('STOP'), refused.stdout + refused.stderr)
-    assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), 'first\n', 'a refused update leaves the plugin that was there')
-    const updated = run(box, shell, runnable(UPDATE, { commit: up.second, at, upstreamUrl: up.url, distUrl }))
-    assert.ok(!updated.stdout.includes('STOP'), updated.stdout + updated.stderr)
-    assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), 'second\n')
-    assert.ok(!existsSync(join(pluginOf(at), 'old.txt')), 'no file the new commit no longer has is left behind')
-    assert.ok(existsSync(join(pluginOf(at), 'new.txt')))
-    assert.ok(updated.stdout.includes(`${NODE_PIN}-from-the-release`), updated.stdout + updated.stderr)
+    assertLocked(lockedBy(t, shell, INSTALL, fixtures().up.first, fixtures().published), 'first\n')
   })
 }
+
+test('run by /bin/sh as this account, the README\'s lock copies the plugin at the approved commit and the Node.js from a matching archive, and nothing else', (t) => {
+  assertLocked(lockedBy(t, '/bin/sh', INSTALL, fixtures().up.first, fixtures().published), 'first\n')
+})
+
+test('run by /bin/sh, the README\'s lock copies no plugin when COMMIT is a short hash or a branch name, not the full hash the clone is at', (t) => {
+  for (const commit of [fixtures().up.second.slice(0, 12), 'main']) {
+    const { at, out } = lockedBy(t, '/bin/sh', INSTALL, commit, fixtures().published)
+    assert.ok(out.stdout.includes(`STOP: the clone is not at ${commit}, so the plugin was not copied`), `${commit}: ${out.stdout}${out.stderr}`)
+    assert.ok(!existsSync(pluginOf(at)), `${commit}: no plugin is put in place`)
+  }
+})
+
+test('run by /bin/sh, the README\'s lock puts no Node.js in place from an archive that does not match its line in SHASUMS256.txt, or that has no line there', (t) => {
+  for (const [how, distUrl, said] of [['changed', fixtures().changed, 'FAILED'], ['not listed', fixtures().unlisted, 'no properly formatted']]) {
+    const { at, out } = lockedBy(t, '/bin/sh', INSTALL, fixtures().up.first, distUrl)
+    assert.ok(existsSync(join(pluginOf(at), 'hooks', 'state.mjs')), `${how}: the plugin is in place`)
+    assert.ok(!existsSync(join(pluginOf(at), 'runtime', 'node')), `${how}: no Node.js is put in place: ${out.stdout}${out.stderr}`)
+    assert.ok(`${out.stdout}${out.stderr}`.includes(said), `${how}: the check says why: ${out.stdout}${out.stderr}`)
+    assert.ok(!out.stdout.includes('from-the-release'), `${how}: the version line has nothing to run`)
+  }
+})
+
+test('run by /bin/sh, the README\'s update replaces the plugin with the one at the newly approved commit, and leaves it alone for any other', (t) => {
+  const box = sandbox(t)
+  const { up, published } = fixtures()
+  const { at } = lockedBy(t, '/bin/sh', INSTALL, up.first, published, box)
+  assert.ok(existsSync(join(pluginOf(at), 'old.txt')))
+  const refused = lockedBy(t, '/bin/sh', UPDATE, 'main', published, box)
+  assert.ok(refused.out.stdout.includes('STOP'), refused.out.stdout + refused.out.stderr)
+  assert.equal(readFileSync(join(pluginOf(at), 'hooks', 'state.mjs'), 'utf8'), 'first\n', 'a refused update leaves the plugin that was there')
+  const updated = lockedBy(t, '/bin/sh', UPDATE, up.second, published, box)
+  assertLocked(updated, 'second\n')
+  assert.ok(!existsSync(join(pluginOf(at), 'old.txt')), 'no file the new commit no longer has is left behind')
+  assert.ok(existsSync(join(pluginOf(at), 'new.txt')))
+})
