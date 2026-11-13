@@ -9,7 +9,9 @@
  * reads an environment variable or an argument of the process.
  */
 
+import { changeOf, checkoutsDir, deniedCheckoutWrite, headTask, heldDetached, heldMove, holdCheckout, pinCheckout, settleCheckout } from './checkout.mjs'
 import { commandInto, fileToolInto, shown } from './check-hold.mjs'
+import { repoContext } from './git.mjs'
 import { harnessHome, logError } from './home.mjs'
 import { askToolCall, denyToolCall, guard, pass, sendBack, tellPerson } from './hook.mjs'
 import { readRootFile } from './gates/root-settings.mjs'
@@ -53,27 +55,80 @@ function logged(found) {
   return found
 }
 
-/** Before a shell command or a file write: refuse one into the rounds folder, and hold a change to the work past the limit. */
+/** The folders no agent writes into: the rounds of each task, and the task each checkout is filed under. */
+const KEPT = [
+  ['rounds', roundsDir, deniedRoundsWrite],
+  ['checkouts', checkoutsDir, deniedCheckoutWrite],
+]
+
+/** The refusal of a call that would write into a folder the harness keeps, or `null`. */
+function intoKept(tool, args, cwd, home) {
+  for (const [name, dirOf, denied] of KEPT) {
+    const dir = dirOf(home)
+    if (tool === 'Bash' && commandInto(args.command, cwd, name)) return denied(shown(args.command), dir)
+    if (FILE_TOOLS.has(tool)) {
+      const path = fileToolInto(tool, args, cwd, dir)
+      if (path !== null) return denied(`${tool} ${shown(path)}`, dir)
+    }
+  }
+  return null
+}
+
+/**
+ * For a change a file tool is about to make to the work tree of the checkout
+ * the agent works in: the checkout filed under HEAD's task when it has no
+ * record yet, and nothing more; or, when HEAD names another task than the
+ * record, the change kept as held for a person, as `{ from, to, repo, root }`
+ * (`to` is `null` for a detached HEAD). `null` when nothing is held. `known`
+ * is the checkout of `cwd` when the caller has read it already.
+ */
+function checkoutChange(call, args, cwd, home, known = null) {
+  const ctx = known ?? repoContext(cwd)
+  if (!ctx?.root || fileToolInto(call.tool, args, cwd, ctx.root) === null) return null
+  const { file, record } = settleCheckout({
+    ctx,
+    home,
+    transcriptPath: call.transcript_path,
+    onUnreadable: (error, path) => logError('rounds', error, { file: path, note: 'the record of the checkout was taken as none, and is written over now' }),
+  })
+  if (!record) {
+    pinCheckout({ ctx, home })
+    return null
+  }
+  const change = changeOf(record, headTask(ctx))
+  if (!change) return null
+  if (call.tool_use_id) holdCheckout(file, call, change.to)
+  return { from: record.task, to: change.to, repo: ctx.name, root: ctx.root }
+}
+
+/**
+ * Before a shell command or a file write: refuse one into the rounds folder
+ * or the checkouts folder; hold a change to the work of a checkout whose
+ * HEAD names another task than it is filed under; and hold a change to the
+ * work past the limit.
+ */
 function beforeCall(input, root) {
   const tool = input.tool_name
   const args = input.tool_input ?? {}
   const cwd = textOf(input.cwd) ?? process.cwd()
-  const dir = roundsDir(harnessHome())
-  if (tool === 'Bash') {
-    if (commandInto(args.command, cwd, 'rounds')) return denyToolCall(deniedRoundsWrite(shown(args.command), dir))
-  } else if (FILE_TOOLS.has(tool)) {
-    const path = fileToolInto(tool, args, cwd, dir)
-    if (path !== null) return denyToolCall(deniedRoundsWrite(`${tool} ${shown(path)}`, dir))
-  } else return pass()
+  const home = harnessHome()
+  if (tool !== 'Bash' && !FILE_TOOLS.has(tool)) return pass()
+  const refused = intoKept(tool, args, cwd, home)
+  if (refused) return denyToolCall(refused)
 
-  const place = placeIn(input)
-  if (!place) return pass()
-  const intoWork = FILE_TOOLS.has(tool) && fileToolInto(tool, args, cwd, place.ctx.root) !== null
   const toolUseId = textOf(input.tool_use_id)
-  const hold = intoWork && toolUseId ? { tool_use_id: toolUseId, tool, session_id: textOf(input.session_id), agent_id: textOf(input.agent_id), transcript_path: textOf(input.transcript_path) } : null
-  const found = settled(place, input, root, hold)
-  if (!intoWork || !found?.standing.held) return pass()
-  return askToolCall(heldRepair(logged(found)))
+  const call = { tool_use_id: toolUseId, tool, session_id: textOf(input.session_id), agent_id: textOf(input.agent_id), transcript_path: textOf(input.transcript_path) }
+  const place = placeIn(input)
+  // Named by its directory, the place is the checkout the agent works in, so git is not asked about it twice.
+  const moved = FILE_TOOLS.has(tool) ? checkoutChange(call, args, cwd, home, place && place.line === null ? place.ctx : null) : null
+  // A checkout moving to another task is the person's to allow before anything is counted for either task.
+  if (moved?.to) return askToolCall(heldMove(moved))
+
+  const intoWork = place !== null && FILE_TOOLS.has(tool) && fileToolInto(tool, args, cwd, place.ctx.root) !== null
+  const found = place ? settled(place, input, root, intoWork && toolUseId ? call : null) : null
+  const repair = intoWork && found?.standing.held ? logged(found) : null
+  if (moved) return askToolCall(heldDetached({ task: moved.from, repo: moved.repo, root: moved.root, repair }))
+  return repair ? askToolCall(heldRepair(repair)) : pass()
 }
 
 /** When a turn ends: send it back once when the work was changed past the limit with no person releasing the round. */

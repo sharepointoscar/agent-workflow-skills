@@ -6,15 +6,18 @@
  * names it first: the first line of a subagent's own brief, else, for a
  * subagent with no line of its own that works where its session does, the
  * first line of the session's first prompt, which is also the line of the
- * session's own agent. With no line, the directory the agent works in names
- * it: the issue its branch is named for, else the feature number, else the
- * branch itself. A directory outside any repository, and a detached HEAD,
- * name no task, so nothing is filed for them without a line.
+ * session's own agent. With no line, the checkout the agent works in names
+ * it: the task its record says it is filed under (`lib/checkout.mjs`),
+ * whatever its branch is called now, else the issue its branch is named for,
+ * else the feature number, else the branch itself. A directory outside any
+ * repository, and a detached HEAD in a checkout with no record, name no
+ * task, so nothing is filed for them without a line.
  *
  * A line is filed as the receipt hook files it: both ask `receipt-place.mjs`.
  */
 
 import { join } from 'node:path'
+import { pinnedTask } from './checkout.mjs'
 import { repoContext, workTreeOf } from './git.mjs'
 import { firstPromptOf } from './receipt.mjs'
 import { byLine as filedByLine, withHost } from './receipt-place.mjs'
@@ -118,6 +121,9 @@ export function placeOf({ cwd, transcriptPath = null, agentId = null }, outcome)
 
   const ctx = repoContext(cwd)
   if (!ctx) throw noPlace('outside', malformed, outcome)
+  // A checkout keeps the task it was filed under, whatever its branch is renamed to.
+  const pinned = pinnedTask(ctx, { transcriptPath })
+  if (pinned) return { ctx, task: pinned, line: null }
   try {
     return { ctx, task: taskFor(ctx), line: null }
   } catch (error) {

@@ -102,9 +102,9 @@ function leadsIn(path, base) {
  * The path a call of a file tool names, when it leads to the folder `dir` or
  * into it by any way it may be read, else `null`, as for any other tool.
  * `cwd` is where a relative path starts. Used for the folder of the checks
- * here, for the folder of the repair rounds and the work tree of a task
- * (`hooks/rounds.mjs`), and for the folder of the task graphs
- * (`lib/graph-hold.mjs`).
+ * here, for the folders of the repair rounds and of the checkouts, and the
+ * work tree of a task (`lib/rounds-hook.mjs`), and for the folder of the
+ * task graphs (`lib/graph-hold.mjs`).
  */
 export function fileToolInto(tool, input, cwd, dir) {
   const path = input?.[WRITES[tool]]
@@ -117,8 +117,8 @@ export function fileToolInto(tool, input, cwd, dir) {
 
 /**
  * Whether the Bash `line` may write into the folder `name` of the harness
- * home: `check` for the checks, `rounds` for the repair rounds, `graph` for
- * the task graphs.
+ * home: `check` for the checks, `rounds` for the repair rounds, `checkouts`
+ * for the task each checkout is filed under, `graph` for the task graphs.
  *
  * A line is about the folder when it spells its path, when a word of one of
  * its commands leads into it, or when a command runs inside it. Such a line

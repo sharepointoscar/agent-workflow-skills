@@ -15,7 +15,8 @@ import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
 import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
 import { oneLine } from './state.mjs'
-import { issueFromBranch } from './task.mjs'
+import { pinnedTask } from './checkout.mjs'
+import { taskFor } from './task.mjs'
 
 /**
  * Every checkout of the repository `root` is part of: `{ path, head, branch }`
@@ -41,10 +42,31 @@ export function checkoutOf(root, branch) {
 }
 
 /**
+ * The checkout of the repository `root` is part of that is filed under the
+ * task `branch` names (`lib/checkout.mjs`), whatever is checked out in it
+ * now, or `null`: a branch renamed after a pass still has its checkout.
+ */
+function filedCheckoutOf(root, branch) {
+  let key
+  try {
+    key = taskFor({ branch }).key
+  } catch {
+    return null
+  }
+  return checkoutsOf(root).find((entry) => pinnedTask({ root: entry.path, branch: entry.branch })?.key === key)?.path ?? null
+}
+
+/** The task the checkout `ctx` is filed under, else the one its branch names, else `null`. */
+function taskOfCheckout(ctx) {
+  return pinnedTask(ctx) ?? (ctx.branch ? taskFor(ctx) : null)
+}
+
+/**
  * The files `node` owns that changed after the commit of the pass that
  * stands for it: `{ changed, lost }`. They are read in the checkout of the
- * branch it passed on, committed or not, and new files git does not ignore;
- * with no such checkout, on that branch. `lost` says the commit it passed on
+ * branch it passed on, or the checkout filed under that branch's task when
+ * the branch was renamed, committed or not, and new files git does not
+ * ignore; with no such checkout, on that branch. `lost` says the commit it passed on
  * is not in the repository any more, so nothing can be compared with it. A
  * branch that is gone leaves nothing to compare, and nothing is said to have
  * changed. `root` is any checkout of the repository.
@@ -54,7 +76,7 @@ export function changedAfterPass(node, root) {
   const none = { changed: [], lost: false }
   if (!passed?.commit || !passed.branch || !root) return none
   if (git(root, 'cat-file', '-e', `${passed.commit}^{commit}`) === null) return { changed: [], lost: true }
-  const checkout = checkoutOf(root, passed.branch)
+  const checkout = checkoutOf(root, passed.branch) ?? filedCheckoutOf(root, passed.branch)
   let files
   if (checkout) files = changedSince(checkout, passed.commit)
   else {
@@ -182,8 +204,9 @@ function checkoutHolding(path) {
  * it: `{ record, node, state, changed, lost, pass, file, ctx, ownCheckout }`
  * each (`state`, `changed` and `lost` as `liveStatus()` gives them), where
  * `file` is the path from the top of the repository and `ownCheckout` says
- * whether the checkout that holds `path` is on a branch named for the issue
- * of the node, where its own work is done. `cache` keeps what git said of each checkout,
+ * whether the checkout that holds `path` is filed under the issue of the
+ * node (`lib/checkout.mjs`), else on a branch named for it, where its own
+ * work is done. `cache` keeps what git said of each checkout,
  * for the paths of one call. `[]` when the path is in no repository or the
  * repository has no graph.
  */
@@ -194,7 +217,7 @@ export function ownersOf(home, path, cache = new Map()) {
   if (!checkout) return []
   if (!cache.has(checkout)) {
     const ctx = repoContext(checkout)
-    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: ctx.branch ? issueFromBranch(ctx.branch) : null } : null)
+    cache.set(checkout, ctx ? { ctx, graphs: graphsOf(home, ctx.name).filter((found) => found.record && !isClosed(found.record)), root: realOf(ctx.root), issue: taskOfCheckout(ctx)?.issue ?? null } : null)
   }
   const known = cache.get(checkout)
   if (!known || !known.graphs.length) return []
