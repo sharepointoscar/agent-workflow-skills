@@ -114,3 +114,16 @@ test('a person can rely on a lesson not being accepted when its task-graph gate 
   })
   assert.match(said, /a task labelled `code` needs only `verified`/)
 })
+
+test("a person can rely on a lesson about a task-graph gate being accepted only when that gate is what holds the task: a task with another label is held by the gate of its own label, not by the lesson's", (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/15-lessons')
+  const said = stillReproduces(box, repo, {
+    failure: 'A schema change passed with no second opinion.',
+    class: 'a schema change without a second opinion',
+    layer: 'graph: split or gate rule',
+    artifact: { kind: 'graph', label: 'data', check: 'second-opinion' },
+    reproduction: { label: 'security' },
+  })
+  assert.match(said, /a task labelled `security` is held to `second-opinion` by the gate of its own label, not by the gate of `data` this lesson names/)
+})
