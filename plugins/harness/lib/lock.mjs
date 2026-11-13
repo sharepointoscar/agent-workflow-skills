@@ -5,9 +5,10 @@
  * Three things have to be out of that account's reach, and are checked in
  * this order:
  *
- * 1. The code: the plugin's folder, everything in it, and every folder above
- *    it up to `/`. Whoever can write the folder above can put another
- *    harness in its place.
+ * 1. The code: the path Claude Code reached the plugin's folder through, the
+ *    folder, everything in it, and every folder above it up to `/`. Whoever
+ *    can write the folder above can put another harness in its place, and
+ *    whoever can write the folder a link is in can point the link at one.
  * 2. The Node.js that runs it (`process.execPath`, where it really is), and
  *    every folder above it. A `sudo` install copies one into the plugin as
  *    `runtime/node`, which `runtime/run` starts.
@@ -25,7 +26,8 @@
  * was checked.
  *
  * The check names the first path that fails, nearest the thing checked
- * first: the thing itself, then what is in it, then the folders above it.
+ * first: for the code, a link on the path it was reached through, then the
+ * thing itself, then what is in it, then the folders above it.
  * The session is told in one line (`lockLine()`); a locked harness is told
  * nothing.
  *
@@ -117,10 +119,32 @@ function real(path) {
   }
 }
 
-/** The code: the plugin folder, then what is in it, then the folders above it. */
+/**
+ * The first link on the path `path` was reached through, nearest it first:
+ * `{ path, reason }`, or `null`. With none, that path is where the folder
+ * really is, and the checks of the real path cover every part of it.
+ */
+function reachedFault(path, look) {
+  for (let at = path; ; at = dirname(at)) {
+    let stats
+    try {
+      stats = look.lstat(at)
+    } catch (error) {
+      return { path: at, reason: `could not be looked at (${because(error)})` }
+    }
+    if (stats.isSymbolicLink()) return { path: at, reason: LINK }
+    if (dirname(at) === at) return null
+  }
+}
+
+/** The code: a link on the path it was reached through, then the plugin folder, then what is in it, then the folders above it. */
 function codeFault(pluginRoot, look) {
-  const where = real(pluginRoot)
-  if (!where.path) return { check: 'code', target: pluginRoot, path: pluginRoot, reason: where.reason }
+  // A trailing slash would make the folder's own lstat follow a link.
+  const reached = pluginRoot.length > 1 ? pluginRoot.replace(/\/+$/, '') : pluginRoot
+  const link = reachedFault(reached, look)
+  if (link) return { check: 'code', target: reached, ...link }
+  const where = real(reached)
+  if (!where.path) return { check: 'code', target: reached, path: reached, reason: where.reason }
   const root = where.path
   const own = fault(root, look)
   const found = own.reason ? { path: root, reason: own.reason } : treeFault(root, look) ?? aboveFault(root, look)
@@ -173,7 +197,7 @@ function systemRelease() {
 /**
  * What keeps the harness from being locked, or `null` when it is.
  *
- * `pluginRoot` is the plugin's folder, `interpreter` the Node.js running it,
+ * `pluginRoot` is the plugin's folder as Claude Code reached it, `interpreter` the Node.js running it,
  * `dropIn` the managed setting's path (`dropInFile()`), `platform` as
  * `process.platform` names it, `release` what the kernel says it is (the
  * system's own unless a test gives one). `ownerOf` says who owns a path and whether

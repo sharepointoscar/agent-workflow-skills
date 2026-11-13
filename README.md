@@ -286,11 +286,13 @@ agent could change, such as:
 The harness is not locked: its code in <checkout>/plugins/harness can be changed without sudo, because <checkout>/plugins/harness is owned by uid <your uid>, not by root. Until it is locked, an agent running as you can switch the harness off or change it; "Locking the harness" in the README gives the sudo commands that lock it.
 ```
 
-A locked harness says nothing. The line names the code first (the folder the running hook was
-loaded from, everything in it, and every folder above it), then the Node.js that runs it, then the
-drop-in: a missing drop-in, one your account could change, or one that does not set
-`"enabledPlugins": {"harness@harness-managed": true}`. Because it checks the folder the hook was
-loaded from, a copy of the plugin Claude Code runs from anywhere else is named too.
+A locked harness says nothing. The line names the code first (a link on the path Claude Code started
+the hook through, then the folder the running hook was loaded from, everything in it, and every
+folder above it), then the Node.js that runs it, then the drop-in: a missing drop-in, one your
+account could change, or one that does not set `"enabledPlugins": {"harness@harness-managed": true}`.
+Because it checks the folder the hook was loaded from, a copy of the plugin Claude Code runs from
+anywhere else is named too, and so is a plugin Claude Code reaches through a link, which whoever can
+write the link's folder can point at another harness.
 
 **To lock it.** Run these yourself, in a terminal, from a checkout of this repository, and never
 hand them to an agent. Use a Node.js that is one program on its own: `otool -L "$(command -v

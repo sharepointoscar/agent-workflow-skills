@@ -45,7 +45,8 @@
  * context has been written out whole.
  */
 
-import { lstatSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from './check.mjs'
 import { systemOwner } from './gates/root-settings.mjs'
@@ -57,8 +58,25 @@ import { NoPlace, byLine, lineText, placeOf } from './state-place.mjs'
 import { claimBrief, leaveBrief, leaveTicket } from './state-tickets.mjs'
 import { parseTaskLine } from './task.mjs'
 
-/** The plugin's folder: the one this hook was loaded from, which is the code that runs. */
+/** The plugin's folder: the one this hook was loaded from, which is the code that runs. Node.js names it where it really is. */
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+/**
+ * The plugin's folder as Claude Code reached it: the folder above the hook's
+ * script as Claude Code started it (`startedAs`, which Node.js keeps as it
+ * was given, links and all), when that is where this code really is; else
+ * `PLUGIN_ROOT`. Claude Code runs the plugin through that path again at the
+ * next start, so a link on it is part of what has to be out of reach.
+ */
+function reachedRoot(startedAs) {
+  if (typeof startedAs !== 'string' || !isAbsolute(startedAs)) return PLUGIN_ROOT
+  const root = dirname(dirname(startedAs))
+  try {
+    return realpathSync(root) === realpathSync(PLUGIN_ROOT) ? root : PLUGIN_ROOT
+  } catch {
+    return PLUGIN_ROOT
+  }
+}
 
 /** What a session on a detached HEAD whose first prompt names no task is told. */
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
@@ -168,10 +186,11 @@ function ticketFor(input) {
  *
  * `dropIn` is the managed setting that keeps the harness on, the fixed path
  * `hooks/state.mjs` hands in (`DROP_IN_FILE`). `ownerOf`, `lstat` and
- * `release` are left to the system; a test hands its own, as
+ * `release` are left to the system, and `startedAs` is the path of the
+ * script Node.js was started with; a test hands its own, as
  * `test/lock-stand-in.mjs` does.
  */
-export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, release } = {}) {
+export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, release, startedAs = process.argv[1] } = {}) {
   let event = null
   let systemMessage = null
   let additionalContext = null
@@ -181,7 +200,7 @@ export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, re
     const input = readHookInput()
     event = input.hook_event_name ?? null
     // First, so that the person is told even when the state cannot be read.
-    if (event === 'SessionStart') systemMessage = lockLine(lockProblem({ pluginRoot: PLUGIN_ROOT, interpreter: process.execPath, dropIn, platform: process.platform, release }, { ownerOf, lstat }))
+    if (event === 'SessionStart') systemMessage = lockLine(lockProblem({ pluginRoot: reachedRoot(startedAs), interpreter: process.execPath, dropIn, platform: process.platform, release }, { ownerOf, lstat }))
     if (event === 'PreToolUse' && typeof input.tool_name === 'string' && input.tool_name.startsWith(TOOL_PREFIX)) ticketFor(input)
     if (event === 'PreToolUse' && input.tool_name === 'Agent') briefFor(input)
     additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : event === 'SubagentStart' ? subagentContext(input) : null
