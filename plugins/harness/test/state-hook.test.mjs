@@ -9,12 +9,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 import { callTool, recordState } from './helpers/state-server.mjs'
+import { lockedHook } from './lock-stand-in.mjs'
 
-const STATE_HOOK = join(PLUGIN_ROOT, 'hooks', 'state.mjs')
+// The hook of a locked harness, so that what it hands the session is all a test here sees (`test/lock-stand-in.mjs`).
+const STATE_HOOK = lockedHook()
 const STATE_COMMAND = join(PLUGIN_ROOT, 'scripts', 'state.mjs')
 const SESSION = '33333333-4444-4555-8666-777777777777'
 
@@ -340,7 +342,14 @@ test('the session is told the tools that add to the record, and what it records 
   const installed = { hook: join(plugin, 'hooks', 'state.mjs'), server: join(plugin, 'servers', 'state.mjs') }
   record(box, repo, 'step', 'Writing the tests', installed)
 
-  const context = contextOf(startSession(box, repo, 'startup', { hook: installed.hook }))
+  const run = startSession(box, repo, 'startup', { hook: installed.hook })
+  assert.equal(run.status, 0, run.stderr)
+  const { systemMessage, ...handed } = JSON.parse(run.stdout)
+  // The copy is the real hook in a folder this account owns, with the lock checked as the system has it (#18 · The harness itself cannot be switched off without sudo): the person is told so, in a line of its own.
+  const reason = process.getuid() === 0 ? 'can be written by the account this session runs as' : `is owned by uid ${lstatSync(plugin).uid}, not by root`
+  assert.equal(systemMessage, `The harness is not locked: its code in ${plugin} can be changed without sudo, because ${plugin} ${reason}. Until it is locked, an agent running as you can switch the harness off or change it; "Locking the harness" in the README gives the sudo commands that lock it.`)
+  const context = contextOf({ ...run, stdout: JSON.stringify(handed) })
+  assert.ok(!context.includes('not locked'), 'and the line is not put into the context')
   assert.ok(context.includes('Record with the `mcp__plugin_harness_state__record` tool'), 'the session is told the tool that records')
   assert.ok(!context.includes(plugin) && !context.includes('node '), 'and no path or command line for a shell to read')
 

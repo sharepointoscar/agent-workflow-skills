@@ -38,7 +38,9 @@
  * the call. That makes the exit code of this script part of the gate. It
  * exits 0 whenever it ran, with an answer or with none (`guard`); any other
  * way of ending stops every Bash command and every file write until the
- * plugin is repaired or disabled.
+ * plugin is repaired, or, where it is not locked, disabled. A locked harness
+ * is not disabled: it is repaired or unlocked with the sudo commands under
+ * "Locking the harness" in the README.
  */
 
 import { gatesHook } from '../lib/gates/hook.mjs'

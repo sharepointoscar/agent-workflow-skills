@@ -44,10 +44,10 @@ function start(handler, box, payload) {
   return done.stdout ? JSON.parse(done.stdout) : null
 }
 
-/** What every rules hook must be: run through node with no shell, and waited for. */
+/** What every rules hook must be: started through runtime/run, with the path one argument, and waited for. */
 function assertRunsInline(handler) {
   assert.equal(handler.type, 'command')
-  assert.equal(handler.command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+  assert.deepEqual([handler.command, handler.args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
   assert.notEqual(handler.async, true, 'a hook that is not waited for cannot refuse anything')
   assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 10, 'it is given time for git to answer')
 }

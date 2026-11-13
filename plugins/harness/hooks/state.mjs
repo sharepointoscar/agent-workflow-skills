@@ -1,162 +1,19 @@
 #!/usr/bin/env node
 /**
- * The state hook.
+ * The state hook. Runs on `SessionStart`, on `SubagentStart`, and on
+ * `PreToolUse` for `Agent` and for the tools of the state server.
  *
- * On `SessionStart` it puts the recorded state of the session's task into
- * its context, so a new session inherits the record instead of a retelling:
- * the step the work is on, the decisions made, what failed and what is
- * waiting for approval. The task is the one the `HARNESS-TASK` line of the
- * session's first prompt names, when its transcript holds one, else the one
- * the current branch names (`lib/state-place.mjs`). On a detached HEAD with
- * no line it says, in one sentence, that nothing is kept for the work there. Claude Code runs `SessionStart` when a
- * session starts, is resumed or forked, after `/clear`, and after its context
- * was compacted. The hook answers all of them the same way, because in each
- * the state is either missing from the context or may have changed since it
- * was put there.
- *
- * On `PreToolUse` for a tool of the state server it leaves the server a
- * ticket for the call, saying which agent is calling and where it works
- * (`lib/state-tickets.mjs`). On `PreToolUse` for `Agent` it keeps the
- * `HARNESS-TASK` line of the brief, and on `SubagentStart` it hands the
- * subagent the state of the task its brief's line names, saying which line
- * that is. It says nothing before a call: it never decides whether a call
- * may go ahead.
- *
+ * When a session starts it hands the session the recorded state of its
+ * task; when a subagent starts, the state of the task its brief's
+ * `HARNESS-TASK` line names; before a call of a state tool it leaves the
+ * server a ticket saying who calls. When a session starts it also tells the
+ * person when the harness is not locked, reading the managed setting at the
+ * one place fixed for the system (`DROP_IN_FILE`), which nothing an agent
+ * can set moves. What it does and how it fails is in `lib/state-hook.mjs`.
  * It can never keep a session from starting or a call from being made.
- * Whatever happens it exits 0. A task with no state file yet is given one
- * line naming the tool to record with, when it is an issue, a feature or a
- * task a `HARNESS-TASK` line names; any other branch adds nothing. Neither
- * logs anything. A state file that cannot be read is not passed over in
- * silence, which would look like no state at all: the agent is told the file
- * could not be read. Any other failure is one line in
- * `<harness home>/logs/errors.log`.
- *
- * Unlike the receipt hook this one prints, so it does not use `observe()`. It
- * does not call `process.exit()` either: the process ends by itself once the
- * context has been written out whole.
  */
 
-import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from '../lib/check.mjs'
-import { harnessHome, logError } from '../lib/home.mjs'
-import { readHookInput } from '../lib/hook.mjs'
-import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath } from '../lib/state.mjs'
-import { NoPlace, byLine, lineText, placeOf } from '../lib/state-place.mjs'
-import { claimBrief, leaveBrief, leaveTicket } from '../lib/state-tickets.mjs'
-import { parseTaskLine } from '../lib/task.mjs'
+import { stateHook } from '../lib/state-hook.mjs'
+import { DROP_IN_FILE } from '../lib/lock.mjs'
 
-/** What a session on a detached HEAD whose first prompt names no task is told. */
-const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
-
-/** The text to put into the context of the session starting in `cwd`, or `null` for nothing. */
-function stateContext(cwd, transcriptPath) {
-  let place
-  try {
-    place = placeOf({ cwd, transcriptPath }, 'nothing is handed to this session')
-  } catch (error) {
-    if (!(error instanceof NoPlace)) throw error
-    // Outside any repository there is no task to have state; a detached HEAD is said, not logged: nothing went wrong.
-    return error.reason === 'detached' ? DETACHED_AT_START : null
-  }
-  const { ctx, task, line } = place
-  // The state first, then one line on the check of the task when it has one.
-  return [recordedState(ctx, task, line), checkPointer(ctx, task)].filter(Boolean).join('\n\n') || null
-}
-
-/** What the session is handed of the state of the task: the record, a line naming the tool, or that the file could not be read. */
-function recordedState(ctx, task, line) {
-  const file = statePath(harnessHome(), ctx.name, task.key)
-  try {
-    const state = readState(file)
-    if (state) return renderContext(state)
-    // A task with no state yet: one line naming the tool, on a branch named for an issue or a feature, or for a task a line names. Not on main.
-    return line || task.issue !== null || task.feature !== null ? renderReminder({ ctx, task }) : null
-  } catch (error) {
-    if (!(error instanceof UnreadableState)) throw error
-    logError('state', error, { event: 'SessionStart', file })
-    return renderUnreadable({ ctx, task, file, reason: error.message })
-  }
-}
-
-/**
- * One line for a task that has a check (`lib/check.mjs`): that it has one,
- * whether a person agreed to it, and the tool that shows it. Nothing an agent
- * declared is put into the context here: the tool shows it, quoted as data.
- * `null` for a task with no check.
- */
-function checkPointer(ctx, task) {
-  const file = checkPath(harnessHome(), ctx.name, task.key)
-  try {
-    const check = readCheck(file)
-    if (!check) return null
-    return `This task has a check, kept by the harness plugin: what "done" means for it, declared ${check.declared.at} and ${check.agreed ? 'recorded as agreed by a person' : 'not agreed yet'}. Read it with the \`${SHOW_TOOL}\` tool before you work: a turn that reports the task done is sent back until the record shows the proof.`
-  } catch (error) {
-    if (!(error instanceof UnreadableCheck)) throw error
-    logError('state', error, { event: 'SessionStart', file })
-    return `The check file of this task could not be read (${error.message}), so what "done" means for it is not known. Tell the person; the file is ${file}`
-  }
-}
-
-/** The `HARNESS-TASK` line that opens `text`, or `null` when there is none in either form. */
-function lineOf(text) {
-  const line = parseTaskLine(text)
-  return line && !line.malformed ? line : null
-}
-
-/** Keep the line of the brief of an `Agent` call, for the subagent it starts. */
-function briefFor(input) {
-  const line = lineOf(input.tool_input?.prompt)
-  leaveBrief(harnessHome(), input.session_id, input.tool_use_id, {
-    line: line ? lineText(line) : null,
-    agent_type: typeof input.tool_input?.subagent_type === 'string' && input.tool_input.subagent_type ? input.tool_input.subagent_type : null,
-    cwd: typeof input.cwd === 'string' ? input.cwd : null,
-  })
-}
-
-/**
- * What a subagent that starts is handed: the state of the task its brief's
- * line names, under a line that says which, or `null` for a brief with no
- * line or a task with no state.
- */
-function subagentContext(input) {
-  const brief = claimBrief(harnessHome(), input.session_id, typeof input.agent_type === 'string' ? input.agent_type : null)
-  const line = lineOf(brief?.line)
-  if (!line) return null
-  const { ctx, task } = byLine(line, [input.cwd, brief.cwd])
-  const file = statePath(harnessHome(), ctx.name, task.key)
-  // Which line it is handed the state for: were it ever paired with another subagent's brief, the subagent can see so.
-  const handed = `This subagent's brief starts with \`${lineText(line)}\`, so it is handed the recorded state of that task.`
-  try {
-    const state = readState(file)
-    return state ? `${handed}\n\n${renderContext(state)}` : null
-  } catch (error) {
-    if (!(error instanceof UnreadableState)) throw error
-    logError('state', error, { event: 'SubagentStart', file })
-    return `${handed}\n\n${renderUnreadable({ ctx, task, file, reason: error.message })}`
-  }
-}
-
-/** Leave the state server the ticket of a call of one of its tools. */
-function ticketFor(input) {
-  leaveTicket(harnessHome(), input.tool_use_id, {
-    tool: input.tool_name,
-    cwd: typeof input.cwd === 'string' ? input.cwd : null,
-    session_id: typeof input.session_id === 'string' ? input.session_id : null,
-    transcript_path: typeof input.transcript_path === 'string' ? input.transcript_path : null,
-    agent_id: typeof input.agent_id === 'string' && input.agent_id ? input.agent_id : null,
-    agent_type: typeof input.agent_type === 'string' && input.agent_type ? input.agent_type : null,
-  })
-}
-
-let event = null
-try {
-  // A reader that goes away early must not turn into a crash.
-  process.stdout.on('error', () => {})
-  const input = readHookInput()
-  event = input.hook_event_name ?? null
-  if (event === 'PreToolUse' && typeof input.tool_name === 'string' && input.tool_name.startsWith(TOOL_PREFIX)) ticketFor(input)
-  if (event === 'PreToolUse' && input.tool_name === 'Agent') briefFor(input)
-  const additionalContext = event === 'SessionStart' ? stateContext(input.cwd, input.transcript_path) : event === 'SubagentStart' ? subagentContext(input) : null
-  if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }))
-} catch (error) {
-  logError('state', error, { event })
-}
+stateHook(DROP_IN_FILE)

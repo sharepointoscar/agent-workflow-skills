@@ -108,8 +108,8 @@ function canWrite(path) {
  */
 export const systemOwner = (stats, path) => ({ uid: stats.uid, writable: canWrite(path) })
 
-/** What is wrong with who can write `path`, as the end of a sentence, or `null` when only root can. */
-function writableBy(stats, path, ownerOf) {
+/** What is wrong with who can write `path`, as the end of a sentence, or `null` when only root can. The lock check (`lib/lock.mjs`) applies the same rules. */
+export function writableBy(stats, path, ownerOf) {
   const { uid, writable } = ownerOf(stats, path)
   if (uid !== 0) return `is owned by uid ${uid}, not by root`
   if (stats.mode & WRITABLE_BY_OTHERS) return `can be written by its group or by others (mode ${(stats.mode & 0o777).toString(8)})`

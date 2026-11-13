@@ -24,7 +24,7 @@ test('Claude Code runs the state hook every time a session starts: new, resumed,
 
   assert.equal(state.length, 1, 'exactly one state hook on SessionStart')
   assert.equal(state[0].type, 'command')
-  assert.equal(state[0].command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+  assert.deepEqual([state[0].command, state[0].args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
   assert.equal(state[0].matcher, null, 'no matcher: SessionStart is matched on how the session started, and the state is wanted however it did')
   assert.notEqual(state[0].async, true, 'the context must be there before the first prompt is answered')
   assert.ok(state[0].timeout <= 30, 'a session start is not kept waiting long')
@@ -41,7 +41,7 @@ test('Claude Code runs the state hook every time a session starts: new, resumed,
 function typeStateCommand(box, cwd, given) {
   const { content } = readJson('.claude-plugin', 'plugin.json').commands.state
   const lines = content.split('\n')
-  const start = lines.findIndex((line) => line.startsWith('node '))
+  const start = lines.findIndex((line) => line.startsWith('/bin/sh '))
   const blank = lines.findIndex((line, i) => i > start && line.trim() === '')
   const commandLine = lines.slice(start, blank === -1 ? undefined : blank).join('\n').replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT).replaceAll('$ARGUMENTS', given)
   return spawnSync('/bin/sh', ['-c', commandLine], { cwd, env: box.env, encoding: 'utf8' })

@@ -38,7 +38,7 @@ test('Claude Code runs the receipt hook when a session stops and when a subagent
     const receipt = handlers().filter((h) => h.event === event && scriptsOf(h).some((s) => s.endsWith('/hooks/receipt.mjs')))
     assert.equal(receipt.length, 1, `exactly one receipt hook on ${event}`)
     assert.equal(receipt[0].type, 'command')
-    assert.equal(receipt[0].command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+    assert.deepEqual([receipt[0].command, receipt[0].args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
     assert.notEqual(receipt[0].async, true, 'the receipt must be written before a headless session exits, and async hooks are cancelled when it does')
     assert.equal(receipt[0].matcher, null, 'no matcher: it runs for every stop and every agent type')
   }

@@ -49,7 +49,7 @@ test('Claude Code runs the rounds hook before every file write and shell command
     if (handler.event === 'PreToolUse') assert.equal(handler.matcher, 'Bash|Write|Edit|MultiEdit|NotebookEdit', 'every tool that can change a file, and nothing else')
     else assert.equal(handler.matcher, null, 'a stop has nothing to match on')
     assert.equal(handler.type, 'command')
-    assert.equal(handler.command, 'node', 'run through node directly, with the script as an argument, so no shell re-reads the path')
+    assert.deepEqual([handler.command, handler.args[0]], ['/bin/sh', '${CLAUDE_PLUGIN_ROOT}/runtime/run'], 'started by /bin/sh through runtime/run, so the node installed beside it runs the script, and the path stays one argument that no shell re-reads')
     assert.notEqual(handler.async, true, 'a hook that is not waited for cannot hold anything')
     assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 20, 'it is given time to wait its turn at the record')
   }

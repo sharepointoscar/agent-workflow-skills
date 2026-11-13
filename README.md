@@ -251,8 +251,184 @@ To try it from a checkout without installing anything, start Claude Code with
 `claude --plugin-dir plugins/harness`.
 
 It needs `git`, and `node` on `PATH` in the shell Claude Code is started from (developed and tested
-on Node 22). The `gh` CLI is optional: it prints an issue's title beside its number, and posts a
-receipt when you ask for that.
+on Node 22); a locked harness runs the copy of Node.js it was locked with instead. The `gh` CLI is
+optional: it prints an issue's title beside its number, and posts a receipt when you ask for that.
+
+### Locking the harness
+
+Installed as above, the harness lives in folders your own account owns: an agent running as you can
+run `claude plugin disable harness@claude-skills` or edit the plugin's code, and every gate, rule
+and receipt goes with it. Locked, it cannot. The plugin, the Node.js that runs it, and the setting
+that keeps it switched on are then owned by root, and changing any of them takes `sudo`.
+
+Locking puts three things in place:
+
+| What | macOS | Linux |
+|---|---|---|
+| The plugin, in a marketplace of its own (`harness-managed`) | `/Library/Application Support/ClaudeCode/harness-marketplace/` | `/opt/claude-harness-marketplace/` |
+| The Node.js that runs it, from nodejs.org | `plugins/harness/runtime/node` in that folder | the same |
+| The setting that keeps it on, a drop-in managed setting | `/Library/Application Support/ClaudeCode/managed-settings.d/50-harness.json` | `/etc/claude-code/managed-settings.d/50-harness.json` |
+
+Claude Code applies managed settings over every file of yours: "Nothing in your own settings files
+or `--settings` overrides a managed key", and "Plugins force-enabled by managed settings can't be
+disabled this way" (Claude Code's settings pages). A `disableAllHooks` in your own settings leaves
+running "hooks from plugins force-enabled in managed `enabledPlugins`". Every hook, tool server and
+command of the plugin is started as `/bin/sh <plugin>/runtime/run <script>`, and `runtime/run`
+starts the `runtime/node` beside it, so no `node` your account can write, or put first on `PATH`,
+runs a hook. A checkout started with `--plugin-dir` has no `runtime/node`, and the `node` on `PATH`
+runs it. Windows and WSL have no lock: on Windows the harness cannot tell who owns a file, and on
+WSL Claude Code's documentation says `/etc/claude-code` "is user-writable".
+
+Every session tells you when the harness is not locked, in one line that names the first path an
+agent could change, such as:
+
+```text
+The harness is not locked: its code in <checkout>/plugins/harness can be changed without sudo, because <checkout>/plugins/harness is owned by uid <your uid>, not by root. Until it is locked, an agent running as you can switch the harness off or change it; "Locking the harness" in the README gives the sudo commands that lock it.
+```
+
+A locked harness says nothing. The line names the code first (a link on the path Claude Code started
+the hook through, then the folder the running hook was loaded from, everything in it, and every
+folder above it), then the Node.js that runs it, then the drop-in: a missing drop-in, one your
+account could change, or one that does not set `"enabledPlugins": {"harness@harness-managed": true}`.
+Because it checks the folder the hook was loaded from, a copy of the plugin Claude Code runs from
+anywhere else is named too, and so is a plugin Claude Code reaches through a link, which whoever can
+write the link's folder can point at another harness.
+
+**To lock it.** Run these yourself, in a terminal, and never hand them to an agent. Root takes the
+plugin from GitHub and Node.js from nodejs.org, never from a checkout or a Node.js of yours, since
+an agent running as you can change either:
+
+- `COMMIT` is the full 40-character hash of the `main` commit you approved. Read `COMMIT` on GitHub
+  yourself, not from a terminal, a file or the output of anything an agent can write to. The clone
+  is checked out at that commit, and the plugin is copied only when the clone is at exactly that
+  hash and the commit holds `plugins/harness`: a short hash, a branch name or a commit from before
+  the harness copies nothing.
+- `NODE` is the Node.js release the harness runs on, and `ARCH` this machine's, worked out from
+  `uname`. The archive is checked against its line in that release's `SHASUMS256.txt`, and only its
+  `bin/node` is taken out, and only when it matches.
+- Git and curl run with an empty environment (`env -i`), Git without the system's Git settings or
+  yours, and curl without a `.curlrc` (`-q`), so no proxy, setting or credential of yours changes
+  what they fetch. The repository is public, so none is needed.
+- The source folder sits beside the marketplace, in a folder only root can write, so nothing can be
+  put in its place between its removal and the clone. It is removed at the end.
+
+As under "Changing a gate", every program after `sudo` is the system's own, by its full path. No
+command run as root follows a link: the copy keeps a link as a link (`cp -RP`), owners and modes are
+set through `find`, which follows none, on folders and regular files only, `runtime/node` is
+removed before Node.js is extracted, and the extracted file is root's from the start
+(`--no-same-owner`). The session-start check names any link the copy brought along.
+
+```bash
+claude plugin uninstall harness@claude-skills --scope user   # only if you installed it as above
+COMMIT=""   # the full 40-character hash of the main commit you approved, as you read it on GitHub
+NODE=v22.22.0   # the Node.js release the harness runs on
+ROOT="/Library/Application Support/ClaudeCode/harness-marketplace"   # Linux: /opt/claude-harness-marketplace
+SRC="/Library/Application Support/ClaudeCode/harness-source"   # Linux: /opt/claude-harness-source
+SETTINGS="/Library/Application Support/ClaudeCode/managed-settings.d"   # Linux: /etc/claude-code/managed-settings.d
+case "$(/usr/bin/uname -sm)" in "Darwin arm64") ARCH=darwin-arm64 ;; "Darwin x86_64") ARCH=darwin-x64 ;; "Linux x86_64") ARCH=linux-x64 ;; "Linux aarch64") ARCH=linux-arm64 ;; *) ARCH=unknown ;; esac   # Linux: /bin/uname
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "${SRC%/*}" "$ROOT" "$ROOT/.claude-plugin" "$ROOT/plugins" "$SETTINGS"
+sudo /bin/rm -Rf "$SRC"
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" != "$COMMIT" ]; then echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; elif [ -d "$SRC/code/plugins/harness" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: $COMMIT has no plugins/harness, so the plugin was not copied"; fi
+sudo /usr/bin/tee "$ROOT/.claude-plugin/marketplace.json" >/dev/null <<'EOF'
+{ "name": "harness-managed", "owner": { "name": "root" }, "description": "The harness plugin, installed by root so that an agent cannot switch it off.", "plugins": [ { "name": "harness", "source": "./plugins/harness" } ] }
+EOF
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/SHASUMS256.txt" "https://nodejs.org/dist/$NODE/SHASUMS256.txt"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/node-$NODE-$ARCH.tar.gz" "https://nodejs.org/dist/$NODE/node-$NODE-$ARCH.tar.gz"
+sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
+/usr/bin/awk -v f="node-$NODE-$ARCH.tar.gz" -v d="$SRC" '$2 == f { print $1 "  " d "/" $2 }' "$SRC/SHASUMS256.txt" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256 -c - && sudo /usr/bin/tar -xzf "$SRC/node-$NODE-$ARCH.tar.gz" --no-same-owner --strip-components=2 -C "$ROOT/plugins/harness/runtime" "node-$NODE-$ARCH/bin/node"   # Linux: /usr/bin/sha256sum -c -, and /bin/tar
+sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
+"$ROOT/plugins/harness/runtime/node" --version
+sudo /bin/rm -Rf "$SRC"
+```
+
+A clone that is not at `COMMIT`, or a `COMMIT` with no `plugins/harness`, prints `STOP` and copies
+nothing, so the version line finds no Node.js to run. An archive that does not match its line
+prints `FAILED`, one with no line prints that no checksum line was found, and either way no Node.js
+is put in place. The line that checks the archive must print `OK`, and the version line the Node.js
+version (`v22…`). Do not go on until both do: without the plugin the drop-in below switches on
+nothing, and the gates hook is registered to fail closed, so once the drop-in is in place a
+`runtime/node` that cannot start refuses every Bash command and every file write. Then write the
+drop-in, which switches the harness on:
+
+```bash
+sudo /usr/bin/tee "$SETTINGS/50-harness.json" >/dev/null <<EOF
+{ "extraKnownMarketplaces": { "harness-managed": { "source": { "source": "directory", "path": "$ROOT" } } }, "enabledPlugins": { "harness@harness-managed": true } }
+EOF
+sudo /usr/sbin/chown 0:0 "$SETTINGS/50-harness.json" && sudo /bin/chmod 644 "$SETTINGS/50-harness.json"   # Linux: /bin/chown
+```
+
+The heredoc is unquoted on purpose, so `$ROOT` is written as the folder it names. Start a new
+session: it opens with no "The harness is not locked" line. Then check where Claude Code reads the
+plugin from:
+
+```bash
+claude plugin list --json | /usr/bin/grep -A 9 '"harness@harness-managed"'
+```
+
+The entry shows `"scope": "managed"`, and the folder it reads the plugin from is under `$ROOT`. If
+it shows a path under `~/.claude`, stop: Claude Code is running a copy your account can write.
+Remove the lock as below, and do not rely on it until that is solved.
+
+**To update it**, close every session, read the hash of the newly approved `main` commit on GitHub
+yourself, and run these with `ROOT`, `SRC` and `SETTINGS` set as above. To move to another Node.js
+release, set `NODE` to it, as nodejs.org/dist names it (`v22.…`); its archive is checked against
+that release's own `SHASUMS256.txt`. The old plugin folder is removed only once the clone is at
+`COMMIT` and holds `plugins/harness`, so a refused update leaves the plugin that was there, and a
+new one leaves behind no file the commit no longer has. The same `STOP`, `OK` and version lines
+apply. Then start a new session and run the `claude plugin list --json` check again.
+
+```bash
+COMMIT=""   # the full 40-character hash of the main commit you approved, as you read it on GitHub
+NODE=v22.22.0   # the Node.js release the harness runs on
+case "$(/usr/bin/uname -sm)" in "Darwin arm64") ARCH=darwin-arm64 ;; "Darwin x86_64") ARCH=darwin-x64 ;; "Linux x86_64") ARCH=linux-x64 ;; "Linux aarch64") ARCH=linux-arm64 ;; *) ARCH=unknown ;; esac   # Linux: /bin/uname
+sudo /bin/rm -Rf "$SRC"
+sudo /usr/bin/install -d -o 0 -g 0 -m 755 "$SRC"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet --no-checkout https://github.com/sharepointoscar/agent-workflow-skills.git "$SRC/code"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" checkout --quiet --detach "$COMMIT"
+if [ "$(sudo /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$SRC/code" rev-parse HEAD)" != "$COMMIT" ]; then echo "STOP: the clone is not at $COMMIT, so the plugin was not copied"; elif [ -d "$SRC/code/plugins/harness" ]; then sudo /bin/rm -Rf "$ROOT/plugins/harness" && sudo /bin/cp -RP "$SRC/code/plugins/harness" "$ROOT/plugins/"; else echo "STOP: $COMMIT has no plugins/harness, so the plugin was not copied"; fi
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/SHASUMS256.txt" "https://nodejs.org/dist/$NODE/SHASUMS256.txt"
+sudo /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl -q -fsSL -o "$SRC/node-$NODE-$ARCH.tar.gz" "https://nodejs.org/dist/$NODE/node-$NODE-$ARCH.tar.gz"
+sudo /bin/rm -f "$ROOT/plugins/harness/runtime/node"
+/usr/bin/awk -v f="node-$NODE-$ARCH.tar.gz" -v d="$SRC" '$2 == f { print $1 "  " d "/" $2 }' "$SRC/SHASUMS256.txt" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256 -c - && sudo /usr/bin/tar -xzf "$SRC/node-$NODE-$ARCH.tar.gz" --no-same-owner --strip-components=2 -C "$ROOT/plugins/harness/runtime" "node-$NODE-$ARCH/bin/node"   # Linux: /usr/bin/sha256sum -c -, and /bin/tar
+sudo /usr/bin/find "$ROOT" -type d -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 755 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT" -type f -exec /usr/sbin/chown 0:0 {} + -exec /bin/chmod 644 {} +   # Linux: /bin/chown
+sudo /usr/bin/find "$ROOT/plugins/harness/runtime" -type f \( -name run -o -name node \) -exec /bin/chmod 755 {} +
+"$ROOT/plugins/harness/runtime/node" --version
+sudo /bin/rm -Rf "$SRC"
+```
+
+**To remove it**, take the drop-in away first, then the folder. In the other order, the drop-in
+would switch on a plugin that is no longer there.
+
+```bash
+sudo /bin/rm "$SETTINGS/50-harness.json"
+sudo /bin/rm -R "$ROOT"
+```
+
+What the lock cannot stop:
+
+- A session started with `--bare` or `--safe-mode`. `--bare` skips "hooks (those defined in
+  settings and by installed plugins …)", as `claude --help` puts it. In safe mode, which
+  `CLAUDE_CODE_SAFE_MODE` set to `1` starts too, managed settings still apply, but Claude Code's
+  environment-variable page says "managed plugins, managed skills, managed CLAUDE.md, and
+  policy-configured MCP servers do not" load, so the drop-in does not keep the harness on there;
+  "Directly spawned child processes inherit the variable". Keeping an agent from starting such a
+  session is #22 · An agent cannot start a Claude session without the harness: every Claude
+  session an agent starts is under the harness.
+- Managed settings your organization delivers from claude.ai or through MDM. Claude Code then uses
+  that source and, unless it sets `"managedSourcesBehavior": "merge"`, skips the files in the
+  managed settings folder, the drop-in with them. The `claude plugin list --json` check above shows
+  whether the drop-in is in force.
+- An account that runs `sudo` without a password, and a session that runs as root: either can
+  change root's files. A session that runs as root is told the harness is not locked.
+- A `COMMIT` an agent chose. The steps check that the clone is at exactly the hash you give, not
+  that it is the commit you approved, so read `COMMIT` on GitHub yourself, not from a terminal, a
+  file or the output of anything an agent can write to.
 
 ### The change receipt
 
@@ -1634,22 +1810,23 @@ command lets the command run and writes one line to `~/.claude/harness/logs/erro
 **When the gates hook cannot start.** A gate that is not run holds nothing, so the hook is
 registered to fail closed, with `"onFailure": "block"`: when its script is missing, or it does not
 answer within its 30 seconds, Claude Code stops the call instead of running it. Every Bash command
-and every file write is then refused with
-
-```text
-PreToolUse:Bash hook error: [node ${CLAUDE_PLUGIN_ROOT}/hooks/gates.mjs]: failed; blocking because onFailure is "block"
-```
-
-followed by the reason, such as `Error: Cannot find module '…/hooks/gates.mjs'`. For a file write
-it opens `PreToolUse:Write`, and after a timeout it reads `timed out` in place of `failed`. The
-agent cannot repair this from inside the session, because its own commands are what is stopped. To
-get going again, from a terminal: repair the plugin (install it again as above, or in a checkout
-put `plugins/harness/hooks/gates.mjs` back) and start Claude Code again, or disable the harness,
-which switches off every gate, rule and receipt with it:
+and every file write is then refused with a line that opens `PreToolUse:Bash hook error:`, names
+the hook's command in brackets, and reads `failed; blocking because onFailure is "block"`, followed
+by the reason, such as `Error: Cannot find module '…/hooks/gates.mjs'`. For a file write it opens
+`PreToolUse:Write`, and after a timeout it reads `timed out` in place of `failed`. A locked harness
+whose `runtime/node` cannot start is refused the same way. The agent cannot repair this from inside
+the session, because its own commands are what is stopped. To get going again, from a terminal:
+repair the plugin (install it again as above, update it as under "Locking the harness", or in a
+checkout put `plugins/harness/hooks/gates.mjs` back) and start Claude Code again, or switch the
+harness off, which switches off every gate, rule and receipt with it. Installed as above, disable
+it:
 
 ```bash
 claude plugin disable harness@claude-skills
 ```
+
+Locked, it cannot be disabled that way: remove the lock with the two `sudo` commands under "To
+remove it" in "Locking the harness".
 
 A hook that runs and has nothing to say is not a failure: it exits 0 and prints nothing, and a test
 holds it to a tenth of its timeout. The setting needs Claude Code 2.1.295 or later.
@@ -2344,11 +2521,14 @@ Each concern is one script under `plugins/harness/hooks/`, registered in
 `plugins/harness/hooks/hooks.json` as one more entry in its event's list:
 
 ```json
-{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/<concern>.mjs"], "timeout": 30 }] }
+{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/<concern>.mjs"], "timeout": 30 }] }
 ```
 
-Leave `matcher` out for events that have none, such as `Stop`. Run the script through `node` with
-its path in `args`, as above, so no shell ever re-reads the path. Shared code is in
+Leave `matcher` out for events that have none, such as `Stop`. Start the script through
+`/bin/sh` and `runtime/run`, with both paths in `args`, as above: `runtime/run` starts the
+`runtime/node` a locked harness has beside it, and the `node` on `PATH` where there is none, and
+no shell ever re-reads the paths. `test/runtime-wiring.test.mjs` fails for an entry started any
+other way. Shared code is in
 `plugins/harness/lib/`: `hook.mjs` reads the hook's input and gives observers a wrapper that can
 never block, `git.mjs` and `task.mjs` say which repository and task a directory belongs to,
 `store.mjs` writes JSON under a lock (hooks for one event run at the same time), `home.mjs` finds the

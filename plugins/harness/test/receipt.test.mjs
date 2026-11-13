@@ -384,7 +384,7 @@ test('a last line Claude Code is still writing is not counted as malformed, and 
 })
 
 const LOOKER = '99999999-8888-4777-8666-555555555555'
-const SHOW = 'node "/plugins/harness/scripts/show-receipt.mjs" --offline'
+const SHOW = '/bin/sh "/plugins/harness/runtime/run" "/plugins/harness/scripts/show-receipt.mjs" --offline'
 
 test('looking at a receipt with /harness:receipt does not change it', (t) => {
   const box = sandbox(t)
