@@ -15,7 +15,7 @@ import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
 import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
 import { oneLine } from './state.mjs'
-import { pinnedTask } from './checkout.mjs'
+import { pinnedTask, unreadableCheckout } from './checkout.mjs'
 import { taskFor } from './task.mjs'
 
 /**
@@ -42,9 +42,23 @@ export function checkoutsOf(root) {
  * whatever is checked out in it now, else one with `branch` checked out that
  * is filed under no other task, else `null`. A rename does not lose a node's
  * checkout, and a checkout of another task that checks out a branch of that
- * name is not taken for it.
+ * name is not taken for it. A checkout whose record cannot be read is taken
+ * as filed under no task here; `checkoutSearch()` says when one is.
  */
 export function checkoutFiledFor(root, branch) {
+  return checkoutSearch(root, branch).path
+}
+
+/**
+ * `checkoutFiledFor()`, with what keeps a reader from trusting it: `{ path,
+ * unreadable }`. When no checkout is found filed under the task, `unreadable`
+ * is `{ file, why, root }` for a checkout of the repository whose record
+ * cannot be read, else `null`: that checkout may be the one filed under the
+ * task, whatever its branch is called now, so a reader that must not take a
+ * checkout by its branch refuses instead (`workOf()` in
+ * `lib/graph-tools.mjs`). `path` is what `checkoutFiledFor()` gives.
+ */
+export function checkoutSearch(root, branch) {
   let key = null
   try {
     key = taskFor({ branch }).key
@@ -53,8 +67,13 @@ export function checkoutFiledFor(root, branch) {
   }
   const entries = checkoutsOf(root).map((entry) => ({ ...entry, filed: pinnedTask({ root: entry.path, branch: entry.branch }) }))
   const filed = key === null ? null : entries.find((entry) => entry.filed?.key === key)
-  if (filed) return filed.path
-  return entries.find((entry) => entry.branch === branch && (!entry.filed || entry.filed.key === key))?.path ?? null
+  if (filed) return { path: filed.path, unreadable: null }
+  const path = entries.find((entry) => entry.branch === branch && (!entry.filed || entry.filed.key === key))?.path ?? null
+  for (const entry of entries) {
+    const unreadable = entry.filed ? null : unreadableCheckout({ root: entry.path })
+    if (unreadable) return { path, unreadable: { ...unreadable, root: entry.path } }
+  }
+  return { path, unreadable: null }
 }
 
 /** The task the checkout `ctx` is filed under, else the one its branch names, else `null`. */

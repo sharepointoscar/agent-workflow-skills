@@ -293,10 +293,14 @@ export function holdCheckout(file, call, to) {
  * record, for every reader of a checkout's task: the task HEAD names when it
  * is that task, so its branch is the one checked out now, else the record's.
  * `ctx` needs only `root` and `branch`. A record that cannot be read is
- * logged and taken as none here, and left as it is; the receipt and the
- * graph's search for a node's checkout then name the checkout by its branch.
- * The check and the state never get that far: `placeOf()` in
- * `lib/state-place.mjs` asks `unreadableCheckout()` first and names no task.
+ * logged and taken as none here, and left as it is. The receipt then names
+ * the checkout by its branch, and so does the graph where it looks for the
+ * files a passed node changed since (`changedAfterPass()` in
+ * `lib/graph-state.mjs`) and in its edit gate (`ownersOf()`). The check, the
+ * state and the graph's tools never get that far: `placeOf()` in
+ * `lib/state-place.mjs`, and `checkoutSearch()` in `lib/graph-state.mjs` where
+ * the graph reads a node's work, ask `unreadableCheckout()` first and name no
+ * task.
  */
 export function pinnedTask(ctx, { home = harnessHome(), transcriptPath = null } = {}) {
   if (!ctx?.root) return null
