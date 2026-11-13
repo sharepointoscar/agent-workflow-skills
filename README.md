@@ -404,7 +404,12 @@ names. Meanwhile the check and the state do not name the checkout by its branch 
 `HARNESS-TASK` line: their tools, and the task graph's, refuse there, naming the file; a turn that
 reports the task done is sent back once, naming it; and a session that starts there is handed no
 state, and is told instead that the record cannot be read, naming the file, and that it is yours to
-put right. Only the receipts name the checkout by its branch, and the error log says why.
+put right. The harness cannot tell whether that checkout holds a task's work, so while no checkout
+whose record can be read is filed under a task, the task graph takes none for it by its branch, from
+whichever checkout it is asked: the task's pass and its second opinion are refused, a change in that
+checkout to a running task's files is refused, and a passed task shows as needing review, each naming
+the file, until you put it right or remove it. Only the receipts name the checkout by its branch, and
+the error log says why.
 
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
