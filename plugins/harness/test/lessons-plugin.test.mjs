@@ -11,7 +11,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 import { INITIALIZE, INITIALIZED, serve } from './helpers/state-server.mjs'
@@ -57,4 +57,35 @@ test('the README tells a person how lessons become constraints: the layers, the 
     assert.ok(section.includes(needle), `the section says ${needle}`)
   }
   assert.ok(!section.includes('does not name it yet'), 'and no longer says the task graph names no lesson')
+})
+
+test('the README tells a person that the tests mock one thing only, the test-only lessons fault injector: which tests use it, what they prove, and that no plugin code reads it', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const start = readme.indexOf('\n### Running the harness tests\n')
+  assert.notEqual(start, -1, 'the README says how to run the harness tests')
+  const next = readme.slice(start + 1).search(/\n##+ /)
+  const section = readme.slice(start, next === -1 ? undefined : start + 1 + next).replace(/\s+/g, ' ')
+  for (const needle of [
+    'Nothing is mocked, but for the one test-only fault injector',
+    'The one exception is a test-only fault injector, `test/helpers/lessons-fault.mjs`',
+    'Only the three `test/lessons-fault-*.test.mjs` tests use it',
+    'They prove the fail-closed catches',
+    'a banned command is still refused',
+    'a turn that reports an unproved task verified is still sent back',
+    'a task-graph refusal still holds',
+    'No plugin code reads a variable for it',
+    'never installed with the plugin',
+  ]) {
+    assert.ok(section.includes(needle), `the section says ${needle}`)
+  }
+  assert.ok(!section.includes('Nothing is mocked:'), 'and no longer says nothing at all is mocked')
+
+  // What the section says of the injector is so: the three tests alone use it, and no plugin code names it.
+  const imports = /from '\.\/helpers\/lessons-fault\.mjs'/
+  const users = readdirSync(join(PLUGIN_ROOT, 'test')).filter((file) => file.endsWith('.test.mjs') && imports.test(readFileSync(join(PLUGIN_ROOT, 'test', file), 'utf8')))
+  assert.deepEqual(users.sort(), ['lessons-fault-check.test.mjs', 'lessons-fault-graph.test.mjs', 'lessons-fault-rule.test.mjs'])
+  for (const folder of ['lib', 'hooks', 'servers', 'scripts']) {
+    const named = readdirSync(join(PLUGIN_ROOT, folder), { recursive: true }).filter((file) => file.endsWith('.mjs') && readFileSync(join(PLUGIN_ROOT, folder, file), 'utf8').includes('lessons-fault'))
+    assert.deepEqual(named, [], `nothing in ${folder}/ names the injector`)
+  }
 })
