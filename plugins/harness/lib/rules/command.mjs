@@ -66,6 +66,8 @@ const ALIAS_DEPTH = 10
  *
  * @typedef {object} Command
  * @property {string | null} program  the program's name, without the directory it was found in: `git`, `npm`, `rm`. `null` when the line names it at run time, as in `"$TOOL" destroy`
+ * @property {import('./shell.mjs').Word} programWord  the word that names the program, as the line gives it: with its directory, and marked not exact when it is made at run time
+ * @property {import('./shell.mjs').Word[]} env  the assignments the program is started with, `NAME=value`: those in front of it on the line, and those `env` is given. A variable named at run time keeps its name, as in `NAME="$VALUE"`
  * @property {string | null} subcommand  for git, its command word (`add`, `commit`) when that is literal; otherwise `null`. `git --help <command>` and `git -h <command>` are `git help <command>`, and their command word is `help`
  * @property {import('./shell.mjs').Word[]} args  every word after the program. For git, the options it takes ahead of its command are set aside: its `args` are the command word and everything after it
  * @property {string} dir  the directory it runs in: the last one that could be read off the line
@@ -174,17 +176,17 @@ function walk(steps, place, reading, base = new Set()) {
 }
 
 /**
- * One simple command, already unwrapped: `words[0]` is the program. `after`
- * is what is sure to have succeeded when it runs. Returns the command, or
- * null when there is none.
+ * One simple command, already unwrapped: `words[0]` is the program and `env`
+ * the assignments it is started with. `after` is what is sure to have
+ * succeeded when it runs. Returns the command, or null when there is none.
  */
-function run(words, place, reading, input = [], after = new Set()) {
+function run({ words, env }, place, reading, input = [], after = new Set()) {
   if (!words.length) return null
   const program = words[0].exact ? programName(words[0]) : null
   const args = words.slice(1)
 
   const { script, ...read } = program === 'git' ? gitCall(words, place, input, reading) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
-  const command = { ...read, id: reading.commands.length, after }
+  const command = { ...read, programWord: words[0], env, id: reading.commands.length, after }
   reading.commands.push(command)
   if (script) {
     // An alias that starts with `!`: its shell command is what runs, at the top of the work tree.
@@ -280,36 +282,41 @@ function writes({ program, args, input }) {
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)
 
 /**
- * The words of a simple command from its program on, with what stands in front
- * of the program removed: shell keywords, the `function name` that opens a
- * function, assignments, and the programs that only run another (`env`,
- * `rtk`, `command`, `exec`, `time`, `sudo`, `timeout` and the like).
- * Empty when nothing is run: `command -v git` looks a program up, `sudo -l`
- * lists, `done` closes a loop, and `for f in a b` names what a loop goes
- * through.
+ * The words of a simple command from its program on (`words`), with what
+ * stands in front of the program removed: shell keywords, the `function name`
+ * that opens a function, assignments, and the programs that only run another
+ * (`env`, `rtk`, `command`, `exec`, `time`, `sudo`, `timeout` and the like).
+ * The assignments are kept apart, as the `env` the program is started with.
+ * `words` is empty when nothing is run: `command -v git` looks a program up,
+ * `sudo -l` lists, `done` closes a loop, and `for f in a b` names what a loop
+ * goes through.
  */
 function unwrap(words) {
+  const env = []
+  const nothing = { words: [], env }
   let i = 0
   for (;;) {
     const word = words[i]
-    if (!word) return []
+    if (!word) return nothing
     if (ASSIGNMENT.test(word.text)) {
+      env.push(word)
       i += 1
       continue
     }
-    if (!word.exact) return words.slice(i) // the program is named at run time
+    if (!word.exact) return { words: words.slice(i), env } // the program is named at run time
     const program = programName(word)
 
     if (KEYWORDS.has(program)) {
       i += 1
     } else if (NOT_A_COMMAND.has(program)) {
-      return []
+      return nothing
     } else if (program === 'function') {
       i += 2 // `function name { … }`: the word after it is the name, and the body follows
     } else if (program === 'env') {
       i += 1
       while (words[i] && (words[i].text.startsWith('-') || ASSIGNMENT.test(words[i].text))) {
         const option = words[i].text
+        if (ASSIGNMENT.test(option)) env.push(words[i])
         i += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
         if (option === '--') break
       }
@@ -320,19 +327,19 @@ function unwrap(words) {
     } else if (PREFIXES.has(program)) {
       i += 1
       while (words[i]?.text.startsWith('-')) {
-        if (program === 'command' && /^-[vV]/.test(words[i].text)) return []
+        if (program === 'command' && /^-[vV]/.test(words[i].text)) return nothing
         i += 1
       }
     } else if (Object.hasOwn(WRAPPERS, program)) {
       const wrapper = WRAPPERS[program]
       const own = ownOptions(words, i + 1, wrapper)
-      if (wrapper.nothing?.some((option) => own.seen.has(option))) return []
+      if (wrapper.nothing?.some((option) => own.seen.has(option))) return nothing
       i = own.next + (wrapper.operands ?? 0)
     } else if (program === 'arch') {
       i += 1
       while (words[i]?.text.startsWith('-')) i += ARCH_OPTIONS_WITH_VALUE.has(words[i].text) ? 2 : 1
     } else {
-      return words.slice(i)
+      return { words: words.slice(i), env }
     }
   }
 }
