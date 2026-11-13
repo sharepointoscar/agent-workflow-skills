@@ -35,6 +35,9 @@ export const RULES = {
   'bare-issue-number': {
     text: 'An issue or a pull request is not named by its number alone. Its title follows the number, as in `#12 · Title`, and a status such as `Done` is not a title.',
   },
+  'claude-without-harness': {
+    text: 'Every Claude session an agent starts runs under the harness. `claude` with `--bare` or `--safe-mode`, and a command that sets `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, the same two as variables, are refused: Claude Code started with any of them loads no plugins, so no hook of the harness would hold it.',
+  },
 }
 
 /**

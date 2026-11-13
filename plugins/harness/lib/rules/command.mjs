@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { ask, GitSilent } from './ask.mjs'
+import { aboutClaudeSession } from './claude-session.mjs'
 import { readLine } from './shell.mjs'
 
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
@@ -78,7 +79,7 @@ const ALIAS_DEPTH = 10
  * @property {Set<number>} after  the commands (by `id`) that are sure to have run and succeeded whenever this one runs: those it follows through `&&` alone. After `;`, a new line, `||`, `&` or a pipe, nothing before is sure. A pipeline or a subshell succeeds when its last command does; a substitution, and a script handed to a shell, start from what held for the command they run in
  * @property {string} [unresolved]  for git, why the alias its command word may be could not be read: git gave no answer. Its `subcommand` is then `null`, and what it runs is not known
  *
- * @typedef {Command} Invocation  a command whose program is `git` or `gh`
+ * @typedef {Command} Invocation  a command a rule is about: its program is `git` or `gh`, or it may start a Claude session without the harness
  */
 
 /**
@@ -125,12 +126,14 @@ export function readCommands(line, cwd, { aliases = true } = {}) {
 }
 
 /**
- * Every `git` and `gh` command in `line`, in the order it would run: the
- * commands `readCommands` reports, with every other program left out.
+ * Every command in `line` a rule is about, in the order it would run: the
+ * commands `readCommands` reports that run `git` or `gh`, and those that may
+ * start a Claude session without the harness (`claude-session.mjs`), with
+ * every other command left out.
  * @returns {Invocation[]}
  */
 export function invocations(line, cwd, options) {
-  return readCommands(line, cwd, options).filter((command) => command.program === 'git' || command.program === 'gh')
+  return readCommands(line, cwd, options).filter((command) => command.program === 'git' || command.program === 'gh' || aboutClaudeSession(command))
 }
 
 /**
