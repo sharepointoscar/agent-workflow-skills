@@ -15,10 +15,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { softenedIn } from '../lib/gates/root-settings.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
-import { sandboxedHook } from './root-owned.mjs'
+import { rootFile, sandboxedHook, writeRootFile } from './root-owned.mjs'
 
 /** The rules hook for tool calls as the tests start it, with the root-owned file looked for in the sandbox (`test/root-owned.mjs`). */
 const TOOL_HOOK = sandboxedHook('rules-tool', ['lib', 'rules', 'hook.mjs'], 'rulesToolHook')
@@ -101,4 +102,29 @@ test('a person can still have an agent use Claude Code the ordinary way: `claude
     assert.equal(asked.refused, false, command)
     assert.equal(asked.silent, true, `${command}: a command no rule is about gets no answer at all from the hook`)
   }
+})
+
+const personSettings = (box) => join(box.harnessHome, 'config.json')
+const writeJson = (file, value) => {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(value))
+}
+
+test('a person can rely on no agent switching this rule off: set to `off` or `warn` in the person-wide settings it still refuses, naming the ignored value and the root-owned file, and only the root-owned file softens it', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/22-claude')
+
+  for (const mode of ['off', 'warn']) {
+    writeJson(personSettings(box), { rules: { 'claude-without-harness': mode } })
+    const ignored = decide(box, repo, 'claude --bare -p hi')
+    assert.equal(ignored.refused, true, `${mode} in the person-wide file: still refused`)
+    assert.ok(ignored.reason.includes(`The person-wide settings file ${personSettings(box)} sets the rule "claude-without-harness" to "${mode}", which is softer than "block", its default, and the person-wide settings may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), ignored.reason)
+  }
+
+  // The rule is a rule of the catalog like the others: the root-owned file is where a person softens it.
+  writeJson(personSettings(box), {})
+  writeRootFile(box, { rules: { 'claude-without-harness': 'off' } })
+  const off = decide(box, repo, 'claude --bare -p hi')
+  assert.equal(off.refused, false, 'off in the root-owned file: let through')
+  assert.equal(off.silent, true, 'a rule that is off says nothing')
 })
