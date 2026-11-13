@@ -118,3 +118,22 @@ test("a person can rely on a subagent briefed for another issue in a checkout fi
   const unfiled = callTool(box, repo, 'record', { kind: 'decision', text: 'Keep the total in cents' }, { sessionId: builder.sessionId, transcriptPath: transcriptOf(box, builder.sessionId), agentId: sub.agentId, agentType: 'general-purpose', env: PATIENT })
   assert.match(unfiled.text, /issue #21\b/, `with no record, the same subagent records under the issue its brief names: ${unfiled.text}`)
 })
+
+test("a person can rely on a subagent briefed for another issue in a checkout filed under a task being handed the state its work is recorded under: the checkout's task's state, with one line saying so, and never the other issue's", (t) => {
+  const { box, repo, builder } = twoStates(t)
+  const transcriptPath = transcriptOf(box, builder.sessionId)
+
+  const launched = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', permission_mode: 'bypassPermissions', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'delegate', prompt: 'HARNESS-TASK shop#21\nfix the total', subagent_type: 'general-purpose' }, tool_use_id: 'toolu_agent_line_21' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(launched.status, 0, launched.stderr)
+  const started = runHook(box, { session_id: builder.sessionId, transcript_path: transcriptPath, cwd: repo, prompt_id: 'prompt-1', agent_id: 'a21b2c3d4e5f6071', agent_type: 'general-purpose', hook_event_name: 'SubagentStart' }, { hook: STATE_HOOK, env: PATIENT })
+  assert.equal(started.status, 0, started.stderr)
+  const handed = started.stdout ? JSON.parse(started.stdout).hookSpecificOutput.additionalContext : ''
+
+  assert.ok(!handed.includes(DECIDED_21), `the subagent is never handed the state of the issue its brief names: ${handed}`)
+  assert.ok(handed.includes(DECIDED_19), `it is handed the state of the task its work is recorded under: ${handed}`)
+  assert.match(handed, /^Task: issue #19 /m, 'that is task 19')
+  const [first] = handed.split('\n')
+  assert.ok(first.includes('HARNESS-TASK shop#21'), `its first line names the brief's line: ${first}`)
+  assert.match(first, /filed under issue #19\b/, `says the checkout is filed under issue #19: ${first}`)
+  assert.match(first, /recorded under issue #19\b/, `and that its work is recorded under issue #19: ${first}`)
+})
