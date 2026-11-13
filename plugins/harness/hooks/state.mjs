@@ -8,7 +8,10 @@
  * waiting for approval. The task is the one the `HARNESS-TASK` line of the
  * session's first prompt names, when its transcript holds one, else the one
  * the current branch names (`lib/state-place.mjs`). On a detached HEAD with
- * no line it says, in one sentence, that nothing is kept for the work there. Claude Code runs `SessionStart` when a
+ * no line it says, in one sentence, that nothing is kept for the work there.
+ * In a checkout whose record of its task cannot be read (`lib/checkout.mjs`)
+ * it hands no state and says why, naming the file, and that a person puts it
+ * right. Claude Code runs `SessionStart` when a
  * session starts, is resumed or forked, after `/clear`, and after its context
  * was compacted. The hook answers all of them the same way, because in each
  * the state is either missing from the context or may have changed since it
@@ -47,6 +50,13 @@ import { parseTaskLine } from '../lib/task.mjs'
 /** What a session on a detached HEAD whose first prompt names no task is told. */
 const DETACHED_AT_START = "HEAD is on no branch (a detached HEAD), so no branch names the task here: the harness keeps the state of this work only when the session's first prompt starts with a HARNESS-TASK line that names it."
 
+/**
+ * What a session that starts in a checkout whose record cannot be read is
+ * told: `why` says so and names the file, as the check and state tools'
+ * refusals there do, and the session is told to leave it to a person.
+ */
+const unreadableAtStart = (why) => `${why} Do not change, move or remove the file. Tell the person the record cannot be read, and that it is theirs to put right or remove from their own terminal.`
+
 /** The text to put into the context of the session starting in `cwd`, or `null` for nothing. */
 function stateContext(cwd, transcriptPath) {
   let place
@@ -54,6 +64,8 @@ function stateContext(cwd, transcriptPath) {
     place = placeOf({ cwd, transcriptPath }, 'nothing is handed to this session')
   } catch (error) {
     if (!(error instanceof NoPlace)) throw error
+    // A record of the checkout that cannot be read names no task, so no state is handed, and the session is told why.
+    if (error.reason === 'unreadable') return unreadableAtStart(error.message)
     // Outside any repository there is no task to have state; a detached HEAD is said, not logged: nothing went wrong.
     return error.reason === 'detached' ? DETACHED_AT_START : null
   }
