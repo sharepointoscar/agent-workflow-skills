@@ -1,0 +1,111 @@
+/**
+ * #20 · [Task] A checkout keeps the task it was filed under, whatever its
+ * branch is renamed to: a person can trust that a task's limits and records
+ * follow the work, not its label.
+ *
+ * The orchestrator's ruling on the QA escalation: a record of a checkout that
+ * cannot be read names no task for the check and the state either. They took
+ * the task from the branch instead, so a renamed branch, or a HARNESS-TASK
+ * line, was shown and recorded under another task while the rounds hook held
+ * the same checkout's changes. Now they refuse, naming the file, as the
+ * rounds hook holds.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { OTHER_SESSION, Work, agreedCheck, checkFile, transcriptOf } from './helpers/check.mjs'
+import { checkoutFile } from './helpers/checkout.mjs'
+import { worktree } from './helpers/graph.mjs'
+import { BRANCH, beforeBash, built, roundsFile } from './helpers/rounds.mjs'
+import { STATE_HOOK, callTool, recordState, runHook } from './helpers/state-server.mjs'
+
+const DAMAGED = 'not json\n'
+const DECIDED_21 = 'Task 21 keeps the total in cents'
+const LINE_SESSION = '99999999-1111-4222-8333-444444444444'
+
+const stateFile = (box, task) => join(box.harnessHome, 'state', 'shop', `${task}.json`)
+
+/**
+ * The built task 19, with issue 21 worked on in a worktree of its own: it has
+ * an agreed check and a recorded decision. Then the record of task 19's
+ * checkout is damaged. `rename` also renames its branch for issue 21.
+ */
+function damaged(t, { rename = false } = {}) {
+  const { box, repo, builder } = built(t)
+  const other = worktree(box, repo, 21, 'next')
+  agreedCheck(box, other, undefined, { sessionId: OTHER_SESSION })
+  recordState(box, other, 'decision', DECIDED_21)
+  assert.ok(existsSync(checkFile(box, 'shop', '21')) && existsSync(stateFile(box, '21')), 'issue 21 has a check and a state of its own')
+  const state21 = readFileSync(stateFile(box, '21'), 'utf8')
+  const file = checkoutFile(box, repo)
+  assert.ok(existsSync(file), 'the build filed the checkout under task 19')
+  writeFileSync(file, DAMAGED)
+  if (rename) {
+    box.git(repo, 'branch', '-m', 'fix/21-take-over')
+    builder.t.branch = 'fix/21-take-over'
+  }
+  return { box, repo, builder, file, state21 }
+}
+
+/** What a session that starts in `cwd` with the transcript of `sessionId` is handed, or `null` for nothing. */
+function startedIn(box, cwd, sessionId) {
+  const run = runHook(box, { session_id: sessionId, transcript_path: transcriptOf(box, sessionId), cwd, hook_event_name: 'SessionStart', source: 'startup', model: 'claude-test-model-1' }, { hook: STATE_HOOK, env: { HARNESS_GIT_TIMEOUT_MS: '60000' } })
+  assert.equal(run.status, 0, run.stderr)
+  return run.stdout ? JSON.parse(run.stdout).hookSpecificOutput.additionalContext : null
+}
+
+test("a person can rely on a renamed branch not making a checkout whose record cannot be read another task's for the check: the check tool refuses and a turn reporting done is sent back, both naming the file", (t) => {
+  const { box, repo, builder, file } = damaged(t, { rename: true })
+
+  const shown = builder.call('show')
+  assert.equal(shown.isError, true, `the check of the task the new branch names is not shown: ${shown.text}`)
+  assert.match(shown.text, /cannot be read/, 'it says the record cannot be read')
+  assert.ok(shown.text.includes(basename(file)), `and names the file: ${shown.text}`)
+  assert.doesNotMatch(shown.text, /#21/, 'and nothing of issue 21 is shown')
+
+  const ended = builder.stop('Done.')
+  assert.ok(ended.sentBack, 'a turn that reports the task done is sent back')
+  assert.ok(ended.sentBack.includes(basename(file)), `naming the file: ${ended.sentBack}`)
+  assert.doesNotMatch(ended.sentBack, /#21/, 'not held to the check of issue 21')
+  const again = builder.stop('Done.', { again: true })
+  assert.ok(again.toldPerson?.includes(basename(file)), `and when it ends anyway the person is told, naming the file: ${again.toldPerson}`)
+
+  assert.equal(beforeBash(box, builder, 'git status').held, null, 'a command that only reads is not held')
+  assert.equal(existsSync(roundsFile(box, 'shop', '21')), false, 'and no round count is started for issue 21')
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
+
+test("a person can rely on a renamed branch not making a checkout whose record cannot be read another task's for the state: nothing is recorded under any task, naming the file, and a new session there is not handed that task's state", (t) => {
+  const { box, repo, builder, file, state21 } = damaged(t, { rename: true })
+
+  const recorded = callTool(box, repo, 'record', { kind: 'decision', text: 'Filed under issue 21 now' })
+  assert.equal(recorded.isError, true, `nothing is recorded: ${recorded.text}`)
+  assert.ok(recorded.text.includes(basename(file)), `the refusal names the file: ${recorded.text}`)
+  assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
+  assert.equal(existsSync(stateFile(box, '19')), false, 'and nothing is recorded under task 19 either')
+
+  const handed = startedIn(box, repo, builder.sessionId) ?? ''
+  assert.ok(!handed.includes(DECIDED_21), `a new session in the checkout is not handed the state of issue 21: ${handed}`)
+  assert.doesNotMatch(handed, /#21/, 'nor told of its check')
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
+
+test("a person can rely on a HARNESS-TASK line not making a checkout whose record cannot be read the line's task: the check and the state refuse, naming the file", (t) => {
+  const { box, repo, file, state21 } = damaged(t)
+  const lined = new Work(box, repo, { sessionId: LINE_SESSION, branch: BRANCH, prompt: 'HARNESS-TASK shop#21\nfix the total' })
+
+  const shown = lined.call('show')
+  assert.equal(shown.isError, true, `the check of the task the line names is not shown: ${shown.text}`)
+  assert.ok(shown.text.includes(basename(file)), `the refusal names the file: ${shown.text}`)
+
+  const recorded = callTool(box, repo, 'record', { kind: 'decision', text: 'Filed under issue 21 now' }, { sessionId: LINE_SESSION, transcriptPath: transcriptOf(box, LINE_SESSION) })
+  assert.equal(recorded.isError, true, `nothing is recorded: ${recorded.text}`)
+  assert.ok(recorded.text.includes(basename(file)), `the refusal names the file: ${recorded.text}`)
+  assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
+
+  const handed = startedIn(box, repo, LINE_SESSION) ?? ''
+  assert.ok(!handed.includes(DECIDED_21), `a session whose line names issue 21 is not handed its state there: ${handed}`)
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
