@@ -13,6 +13,10 @@
  * `DONE`, holds none of the words in `HEDGES`, and is not a question. A
  * report worded another way is not held, and a turn is sent back at most
  * once (`guard` in `lib/hook.mjs`), so nothing here can trap one.
+ *
+ * In a checkout whose record cannot be read no task is known, so no record
+ * can show the report: the turn is sent back naming the file, and not held
+ * to the check of the task its branch names.
  */
 
 import { DECLARE_TOOL, UnreadableCheck, VERIFY_TOOL, checkPath, noteTranscript, quoted, readCheck } from './check.mjs'
@@ -99,6 +103,8 @@ export function stopFinding(input) {
   try {
     place = placeOf({ cwd: input.cwd, transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : null, agentId: caller.agent_id }, 'nothing is checked')
   } catch (error) {
+    // A record that cannot be read names no task, so none can be taken from the branch to hold the report to.
+    if (error instanceof NoPlace && error.reason === 'unreadable') return unknownTask(claim, error.message)
     if (error instanceof NoPlace) return null // no task is named here, so there is none to report done
     throw error
   }
@@ -142,8 +148,20 @@ export function stopFinding(input) {
   return missing.length ? finding(claim, label, ctx.name, evaluation.state, missing) : null
 }
 
+/** What `claim` reports, as the harness words it. */
+const reported = (claim) => (claim.done && claim.verified ? 'the task done and verified' : claim.done ? 'the task done' : 'the task passed, verified or certified')
+
+/** The finding for a report of done in a checkout whose record cannot be read, `why` saying so and naming the file. */
+function unknownTask(claim, why) {
+  const what = reported(claim)
+  return {
+    sentBack: `Sent back by the harness: this turn reports ${what} (${said(claim.said)}), and no record can show it. ${why} Do not change, move or remove the file. Tell the person the record cannot be read, and do not report the task done until they have put it right.`,
+    toldPerson: `The harness let this turn end, though it reports ${what} and no record can show it. ${why}`,
+  }
+}
+
 function finding(claim, label, repo, state, missing) {
-  const what = claim.done && claim.verified ? 'the task done and verified' : claim.done ? 'the task done' : 'the task passed, verified or certified'
+  const what = reported(claim)
   return {
     sentBack: [
       `Sent back by the harness: this turn reports ${what} (${said(claim.said)}), and the record of ${label} in ${repo} does not show it. State: ${state}.`,

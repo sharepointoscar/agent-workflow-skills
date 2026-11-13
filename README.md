@@ -400,8 +400,10 @@ file tool would make to that work tree is held at the approval prompt, naming th
 wrong with it; approving lets that one change go ahead, and the next is asked about again. A turn
 that ends there is sent back once, and then you are told. The file is left as it is: put it right or
 remove it from your own terminal, and the next change records the checkout again under the task HEAD
-names. Meanwhile the check, the state and the receipts name the checkout by its branch, and the
-error log says why.
+names. Meanwhile the check and the state do not name the checkout by its branch either, nor by a
+`HARNESS-TASK` line: their tools, and the task graph's, refuse there, naming the file; a turn that
+reports the task done is sent back once, naming it; and a session that starts there is handed no
+state. Only the receipts name the checkout by its branch, and the error log says why.
 
 A line names a repository, not a directory. The branch and commit on the receipt are those of the
 checkout of that repository the agent can be seen to have worked in; when it worked in none, the
