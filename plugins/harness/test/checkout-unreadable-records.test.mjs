@@ -232,3 +232,30 @@ test("a person can rely on a subagent briefed with a HARNESS-TASK line in a chec
   assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
   assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
 })
+
+test("a person can rely on a HARNESS-TASK line that names a branch not checked out there not making a checkout whose record cannot be read that branch's task: the check and the state refuse, naming the file, and a session there is told so", (t) => {
+  const { box, repo, file, state21 } = damaged(t)
+  box.git(repo, 'branch', 'feat/21-later')
+
+  // wt/21-next is checked out in issue 21's own worktree only, and feat/21-later nowhere.
+  for (const [branch, sessionId] of [['wt/21-next', '99999999-1111-4222-8333-555555555555'], ['feat/21-later', '99999999-1111-4222-8333-666666666666']]) {
+    const lined = new Work(box, repo, { sessionId, branch: BRANCH, prompt: `HARNESS-TASK shop@${branch}\nfix the total` })
+
+    const shown = lined.call('show')
+    assert.equal(shown.isError, true, `the check of the task ${branch} names is not shown: ${shown.text}`)
+    assert.ok(shown.text.includes(basename(file)), `the refusal names the file: ${shown.text}`)
+    assert.doesNotMatch(shown.text, /#21/, 'and nothing of issue 21 is shown')
+
+    const recorded = callTool(box, repo, 'record', { kind: 'decision', text: `Filed under ${branch} now` }, { sessionId, transcriptPath: transcriptOf(box, sessionId) })
+    assert.equal(recorded.isError, true, `nothing is recorded for ${branch}: ${recorded.text}`)
+    assert.ok(recorded.text.includes(basename(file)), `the refusal names the file: ${recorded.text}`)
+    assert.equal(readFileSync(stateFile(box, '21'), 'utf8'), state21, 'the state of issue 21 is as it was')
+
+    const handed = startedIn(box, repo, sessionId) ?? ''
+    assert.ok(!handed.includes(DECIDED_21), `a session whose line names ${branch} is not handed the state of issue 21 there: ${handed}`)
+    assert.match(handed, /cannot be read/, `it is told the record cannot be read: ${handed}`)
+    assert.ok(handed.includes(basename(file)), `naming the file: ${handed}`)
+  }
+  assert.equal(existsSync(stateFile(box, '19')), false, 'nothing is recorded under task 19 either')
+  assert.equal(readFileSync(file, 'utf8'), DAMAGED, 'the file is left as it is')
+})
