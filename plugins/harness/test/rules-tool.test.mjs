@@ -1563,6 +1563,32 @@ test('a rule the root-owned file softened can still be tightened: block in a rep
   assert.ok(held.reason.includes(`The repository settings file ${repoSettings(repo)} sets the rule "git-add-all" to "warn", which is softer than "block", the mode ${personSettings(box)} gives it, and a repository may only make a rule stricter, so it stays at "block". ${softenedIn(rootFile(box), process.platform, 'rule')}`), held.reason)
 })
 
+test('a person told that a rule setting could not be used reads the mode the rule really holds and the file to fix: a mistake in the person-wide file never says a rule blocks while the root-owned file has it at warn', (t) => {
+  // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: with the root-owned
+  // file setting a mode, the default is no longer what a rule falls back to, and three files can hold the mistake.
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/17-root')
+  writeRootFile(box, { rules: { 'git-add-all': 'warn' } })
+
+  set(personSettings(box), { rules: { 'git-add-all': 'OFF' } })
+  const typo = decide(box, repo, 'git add .')
+  assert.equal(typo.refused, false, 'the root-owned warn holds')
+  assert.match(typo.toldAgent, /set to warn/)
+  assert.ok(typo.toldAgent.includes(`The harness settings file ${personSettings(box)} gives the rule "git-add-all" the mode "OFF", which is not one of "block", "warn" or "off", so it stays at "warn".`), typo.toldAgent)
+  assert.doesNotMatch(typo.toldAgent, /stays at "block"/, 'and nothing says the rule blocks while the command is let through')
+
+  set(personSettings(box), { rules: 'off' })
+  const notAnObject = decide(box, repo, 'git add .')
+  assert.equal(notAnObject.refused, false, 'the root-owned warn still holds')
+  assert.ok(notAnObject.toldAgent.includes(`"rules" in ${personSettings(box)} must be an object that gives a rule's name a mode, so it was ignored and changes no rule's mode.`), notAnObject.toldAgent)
+  assert.doesNotMatch(notAnObject.toldAgent, /every rule is at its default/, 'and nothing says every rule is back at block')
+
+  set(personSettings(box), { rules: { 'git-add-al': 'block', 'commit-on-main': 'block', 'commit-on-default-branch': 'warn' } })
+  const named = decide(box, repo, 'git add .')
+  assert.ok(named.toldAgent.includes(`The harness settings file ${personSettings(box)} gives a mode to a rule "git-add-al" that does not exist`), named.toldAgent)
+  assert.ok(named.toldAgent.includes(`The harness settings file ${personSettings(box)} gives the rule "commit-on-default-branch" two modes`), named.toldAgent)
+})
+
 /** Hand `hook` one Bash call with `env` and `args`, as `decide` does, and read whether it was refused, warned or let through in silence. */
 function askHook(hook, box, cwd, command, { env = box.env, args = [] } = {}) {
   const run = spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(bashCall(cwd, command)), env: { ...env, ...PATIENT }, encoding: 'utf8', cwd })

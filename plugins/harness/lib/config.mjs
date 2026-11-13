@@ -5,9 +5,11 @@
  * holds everywhere. `<repo root>/.claude/harness.json` holds for one
  * repository. Each top-level key belongs to one concern, which reads and
  * checks its own part: `rules` today, `retry`, `gates` and `check` as those
- * are built. A repository's file is written by whoever works in it, an agent
- * included, so a concern lets it only tighten what the person set: for that
- * the loader gives each file's own values as well as the two merged.
+ * are built. Both files are written by the account an agent runs as, so a
+ * concern lets each only tighten: the person-wide file what the root-owned
+ * file (`lib/gates/root-settings.mjs`) or the default sets, and a repository's
+ * what those set. For that the loader gives each file's own values as well as
+ * the two merged.
  *
  * A file that is missing is not a problem. A file that is there and wrong is
  * never silent: it is ignored whole, so what it meant to set stays at its
@@ -90,10 +92,12 @@ function merge(base, over) {
  *
  * Returns `{ config, own, problems, files }`. `config` is the two files
  * merged, the repository's over the person's key by key: what they say, not
- * what holds where a repository may only tighten. `own` is `{ person, repo }`,
- * each file's object as it is, `null` for a file that is missing or ignored;
- * a concern that lets a repository only tighten (every rule: `ruleModes`)
- * judges from `own`. `problems` is one sentence per file that was ignored,
+ * what holds where a file may only tighten. `own` is `{ person, repo }`, each
+ * file's object as it is, `null` for a file that is missing or ignored; a
+ * concern that lets both files only tighten judges from `own` (every rule:
+ * `ruleModes`; the round limit: `limitOf`) or reads each file in `files` on
+ * its own (the retry limit: `retryLimit`; every gate: `gateSettings`), with
+ * the root-owned file read beside them. `problems` is one sentence per file that was ignored,
  * already written to the error log; `files` is what `configFiles` returns. A hook that refuses or
  * warns puts `problems` in what it tells the agent, so that a rule nobody
  * meant to be on is explained where it bites.

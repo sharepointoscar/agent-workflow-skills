@@ -22,8 +22,10 @@
  *                can be read from them later
  *
  * The count is the task's: a new session, a new subagent or a branch named
- * again for the same issue starts nothing over. No tool sets it, and no agent
- * may write into the folder (`hooks/rounds.mjs`).
+ * again for the same issue starts nothing over, and nor does a rename,
+ * another branch or a detached HEAD, since a checkout keeps the task it was
+ * filed under (`lib/checkout.mjs`). No tool sets it, and no agent may write
+ * into the folder (`hooks/rounds.mjs`).
  *
  * The limit is 2 rounds. The root-owned settings file
  * (`lib/gates/root-settings.mjs`) may set it to any whole number of 0 or
@@ -256,7 +258,8 @@ export function limitOf({ person = null, repo = null, root = null } = {}, files 
     for (const key of Object.keys(rounds)) if (key !== 'limit') problems.push(`${named} has "rounds.${key}", which is not a setting, so it does nothing. The setting is "rounds.limit".`)
     if (!Object.hasOwn(rounds, 'limit')) continue
     const asked = rounds.limit
-    if (!Number.isSafeInteger(asked) || asked < 0) problems.push(`${named} sets "rounds.limit" to ${JSON.stringify(asked)}, which is not a whole number of 0 or more, so it was ignored.`)
+    // A number too large for JSON to hold reads as `Infinity`, which `JSON.stringify` would print as `null`, a value the person never wrote.
+    if (!Number.isSafeInteger(asked) || asked < 0) problems.push(`${named} sets "rounds.limit" to ${typeof asked === 'number' && !Number.isFinite(asked) ? String(asked) : JSON.stringify(asked)}, which is not a whole number of 0 or more, so it was ignored.`)
     else if (which === 'root' || asked <= limit) limit = asked
     else problems.push(`${named} sets "rounds.limit" to ${asked}. ${LOWERS[which]} can lower the limit and never raise it, so the limit stays at ${limit}. ${softenedIn(files.root ?? null, process.platform, 'rounds')}`)
   }

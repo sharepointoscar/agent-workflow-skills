@@ -107,6 +107,16 @@ test('a root-owned round limit that is not a whole number of 0 or more is named 
   assert.match(edit(box, builder, 'src/total.mjs', { person: 'absent' }).held, /"rounds" in .* must be an object such as \{ "limit": 1 \}, so it was ignored\./)
 })
 
+test('a person who wrote a round limit too large for JSON to hold is told it was that number, never that they wrote null, and the limit is not raised', (t) => {
+  // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: JSON reads 1e400 as
+  // Infinity, and the sentence printed it as null, a value the person never wrote.
+  const { box, builder } = atTheLimit(t, { root: '{ "rounds": { "limit": 1e400 } }' })
+  const third = edit(box, builder, 'src/total.mjs', { person: 'absent' })
+  assert.ok(third.held, 'the third repair is held: the limit stays at 2')
+  assert.ok(third.held.includes(`${rootFile(box)} sets "rounds.limit" to Infinity, which is not a whole number of 0 or more, so it was ignored.`), third.held)
+  assert.doesNotMatch(third.held, /to null/, 'and the person is never told they wrote null')
+})
+
 test('a root-owned limit of 0 sends the first repair to a person', (t) => {
   const { box, builder, qa } = built(t, { root: { rounds: { limit: 0 } } })
   qaFails(qa, FAILURES[0])

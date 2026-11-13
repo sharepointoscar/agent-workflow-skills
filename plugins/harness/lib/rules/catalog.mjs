@@ -35,6 +35,9 @@ export const RULES = {
   'bare-issue-number': {
     text: 'An issue or a pull request is not named by its number alone. Its title follows the number, as in `#12 · Title`, and a status such as `Done` is not a title.',
   },
+  'claude-without-harness': {
+    text: 'Every Claude session an agent starts runs under the harness. `claude` with `--bare` or `--safe-mode`, `claude` with inline `--settings` that names `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE`, the same two as variables, and a command that sets either variable, are refused: Claude Code started with any of them loads no plugins, so no hook of the harness would hold it.',
+  },
 }
 
 /**
@@ -75,11 +78,11 @@ export function ruleModes({ root = null, person = null, repo = null } = {}, file
   const modes = Object.fromEntries(Object.keys(RULES).map((name) => [name, DEFAULT_MODE]))
   const problems = []
   const setIn = {}
-  for (const rule of Object.keys(readModes(root?.rules, modes, problems))) setIn[rule] = 'root'
+  for (const rule of Object.keys(readModes(root?.rules, modes, problems, files.root))) setIn[rule] = 'root'
   const softenedOnlyIn = softenedIn(files.root ?? null, process.platform, 'rule')
   for (const [which, settings] of [['person', person], ['repo', repo]]) {
     const words = TIGHTENS[which]
-    for (const [rule, { mode, name }] of Object.entries(readModes(settings?.rules, { ...modes }, problems))) {
+    for (const [rule, { mode, name }] of Object.entries(readModes(settings?.rules, { ...modes }, problems, files[which]))) {
       if (STRICTNESS[mode] >= STRICTNESS[modes[rule]]) {
         modes[rule] = mode
         setIn[rule] = which
@@ -90,38 +93,46 @@ export function ruleModes({ root = null, person = null, repo = null } = {}, file
       problems.push(`${words.file} ${files[which] ? tildify(files[which]) : ''} sets the rule "${name}" to "${mode}", which is softer than "${modes[rule]}", ${held}, and ${words.only} only make a rule stricter, so it stays at "${modes[rule]}". ${softenedOnlyIn}`)
     }
   }
-  return { modes, problems }
+  // A mode that could not be used is told with the mode its rule holds once every file is read, which is not always its default.
+  return { modes, problems: problems.map((problem) => (typeof problem === 'function' ? problem(modes) : problem)) }
 }
+
+/** The file a sentence about a setting is in, as its subject: the file by its path, or the settings when no path is known. */
+const inFile = (file) => (typeof file === 'string' && file !== '' ? { by: `The harness settings file ${tildify(file)} gives`, in: tildify(file) } : { by: 'The harness settings give', in: 'the harness settings' })
 
 /**
  * The modes one settings file's `rules` gives, into `modes`, as
  * `{ rule: { mode, name } }` for each rule it sets, `name` being the name it
- * was set under.
+ * was set under. `file` is the file's path, for the sentences.
  *
  * A setting that cannot be used never changes a mode: a mode that is not one
  * of the three, a name no rule has, or a `rules` that is not an object leaves
- * the rule where it was and adds a sentence to `problems`. A mistyped `off`
- * would otherwise look to the person exactly like a rule that works.
+ * the rule where it was and adds a sentence to `problems`, naming the file. A
+ * mistyped `off` would otherwise look to the person exactly like a rule that
+ * works. The sentence about a mode that is not one of the three says the mode
+ * the rule holds once every file is read, so it is added as a function of
+ * those modes for `ruleModes` to fill in.
  *
  * A rule's old name (`OLD_NAMES`) sets its mode as its name does. A file that
  * gives one rule two modes, under its old name and its new one, holds it to
  * the stricter, and says so in `problems`.
  */
-function readModes(settings, modes, problems) {
+function readModes(settings, modes, problems, file) {
   const set = {}
   if (settings === undefined) return set
+  const { by, in: named } = inFile(file)
 
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
-    problems.push(`"rules" in the harness settings must be an object that gives a rule's name a mode, so it was ignored and every rule is at its default, "${DEFAULT_MODE}".`)
+    problems.push(`"rules" in ${named} must be an object that gives a rule's name a mode, so it was ignored and changes no rule's mode.`)
     return set
   }
   for (const [name, mode] of Object.entries(settings)) {
     const rule = Object.hasOwn(OLD_NAMES, name) ? OLD_NAMES[name] : name
-    if (!Object.hasOwn(RULES, rule)) problems.push(`The harness settings give a mode to a rule "${name}" that does not exist, so that setting does nothing. The rules are ${quoted(Object.keys(RULES))}.`)
-    else if (!MODES.includes(mode)) problems.push(`The harness settings give the rule "${name}" the mode ${JSON.stringify(mode)}, which is not one of ${quoted(MODES.slice(0, -1))} or "${MODES.at(-1)}", so it stays at "${DEFAULT_MODE}".`)
+    if (!Object.hasOwn(RULES, rule)) problems.push(`${by} a mode to a rule "${name}" that does not exist, so that setting does nothing. The rules are ${quoted(Object.keys(RULES))}.`)
+    else if (!MODES.includes(mode)) problems.push((held) => `${by} the rule "${name}" the mode ${JSON.stringify(mode)}, which is not one of ${quoted(MODES.slice(0, -1))} or "${MODES.at(-1)}", so it stays at "${held[rule]}".`)
     else if (Object.hasOwn(set, rule) && mode !== set[rule].mode) {
       const stricter = STRICTNESS[mode] > STRICTNESS[set[rule].mode] ? mode : set[rule].mode
-      problems.push(`The harness settings give the rule "${rule}" two modes, ${JSON.stringify(set[rule].mode)} under "${set[rule].name}" and ${JSON.stringify(mode)} under "${name}", so the stricter, "${stricter}", holds.`)
+      problems.push(`${by} the rule "${rule}" two modes, ${JSON.stringify(set[rule].mode)} under "${set[rule].name}" and ${JSON.stringify(mode)} under "${name}", so the stricter, "${stricter}", holds.`)
       set[rule] = { mode: stricter, name: stricter === mode ? name : set[rule].name }
       modes[rule] = stricter
     } else {

@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { ask, GitSilent } from './ask.mjs'
+import { aboutClaudeSession } from './claude-session.mjs'
 import { readLine } from './shell.mjs'
 
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
@@ -66,6 +67,8 @@ const ALIAS_DEPTH = 10
  *
  * @typedef {object} Command
  * @property {string | null} program  the program's name, without the directory it was found in: `git`, `npm`, `rm`. `null` when the line names it at run time, as in `"$TOOL" destroy`
+ * @property {import('./shell.mjs').Word} programWord  the word that names the program, as the line gives it: with its directory, and marked not exact when it is made at run time
+ * @property {import('./shell.mjs').Word[]} env  the assignments the program is started with, `NAME=value`: those in front of it on the line, and those `env` is given. A variable named at run time keeps its name, as in `NAME="$VALUE"`
  * @property {string | null} subcommand  for git, its command word (`add`, `commit`) when that is literal; otherwise `null`. `git --help <command>` and `git -h <command>` are `git help <command>`, and their command word is `help`
  * @property {import('./shell.mjs').Word[]} args  every word after the program. For git, the options it takes ahead of its command are set aside: its `args` are the command word and everything after it
  * @property {string} dir  the directory it runs in: the last one that could be read off the line
@@ -76,7 +79,7 @@ const ALIAS_DEPTH = 10
  * @property {Set<number>} after  the commands (by `id`) that are sure to have run and succeeded whenever this one runs: those it follows through `&&` alone. After `;`, a new line, `||`, `&` or a pipe, nothing before is sure. A pipeline or a subshell succeeds when its last command does; a substitution, and a script handed to a shell, start from what held for the command they run in
  * @property {string} [unresolved]  for git, why the alias its command word may be could not be read: git gave no answer. Its `subcommand` is then `null`, and what it runs is not known
  *
- * @typedef {Command} Invocation  a command whose program is `git` or `gh`
+ * @typedef {Command} Invocation  a command a rule is about: its program is `git` or `gh`, or it may start a Claude session without the harness
  */
 
 /**
@@ -88,9 +91,10 @@ const ALIAS_DEPTH = 10
  * shell functions and the script handed to `bash -c` or `eval`. What stands in
  * front of a program is set aside: assignments, shell keywords, and the
  * programs that only run another (`env`, `rtk`, `command`, `exec`, `time`,
- * `sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`). Text that is
- * only written down is never a command: a quoted string, a comment, the body
- * of a here-document.
+ * `sudo`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `arch`): `env -S '…'` is
+ * read as the words it splits its value into, and the name `exec -a` is given
+ * is not the program. Text that is only written down is never a command: a
+ * quoted string, a comment, the body of a here-document.
  *
  * A git command whose word is not one of git's own commands is looked up as an
  * alias (`git config --get alias.<word>`, or `-c alias.<word>=…` on the line)
@@ -103,9 +107,11 @@ const ALIAS_DEPTH = 10
  * A shell that is handed a script is reported, and the commands of the script
  * after it: the script after `-c`, or the one the line hands it on its input
  * (`bash <<EOF`, `sh <<< '…'`, `echo '…' | sh`) when it names no script file.
+ * So are `npx` and `npm exec` told to run a script with `-c` (`--call`).
  * So are `xargs` and `find`, and after them the command they are told to run:
- * what `xargs` adds from its input is not on the line, and a placeholder
- * (`{}`, or the one `-I` names) is marked as not known. A command that only
+ * what `xargs` adds from its input is read when the line hands it that input
+ * (`echo . | xargs git add` is `git add .`) and left out otherwise, and a
+ * placeholder (`{}`, or the one `-I` names) is marked as not known. A command that only
  * looks a program up (`command -v git`) runs nothing and is not reported.
  *
  * It never throws on a line it cannot make sense of: what it can read is
@@ -120,12 +126,14 @@ export function readCommands(line, cwd, { aliases = true } = {}) {
 }
 
 /**
- * Every `git` and `gh` command in `line`, in the order it would run: the
- * commands `readCommands` reports, with every other program left out.
+ * Every command in `line` a rule is about, in the order it would run: the
+ * commands `readCommands` reports that run `git` or `gh`, and those that may
+ * start a Claude session without the harness (`claude-session.mjs`), with
+ * every other command left out.
  * @returns {Invocation[]}
  */
 export function invocations(line, cwd, options) {
-  return readCommands(line, cwd, options).filter((command) => command.program === 'git' || command.program === 'gh')
+  return readCommands(line, cwd, options).filter((command) => command.program === 'git' || command.program === 'gh' || aboutClaudeSession(command))
 }
 
 /**
@@ -174,17 +182,17 @@ function walk(steps, place, reading, base = new Set()) {
 }
 
 /**
- * One simple command, already unwrapped: `words[0]` is the program. `after`
- * is what is sure to have succeeded when it runs. Returns the command, or
- * null when there is none.
+ * One simple command, already unwrapped: `words[0]` is the program and `env`
+ * the assignments it is started with. `after` is what is sure to have
+ * succeeded when it runs. Returns the command, or null when there is none.
  */
-function run(words, place, reading, input = [], after = new Set()) {
+function run({ words, env }, place, reading, input = [], after = new Set()) {
   if (!words.length) return null
   const program = words[0].exact ? programName(words[0]) : null
   const args = words.slice(1)
 
   const { script, ...read } = program === 'git' ? gitCall(words, place, input, reading) : { program, subcommand: null, args, dir: place.dir, dirRead: place.dirRead, shown: shown(words), input }
-  const command = { ...read, id: reading.commands.length, after }
+  const command = { ...read, programWord: words[0], env, id: reading.commands.length, after }
   reading.commands.push(command)
   if (script) {
     // An alias that starts with `!`: its shell command is what runs, at the top of the work tree.
@@ -209,11 +217,39 @@ function run(words, place, reading, input = [], after = new Set()) {
       for (const script of input) walk(readLine(script), { ...place }, reading, after)
     }
   } else if (program === 'xargs') {
-    run(unwrap(xargsRuns(args)), { ...place }, reading, [], after)
+    run(unwrap(xargsRuns(args, input)), { ...place }, reading, [], after)
   } else if (program === 'find') {
     for (const { words: template, there } of findRuns(args)) run(unwrap(template), { dir: place.dir, dirRead: place.dirRead && !there }, reading, [], after)
+  } else if (program === 'npx' || (program === 'npm' && npmExec(args) !== -1)) {
+    // `npx -c '…'` and `npm exec -c '…'` (`--call`) run the script in a shell of its own.
+    const script = calledScript(args, program === 'npm' ? npmExec(args) + 1 : 0)
+    if (script !== null) walk(readLine(script), { ...place }, reading, after)
   }
   return command
+}
+
+/** Where `exec` (or `x`) is among npm's words, when it is npm's command: its first word that is not an option. -1 otherwise. */
+function npmExec(args) {
+  const i = args.findIndex((arg) => !arg.text.startsWith('-'))
+  return i !== -1 && args[i].exact && (args[i].text === 'exec' || args[i].text === 'x') ? i : -1
+}
+
+/**
+ * The script `npx` or `npm exec` is told to run with `-c` or `--call`, when it
+ * is spelled out on the line; null otherwise. `from` is where its options
+ * start. Only its own options count: those ahead of the package it runs, so
+ * `npx prettier -c .` is prettier's `-c`.
+ */
+function calledScript(args, from) {
+  for (let i = from; i < args.length; i += 1) {
+    const { text, exact } = args[i]
+    if (text === '--' || !text.startsWith('-')) return null // the package, and its own words after it
+    if (!exact) continue
+    if (text === '-c' || text === '--call') return args[i + 1]?.exact ? args[i + 1].text : null
+    if (text.startsWith('--call=')) return text.slice('--call='.length)
+    if (text === '-p' || text === '--package') i += 1
+  }
+  return null
 }
 
 /**
@@ -280,36 +316,48 @@ function writes({ program, args, input }) {
 const programName = (word) => (word.text.includes('/') ? basename(word.text) : word.text)
 
 /**
- * The words of a simple command from its program on, with what stands in front
- * of the program removed: shell keywords, the `function name` that opens a
- * function, assignments, and the programs that only run another (`env`,
- * `rtk`, `command`, `exec`, `time`, `sudo`, `timeout` and the like).
- * Empty when nothing is run: `command -v git` looks a program up, `sudo -l`
- * lists, `done` closes a loop, and `for f in a b` names what a loop goes
- * through.
+ * The words of a simple command from its program on (`words`), with what
+ * stands in front of the program removed: shell keywords, the `function name`
+ * that opens a function, assignments, and the programs that only run another
+ * (`env`, `rtk`, `command`, `exec`, `time`, `sudo`, `timeout` and the like).
+ * The assignments are kept apart, as the `env` the program is started with.
+ * `words` is empty when nothing is run: `command -v git` looks a program up,
+ * `sudo -l` lists, `done` closes a loop, and `for f in a b` names what a loop
+ * goes through.
  */
 function unwrap(words) {
+  const env = []
+  const nothing = { words: [], env }
   let i = 0
   for (;;) {
     const word = words[i]
-    if (!word) return []
+    if (!word) return nothing
     if (ASSIGNMENT.test(word.text)) {
+      env.push(word)
       i += 1
       continue
     }
-    if (!word.exact) return words.slice(i) // the program is named at run time
+    if (!word.exact) return { words: words.slice(i), env } // the program is named at run time
     const program = programName(word)
 
     if (KEYWORDS.has(program)) {
       i += 1
     } else if (NOT_A_COMMAND.has(program)) {
-      return []
+      return nothing
     } else if (program === 'function') {
       i += 2 // `function name { … }`: the word after it is the name, and the body follows
     } else if (program === 'env') {
       i += 1
       while (words[i] && (words[i].text.startsWith('-') || ASSIGNMENT.test(words[i].text))) {
         const option = words[i].text
+        if (ASSIGNMENT.test(option)) env.push(words[i])
+        const split = splitString(words, i)
+        if (split) {
+          // `env -S 'a b'` splits its value into words of its own, which env then reads as it reads the rest.
+          words = [...split.words, ...words.slice(split.next)]
+          i = 0
+          continue
+        }
         i += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
         if (option === '--') break
       }
@@ -320,21 +368,44 @@ function unwrap(words) {
     } else if (PREFIXES.has(program)) {
       i += 1
       while (words[i]?.text.startsWith('-')) {
-        if (program === 'command' && /^-[vV]/.test(words[i].text)) return []
-        i += 1
+        if (program === 'command' && /^-[vV]/.test(words[i].text)) return nothing
+        // `exec -a name`: the name is what the program is told it is called, not the program.
+        i += program === 'exec' && /^-[cl]*a$/.test(words[i].text) ? 2 : 1
       }
     } else if (Object.hasOwn(WRAPPERS, program)) {
       const wrapper = WRAPPERS[program]
       const own = ownOptions(words, i + 1, wrapper)
-      if (wrapper.nothing?.some((option) => own.seen.has(option))) return []
+      if (wrapper.nothing?.some((option) => own.seen.has(option))) return nothing
       i = own.next + (wrapper.operands ?? 0)
     } else if (program === 'arch') {
       i += 1
       while (words[i]?.text.startsWith('-')) i += ARCH_OPTIONS_WITH_VALUE.has(words[i].text) ? 2 : 1
     } else {
-      return words.slice(i)
+      return { words: words.slice(i), env }
     }
   }
+}
+
+/**
+ * The words `env -S` (`--split-string`) makes of its value, when `words[i]` is
+ * that option and the value is spelled out on the line, and where the words
+ * after the value start (`next`). Null for any other option, and for a value
+ * made at run time, which is read past as before.
+ */
+function splitString(words, i) {
+  const { text, exact } = words[i]
+  let value
+  let next = i + 1
+  if (text === '-S' || text === '--split-string') {
+    value = words[i + 1]
+    next = i + 2
+  } else if (text.startsWith('--split-string=')) {
+    value = { text: text.slice('--split-string='.length), exact }
+  } else if (/^-S./s.test(text)) {
+    value = { text: text.slice(2), exact }
+  }
+  if (!value?.exact) return null
+  return { words: readLine(value.text).find((step) => step.type === 'command')?.words ?? [], next }
 }
 
 /**
@@ -374,12 +445,49 @@ function ownOptions(words, i, { letters = '', names = [] }) {
 /** A word that holds `marker`, marked as made at run time: the marker is replaced when the command runs. */
 const withPlaceholder = (marker) => (word) => (marker && word.text.includes(marker) ? { ...word, exact: false } : word)
 
-/** The command `xargs` is told to run: the words after its own options. */
-function xargsRuns(args) {
+/** The options of `xargs` after which what it reads is not split at blanks, or is read from a file: `-0`, `-d`, `-a`. */
+const XARGS_SPLITS_OTHERWISE = ['0', 'null', 'd', 'delimiter', 'a', 'arg-file']
+
+/**
+ * The command `xargs` is told to run: the words after its own options. When
+ * the line itself hands xargs what it reads (`input`: an `echo` before a `|`,
+ * a `<<<` string) and no placeholder is in play, the words xargs adds from it
+ * come after, split at blanks and new lines with quotes and backslashes
+ * removed, as xargs splits them: `echo . | xargs git add` runs `git add .`.
+ * With no command, xargs runs `echo`, so nothing is added to read.
+ */
+function xargsRuns(args, input = []) {
   const own = ownOptions(args, 0, XARGS)
   // GNU `-i` and `--replace` use `{}` unless they name another placeholder.
   const marker = own.values.get('I') ?? own.values.get('J') ?? (own.seen.has('i') || own.seen.has('replace') ? '{}' : null)
-  return args.slice(own.next).map(withPlaceholder(marker))
+  const words = args.slice(own.next).map(withPlaceholder(marker))
+  if (!words.length || marker || XARGS_SPLITS_OTHERWISE.some((option) => own.seen.has(option))) return words
+  return [...words, ...xargsWords(input.join('\n')).map((text) => ({ text, exact: true, raw: text }))]
+}
+
+/** What `xargs` makes of the text it reads, by default: words split at blanks and new lines, with quotes and backslashes removed. */
+function xargsWords(text) {
+  const words = []
+  let word = null
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]
+    if (/\s/.test(c)) {
+      if (word !== null) words.push(word)
+      word = null
+    } else if (c === '\\') {
+      word = (word ?? '') + (text[i + 1] ?? '')
+      i += 1
+    } else if (c === '"' || c === "'") {
+      const close = text.indexOf(c, i + 1)
+      const end = close === -1 ? text.length : close
+      word = (word ?? '') + text.slice(i + 1, end)
+      i = end
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  if (word !== null) words.push(word)
+  return words
 }
 
 /**

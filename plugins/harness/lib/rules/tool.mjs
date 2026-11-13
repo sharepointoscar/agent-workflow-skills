@@ -1,7 +1,8 @@
 /**
  * The rules about a command an agent asks to run.
  *
- * Each check is handed the git and gh calls of one Bash command line, as
+ * Each check is handed the calls of one Bash command line a rule is about (its
+ * git and gh calls, and those `claude-session.mjs` may refuse), as
  * `command.mjs` reads them, and returns a finding for every call that breaks
  * its rule. A check knows nothing about modes or wording: whether a finding
  * refuses, warns or is dropped is decided afterwards.
@@ -14,6 +15,7 @@
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { claudeWithoutHarness } from './claude-session.mjs'
 import { aliasNotRead } from './command.mjs'
 import { landsOnDefaultBranch } from './default-branch.mjs'
 import { commitOptions, meansUpdate } from './git-options.mjs'
@@ -253,4 +255,4 @@ function squashOrRebase(calls) {
 }
 
 /** Every check made on a Bash command line, in the order their findings are reported. */
-export const TOOL_CHECKS = [addAll, landsOnDefaultBranch, squashOrRebase]
+export const TOOL_CHECKS = [addAll, landsOnDefaultBranch, squashOrRebase, claudeWithoutHarness]

@@ -676,10 +676,13 @@ function retryIn(settings, file) {
     if (value === OFF || (Number.isSafeInteger(value) && value >= 1)) {
       found.values[key] = value === OFF ? Infinity : value
       found.set[key] = value
-    } else found.problems.push(`${named} sets "retry.${key}" to ${JSON.stringify(value)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
+    } else found.problems.push(`${named} sets "retry.${key}" to ${written(value)}, which is neither a whole number of 1 or more nor "${OFF}", so it was ignored.`)
   }
   return found
 }
+
+/** A settings value as a person would recognise it: a number too large for JSON to hold, which it reads as `Infinity`, is not printed as `null`. */
+const written = (value) => (typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value))
 
 const LOWERS = { person: 'The person-wide settings', repo: "A repository's settings" }
 
