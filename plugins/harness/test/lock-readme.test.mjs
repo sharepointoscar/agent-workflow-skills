@@ -64,6 +64,16 @@ test('the README says where the lock does not hold: Windows and WSL, and a machi
   for (const flag of ['--bare', '--safe-mode']) assert.ok(text.includes(`\`${flag}\``), flag)
 })
 
+test('the README says, in Claude Code\'s words, that safe mode loads no managed plugin, and names the issue that keeps an agent from starting such a session', () => {
+  const text = LOCK.replace(/\s+/g, ' ')
+  // https://code.claude.com/docs/en/env-vars, CLAUDE_CODE_SAFE_MODE: "managed plugins, managed skills, managed CLAUDE.md, and policy-configured MCP servers do not".
+  assert.ok(text.includes('"managed plugins, managed skills, managed CLAUDE.md, and policy-configured MCP servers do not"'), 'the documented answer, quoted')
+  assert.ok(text.includes('`CLAUDE_CODE_SAFE_MODE`'), 'the variable does what the flag does')
+  assert.ok(text.includes('"Directly spawned child processes inherit the variable"'))
+  assert.ok(!text.includes('its help does not say which of the two holds'), 'the question the documentation answers is no longer left open')
+  assert.ok(text.includes('#22 · An agent cannot start a Claude session without the harness'), 'the work that refuses an agent\'s launch of such a session, by number and title')
+})
+
 test('the marketplace the README writes holds the harness alone, under the name the drop-in switches on', () => {
   const market = JSON.parse(heredoc(SCRIPT, '/.claude-plugin/marketplace.json'))
   assert.equal(market.name, 'harness-managed')
