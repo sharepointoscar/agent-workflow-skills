@@ -314,6 +314,37 @@ test('a subagent\'s call not in its transcript within 3 s is held back once, say
   assert.equal(topicsErrors(box).length, 1)
 })
 
+test('a person reading the error log about a call let through because it was not found is told it is that call\'s first attempt, after another call was held back for the topic, never that it was made a second time', async (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/12-topics')
+  writeDetail(box, COMMITS)
+  new Conversation(repo)
+  const agent = new Conversation(repo, { agentId: AGENT })
+
+  const held = bashPayload(repo, 'git commit -am "fix the total"', { agentId: AGENT })
+  agent.message([held])
+  const refusal = runTopicsHook(box, held).denied
+  assert.ok(refusal?.includes(COMMITS.body))
+  agent.refused(held, refusal)
+
+  // One call not found, held back for that; then another call, made once, also not found.
+  const first = bashPayload(repo, 'git commit -am "fix the total"', { agentId: AGENT })
+  const once = await startHook(box, first)
+  assert.match(once.denied ?? 'let through', /could not find this call in the conversation/)
+  agent.refused(first, once.denied)
+  const other = bashPayload(repo, 'git checkout -b feat/12-total', { agentId: AGENT })
+  assert.equal((await startHook(box, other)).answer, null, 'the other call runs')
+
+  const logged = topicsErrors(box)
+  assert.equal(logged.length, 1)
+  const line = logged[0].error
+  assert.ok(line.includes(other.tool_use_id), 'the line names the call let through')
+  assert.doesNotMatch(line, /second time/, 'and does not say that call was made a second time: it was made once')
+  assert.match(line, /a call was already held back once for the topic branches-and-commits because it was not found/, 'it says another call was held back for the topic before')
+  assert.match(line, /so this call was let through/)
+  assert.ok(line.includes(held.tool_use_id), 'and names the call whose refusal carried the rules')
+})
+
 test('a session whose transcript is not on disk, or a call with no id, is held back once as before, and with the transcript on disk a call of the same message is held back too', (t) => {
   const box = sandbox(t)
   writeDetail(box, COMMITS)
