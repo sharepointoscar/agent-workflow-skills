@@ -317,7 +317,7 @@ function holdOrPass(input, file, needed, started) {
   // Under the lock again, within the time Claude Code gives the hook.
   const last = updateRecord(file, (record) => decide(record, { pending: first.pending, seen, id, own }), { waitMs: Math.max(1000, BUDGET_MS - (Date.now() - started)) })
   for (const { topic, holder } of last.letThrough) {
-    logError(NAME, new Error(`the call ${id} was not found in the agent's transcript within ${WAIT_MS} ms, the second time for the topic ${topic.topic}, so it was let through and the topic counts as handed over; its rules went out in the refusal of the call ${holder}`), { event: input.hook_event_name, file: own })
+    logError(NAME, new Error(`the call ${id} was not found in the agent's transcript within ${WAIT_MS} ms; a call was already held back once for the topic ${topic.topic} because it was not found, so this call was let through and the topic counts as handed over; its rules went out in the refusal of the call ${holder}`), { event: input.hook_event_name, file: own })
   }
   if (last.hold) return { ...tellOf(input, last.hold.tooLong), ...denyToolCall(last.hold.text) }
   if (last.deny) return denyToolCall(last.deny)
