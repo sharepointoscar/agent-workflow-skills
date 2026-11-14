@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
-import { COMMITS, PULLS, bashPayload, promptPayload, sessionStartPayload, topicsErrors, writeDetail } from './helpers/topics.mjs'
+import { COMMITS, PULLS, bashPayload, promptPayload, sessionStartPayload, topicsErrors, transcriptOfCall, writeCall, writeDetail, writeRefusal } from './helpers/topics.mjs'
 
 const ROOT = '${CLAUDE_PLUGIN_ROOT}'
 
@@ -36,9 +36,14 @@ function registered(script) {
 /** Start a handler the way Claude Code does and return what it printed, parsed. */
 function start(handler, box, payload) {
   const args = handler.args.map((arg) => arg.replace(ROOT, PLUGIN_ROOT))
+  // Claude Code writes a call into the agent's transcript before its hooks run, and a hook's refusal after it.
+  const conversation = handler.event === 'PreToolUse' ? transcriptOfCall(payload) : null
+  if (conversation) writeCall(conversation, payload)
   const done = spawnSync(handler.command, args, { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: payload.cwd })
   assert.equal(done.status, 0, done.stderr)
-  return done.stdout ? JSON.parse(done.stdout) : null
+  const answer = done.stdout ? JSON.parse(done.stdout) : null
+  if (conversation && answer?.hookSpecificOutput?.permissionDecision === 'deny') writeRefusal(conversation, payload, answer.hookSpecificOutput.permissionDecisionReason)
+  return answer
 }
 
 test('Claude Code runs the topics hook when a session starts, when a prompt arrives and before every tool call, and the hook as registered adds a topic, holds a call back once and starts over after a compaction', (t) => {
