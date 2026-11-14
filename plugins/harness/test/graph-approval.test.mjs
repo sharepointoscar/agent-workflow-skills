@@ -54,23 +54,23 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
   assert.notEqual(elsewhere, commit, 'the commit of the checkout is not the one #13 passed on')
 
   for (const wrong of [elsewhere, commit.slice(0, 7)]) {
-    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: wrong })
+    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: wrong, pass: 1, graph: 'shop#6', revision: 1 })
     assert.equal(answer.held, null, `a reopen naming ${wrong} is not held for a person`)
     assert.equal(answer.isError, true, answer.text)
     assert.match(answer.text, new RegExp(`#13 · "The total is shown" was not reopened: \`commit\` names "${wrong}", and it passed on commit ${commit}\\.`))
     assert.match(answer.text, /Nothing was reopened\./)
   }
-  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON })
+  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(unnamed.held, null, 'a reopen naming no commit is not held for a person')
   assert.equal(unnamed.isError, true, unnamed.text)
   assert.match(unnamed.text, /The reopen tool needs `commit`/)
 
-  const other = callGraph(box, repo, 'close', { graph: 'shop#7' })
+  const other = callGraph(box, repo, 'close', { graph: 'shop#7', revision: 1 })
   assert.equal(other.held, null, 'a close naming another graph is not held for a person')
   assert.equal(other.isError, true, other.text)
   assert.match(other.text, /The task graph of issue #6 in shop was not closed: `graph` names "shop#7", and this graph is filed under "shop#6"\./)
   assert.match(other.text, /Nothing was closed\./)
-  const none = callGraph(box, repo, 'close', {})
+  const none = callGraph(box, repo, 'close', { revision: 1 })
   assert.equal(none.held, null, 'a close naming no graph is not held for a person')
   assert.equal(none.isError, true, none.text)
   assert.match(none.text, /The close tool needs `graph`/)
@@ -85,7 +85,7 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
 
 test('a person can trust that approving a reopen reopens the pass they saw alone: the approved reopen of a task\'s first pass, copied by a script onto its second pass, leaves it passed and frozen, and show says why', (t) => {
   const { box, repo, w13, commit: first } = passed(t)
-  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: first })
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: first, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(reopened.isError, false, reopened.text)
   assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false, 'the reopened task runs again')
   personWrites(w13, 'src/total/index.mjs', 'export const total = (cents) => Math.round(cents)\n')
@@ -129,7 +129,7 @@ test('a person can trust that approving a close closes the graph they saw alone:
   assert.ok(editCoupon().denied, 'the passed task of the second graph is frozen')
   assert.match(callGraph(box, coupons, 'show', {}).text, /^Task graph of issue #7 in shop: 1 task, declared .+, filed under "shop#7"\./)
 
-  const closed = callGraph(box, repo, 'close', { graph: 'shop#6' })
+  const closed = callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 })
   assert.equal(closed.isError, false, closed.text)
   assert.match(closed.held, /filed under "shop#6"/)
   const stamp = readGraphFile(box, 'shop', '6').closed

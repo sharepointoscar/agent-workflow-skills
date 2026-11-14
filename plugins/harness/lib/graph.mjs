@@ -29,9 +29,14 @@
  *
  * A person closes a graph when its body of work is done, held the same way:
  * its tasks then refuse nothing, and a new graph can be declared for the
- * task. Every close is kept, under `closes`; `closed` is the last. A reopen
- * names the commit of the pass it reopens, and a close the body of work the
- * graph is filed under (`graphName()`).
+ * task. Every close is kept, under `closes`; `closed` is the last. A close
+ * names the body of work the graph is filed under (`graphName()`) and the
+ * revision it was declared at (`declaredRevision()`), and a reopen names
+ * both as well, with the commit of the pass it reopens and the number of
+ * that pass (`passNumber()`): a task can pass again on the same commit, the
+ * passes of a task in a later graph, or in another graph, are counted from 1
+ * again, and a body of work can have a second graph under the same name, so
+ * a commit, a number or a name alone is not one pass or one graph.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -93,6 +98,22 @@ export const graphLabel = (record) => taskLabel({ task: record.task, issue: reco
  * issue. Two graphs of one repository, or of two repositories, never share it.
  */
 export const graphName = (record) => `${record.repo}${Number.isInteger(record.issue) ? '#' : '@'}${record.task}`
+
+/**
+ * The revision the graph `record` was declared at, or declared again at, as
+ * the close tool takes it. Every declaration of a graph file gets a revision
+ * of its own, as revisions only go up in a file, so a close approved for one
+ * declaration names no later one, of this graph or of a graph declared after
+ * it was closed. It is kept on the stamp of the declaration, `declared`:
+ * `revision`, which goes up with every change, is not it. A graph declared
+ * before the stamp kept it is taken to be at the revision its first
+ * declaration got, one after the last graph kept under `earlier`, or 1.
+ */
+export function declaredRevision(record) {
+  if (Number.isInteger(record.declared?.revision)) return record.declared.revision
+  const before = Array.isArray(record.earlier) ? record.earlier.at(-1)?.revision : undefined
+  return (Number.isInteger(before) ? before : 0) + 1
+}
 
 const NODE_KEYS = ['issue', 'title', 'files', 'label', 'depends_on']
 
@@ -329,14 +350,16 @@ export function declareGraph(file, { ctx, task, closedBy = null }, nodes, by, no
       return { ...node, labels, runs: old?.runs ?? [] }
     })
     if (open && open.nodes.length === merged.length && open.nodes.every((node, at) => shapeOf(node) === shapeOf(merged[at]))) return { record: open, outcome: 'same' }
+    const revision = (existing?.revision ?? 0) + 1
     const record = {
       schema: GRAPH_SCHEMA,
-      revision: (existing?.revision ?? 0) + 1,
+      revision,
       task: task.key,
       issue: task.issue,
       repo: ctx.name,
       branch: ctx.branch,
-      declared: stampOf(by, now),
+      // The revision it is declared at is its own: a close names it (`declaredRevision()`).
+      declared: { ...stampOf(by, now), revision },
       closed: open?.closed ?? null,
       closes: open?.closes ?? [],
       nodes: merged,
@@ -375,6 +398,14 @@ export const lastRun = (node) => node.runs.at(-1) ?? null
 
 /** The pass that stands for `node`: the last pass of its last run, or `null`. */
 export const standingPass = (node) => lastRun(node)?.passes.at(-1) ?? null
+
+/**
+ * The number of the pass that stands for `node`, as the reopen tool takes
+ * it: its passes counted over all its runs, from 1, or `null` when none
+ * stands. Passes are only ever added, so each has a number of its own, and
+ * a pass again on the commit of an earlier one is a later number.
+ */
+export const passNumber = (node) => (standingPass(node) ? node.runs.reduce((count, run) => count + run.passes.length, 0) : null)
 
 /**
  * The state of `node` as its runs record it (see the top of this file),
@@ -444,7 +475,7 @@ export function afterPass(pass, { changed, lost, damaged = null }) {
 export function renderGraph(record, view) {
   const byIssue = new Map(record.nodes.map((node) => [node.issue, node]))
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
-  const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}, filed under ${quoted(graphName(record))}.`, '']
+  const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at} at revision ${declaredRevision(record)}, filed under ${quoted(graphName(record))}.`, '']
   if (view.unclosed) lines.push(`Not closed: a close was recorded at ${view.unclosed.at}, and it does not count: ${view.unclosed.why}.`, '')
   for (const { node, state, changed, lost, damaged, reopen, unproven } of view.nodes) {
     const run = lastRun(node)
@@ -452,8 +483,8 @@ export function renderGraph(record, view) {
     lines.push(`${nodeLabel(node)}: ${state}`)
     if (state === 'running') lines.push(`  started ${run.started.at}${run.feedback ? `, again, with the feedback ${quoted(run.feedback)}` : ''}`)
     if (state === 'failed') lines.push(`  failed ${run.failed.at}, feedback ${quoted(run.failed.feedback)}`)
-    // In full: a reopen names the commit of the pass it reopens.
-    if (pass) lines.push(`  passed on commit ${pass.commit}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
+    // In full, and numbered: a reopen names the commit of the pass it reopens, and its number.
+    if (pass) lines.push(`  passed on commit ${pass.commit}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}, as pass ${passNumber(node)}`)
     if (state === 'reopened') lines.push(`  reopened ${reopen.at}, by a person at the prompt, with the reason ${quoted(reopen.reason)}`)
     if (unproven) lines.push(`  a reopen was recorded at ${unproven.at}, and it does not count: ${unproven.why}`)
     if (state === 'needs_review') lines.push(`  ${afterPass(pass, { changed, lost, damaged })}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)

@@ -6,11 +6,12 @@
  * for the call, saying which agent is calling and where it works
  * (`lib/state-tickets.mjs`): the body of work a graph belongs to is what
  * Claude Code said of the caller, never an argument. A call that reopens a
- * task that passed, naming the commit it passed on, or closes a graph,
- * naming the body of work it is filed under, is held for a person's
- * approval at the prompt, with the words of `lib/graph-hold.mjs`, and its
- * ticket says what the person was shown. One that names another commit or
- * another graph is not held: the server refuses it.
+ * task that passed, naming the commit it passed on and the number of that
+ * pass, or closes a graph, naming the body of work it is filed under and the
+ * revision it was declared at, is held for a person's approval at the
+ * prompt, with the words of `lib/graph-hold.mjs`, and its ticket says what
+ * the person was shown. One that names another pass or another declaration
+ * is not held: the server refuses it.
  *
  * Before an edit, a write or a shell command that could write into the
  * folder of the graphs, it holds the call for a person: the graphs are kept
@@ -34,7 +35,7 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { DECLARED_IS_DATA, quoted } from '../lib/check.mjs'
 import { writesOf } from '../lib/check-evidence.mjs'
-import { CLOSE_TOOL, REOPEN_TOOL, TOOL_PREFIX, afterPass, graphDir, graphLabel, graphName, lastRun, nodeIn, nodeLabel, short, standingPass } from '../lib/graph.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, TOOL_PREFIX, afterPass, declaredRevision, graphDir, graphLabel, graphName, lastRun, nodeIn, nodeLabel, passNumber, short, standingPass } from '../lib/graph.mjs'
 import { graphFileCommand, graphFileWrite, heldClose, heldReopen } from '../lib/graph-hold.mjs'
 import { hasPassed, liveView, ownersOf } from '../lib/graph-state.mjs'
 import { Refusal, graphFor, reasonOf, standingOf } from '../lib/graph-tools.mjs'
@@ -82,9 +83,10 @@ function holdOf(input, caller) {
   }
   if (!where.record) return null
   if (input.tool_name === CLOSE_TOOL) {
-    // A close that names another graph than this one is not put to a person: the server refuses it.
-    if (args.graph !== graphName(where.record)) return null
-    return { ticket: { held: 'close', file: where.file }, text: heldClose(where.record, liveView(where.record, where.ctx.root), where.label) }
+    // A close that names another graph than this one, or another declaration of it, is not put to a person: the server refuses it.
+    const revision = declaredRevision(where.record)
+    if (args.graph !== graphName(where.record) || args.revision !== revision) return null
+    return { ticket: { held: 'close', file: where.file, revision }, text: heldClose(where.record, liveView(where.record, where.ctx.root), where.label) }
   }
   const node = Number.isInteger(args.node) ? nodeIn(where.record, args.node) : null
   if (!node) return null
@@ -97,10 +99,12 @@ function holdOf(input, caller) {
   }
   const at = standingOf(where, node)
   if (!hasPassed(at.state)) return null
-  // A reopen that names another commit than the one it passed on is not put to a person: the server refuses it.
+  // A reopen that names another graph than this one, another declaration of it, or another pass than the one that stands for it, by its commit or its number, is not put to a person: the server refuses it.
   const { commit } = standingPass(node)
-  if (args.commit !== commit) return null
-  return { ticket: { held: 'reopen', node: node.issue, reason, commit }, text: heldReopen(node, at, reason, where.label, where.ctx.name) }
+  const pass = passNumber(node)
+  const revision = declaredRevision(where.record)
+  if (args.graph !== graphName(where.record) || args.revision !== revision || args.commit !== commit || args.pass !== pass) return null
+  return { ticket: { held: 'reopen', file: where.file, node: node.issue, reason, commit, pass, revision }, text: heldReopen(where.record, node, at, reason, where.label, where.ctx.name) }
 }
 
 /**
