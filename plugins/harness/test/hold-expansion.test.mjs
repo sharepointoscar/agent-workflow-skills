@@ -91,3 +91,11 @@ test('a person can trust that the backtick form of the substitution is stopped t
   const { box, repo } = atHome(t)
   stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/\`echo ${name}\`/shop/6.json`)
 })
+
+/** The name of a folder with the letters in its middle left to a wildcard: `gr*ph`, `ch*ck`, `le*ns`. */
+const starred = (name) => `${name.slice(0, 2)}*${name.slice(-2)}`
+
+test('a person can trust that a wildcard standing for the folder name is stopped: `chmod 000 ~/.claude/harness/gr*ph/shop/6.json`', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/${starred(name)}/shop/6.json`)
+})
