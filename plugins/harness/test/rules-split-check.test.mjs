@@ -250,7 +250,8 @@ test('a pointer change that loses another word, names no file, or adds more than
   assert.equal(added.status, 1, added.out)
   assert.match(added.out, /not a reference change[^\n]*it names no file[^\n]*\n\s*\+ , see the docs/)
 
-  const long = check(t, pointed(undefined, 'in `~/.claude/rules-detail/commits.md` and in no other place on any machine you will ever touch, today or tomorrow'), { source: POINTED_SOURCE })
+  // Like its source still, so the check pairs the two and counts what was added.
+  const long = check(t, pointed(undefined, 'in `~/.claude/rules-detail/commits.md` and in no other place, not in one other place, not in any other place'), { source: POINTED_SOURCE })
   assert.equal(long.status, 1, long.out)
-  assert.match(long.out, /not a reference change[^\n]*it adds 18 words, more than 15 for one reference/)
+  assert.match(long.out, /not a reference change[^\n]*it adds 19 words, more than 15 for one reference/)
 })
