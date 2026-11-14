@@ -204,6 +204,26 @@ test('a call of the same message as the call held back with the rules is held ba
   assert.deepEqual(topicsErrors(box), [])
 })
 
+test('a prompt that calls for a topic just handed over in the refusal of a call adds nothing more, and the next call runs', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/12-topics')
+  writeDetail(box, COMMITS)
+  const conversation = new Conversation(repo)
+
+  const held = bashPayload(repo, 'git commit -am "fix the total"')
+  conversation.message([held])
+  const refusal = runTopicsHook(box, held).denied
+  assert.ok(refusal?.includes(COMMITS.body), 'the call is held back with the rules')
+  conversation.refused(held, refusal)
+  // Nothing between the refusal and the person's next prompt: the topic is still held, not yet counted as handed over.
+  assert.equal(runTopicsHook(box, promptPayload({ cwd: repo, prompt: 'now commit it' })).answer, null, 'the prompt adds nothing: the rules are in the refusal before it')
+
+  const next = bashPayload(repo, 'git commit -am "fix the total"')
+  conversation.message([next])
+  assert.equal(runTopicsHook(box, next).answer, null, 'and the next call runs')
+  assert.deepEqual(topicsErrors(box), [])
+})
+
 test('a subagent\'s calls are read in its own transcript, not in the session\'s', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/12-topics')
