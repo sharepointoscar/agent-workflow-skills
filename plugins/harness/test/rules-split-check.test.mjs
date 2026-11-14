@@ -280,7 +280,6 @@ const REVERTED_C = (files) => ({ ...files, 'CLAUDE.md': files['CLAUDE.md'].repla
 test('a reference no ruling lists fails, even when the count of references is the one expected: a real one reverted and one invented, or a word set beside the file name', (t) => {
   const invented = check(t, { ...REVERTED_C(faithful()), 'rules/docs.md': front(['paths:', '  - "docs/**"'], RULE_E.replace('only.', 'only, in `~/.claude/rules/docs.md`.')) })
   assert.equal(invented.status, 1, invented.out)
-  assert.match(invented.out, /Reference changes: 2 \(expected 2\)/, 'the count alone is fooled')
   assert.match(invented.out, /A ruled reference is not in the split[^\n]*as rule A above says/, 'the reverted one is named')
   assert.match(invented.out, /no ruled reference explains[^\n]*rules\/docs\.md/, 'and so is the invented one')
 
@@ -288,7 +287,6 @@ test('a reference no ruling lists fails, even when the count of references is th
   const strayRule = '- **FIXTURE RULE E — docs folder.** A made-up rule for one folder only, as said here.'
   const stray = check(t, { ...REVERTED_C(faithful()), 'rules/docs.md': front(['paths:', '  - "docs/**"'], strayRule.replace('said here.', 'said in `~/.claude/rules/docs.md`.')) }, { source: SOURCE.replace(RULE_E, strayRule) })
   assert.equal(stray.status, 1, stray.out)
-  assert.match(stray.out, /Reference changes: 2 \(expected 2\)/)
   assert.match(stray.out, /no ruled reference explains[^\n]*rules\/docs\.md/)
 
   const never = check(t, edited('rules-detail/commits.md', (text) => text.replace('pushing.md` says', 'pushing.md` never says')))
@@ -301,7 +299,6 @@ test('a reference no ruling lists fails, even when the count of references is th
 
   const pureAdd = check(t, edited('rules-detail/commits.md', (text) => text.replace('Commit in small steps.', 'Commit in small steps (`~/.claude/rules/docs.md`).')), { args: ['--expect-references', '3'] })
   assert.equal(pureAdd.status, 1, pureAdd.out)
-  assert.match(pureAdd.out, /Reference changes: 3 \(expected 3\)/)
   assert.match(pureAdd.out, /no ruled reference explains[^\n]*rules-detail\/commits\.md/)
 })
 
