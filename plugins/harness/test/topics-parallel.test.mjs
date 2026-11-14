@@ -29,7 +29,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
 import { AGENT, COMMITS, SESSION, TOPICS_HOOK, bashPayload, promptPayload, runTopicsHook as runWritingTranscript, topicsErrors, writeDetail } from './helpers/topics.mjs'
@@ -286,4 +286,63 @@ test('a session whose transcript is not on disk, or a call with no id, is held b
   assert.ok(runTopicsHook(box, one).denied?.includes(COMMITS.body))
   assertPointsToTheOther(runTopicsHook(box, two).denied, 'with the transcript on disk, the call of the same message')
   assert.deepEqual(topicsErrors(box), [])
+})
+
+test('a call the hook cannot look for in its transcript is held back with the rules and says why in the error log, once: a transcript not on disk, no transcript path, a call with no id, or an agent id that is not a plain file name, from which no path is built', (t) => {
+  const box = sandbox(t)
+  writeDetail(box, COMMITS)
+  const lines = (count, what) => {
+    const logged = topicsErrors(box)
+    assert.equal(logged.length, count, what)
+    return logged.at(-1)
+  }
+  const assertNames = (line, payload, why) => {
+    assert.equal(line.event, 'PreToolUse')
+    assert.match(line.error, why, 'the line says why the hook cannot look')
+    assert.match(line.error, /branches-and-commits/, 'it names the topic')
+    if (payload.tool_use_id) assert.ok(line.error.includes(payload.tool_use_id), 'and the call')
+    assert.match(line.error, /counts? as handed over/, 'and that the rules count as handed over')
+  }
+
+  // A session that keeps no transcript at the path the hook is sent.
+  const bare = box.repo('bare', 'feat/12-topics')
+  const [held, next] = threeCalls(bare)
+  assert.ok(runTopicsHook(box, held).denied?.includes(COMMITS.body), 'with no transcript on disk, the call is held back with the rules')
+  const missing = lines(1, 'and the hook says so in the error log')
+  assertNames(missing, held, /is not on disk/)
+  assert.ok(missing.error.includes(held.transcript_path), 'naming the transcript it was sent')
+  assert.equal(runTopicsHook(box, next).answer, null, 'the next call runs')
+  lines(1, 'with no second line')
+
+  // No transcript path at all.
+  const noPath = box.repo('no-path', 'feat/12-topics')
+  const [first, second] = threeCalls(noPath, { sessionId: 'ffffffff-2222-4333-8444-555555555555' }).map(({ transcript_path, ...payload }) => payload)
+  assert.ok(runTopicsHook(box, first).denied?.includes(COMMITS.body), 'with no transcript path, the call is held back with the rules')
+  assertNames(lines(2, 'and the hook says so in the error log'), first, /no transcript path/)
+  assert.equal(runTopicsHook(box, second).answer, null, 'the next call runs')
+  lines(2, 'with no second line')
+
+  // A call with no id, in a session whose transcript is on disk.
+  const noId = box.repo('no-id', 'feat/12-topics')
+  new Conversation(noId)
+  const [nameless, after] = threeCalls(noId, { sessionId: 'abababab-2222-4333-8444-555555555555' }).map(({ tool_use_id, ...payload }) => payload)
+  assert.ok(runTopicsHook(box, nameless).denied?.includes(COMMITS.body), 'a call with no id is held back with the rules')
+  assertNames(lines(3, 'and the hook says so in the error log'), nameless, /no tool_use_id/)
+  assert.equal(runTopicsHook(box, after).answer, null, 'the next call runs')
+  lines(3, 'with no second line')
+
+  // An agent id that is not a plain file name. A transcript waits where a path built from it would point,
+  // with both calls in one message and no refusal: a hook that read it would hold the second back.
+  const odd = box.repo('odd-agent', 'feat/12-topics')
+  new Conversation(odd)
+  const agentId = 'x/../../decoy'
+  const decoy = new Conversation(odd, { agentId })
+  assert.ok(existsSync(decoy.path) && decoy.path.startsWith(odd), `the decoy is inside the repository: ${decoy.path}`)
+  const [one, two] = threeCalls(odd, { sessionId: 'cdcdcdcd-2222-4333-8444-555555555555', agentId })
+  decoy.message([one, two])
+  assert.ok(runTopicsHook(box, one).denied?.includes(COMMITS.body), 'a subagent call whose agent id is not a file name is held back with the rules')
+  const unsafe = lines(4, 'and the hook says so in the error log')
+  assertNames(unsafe, one, /not a plain file name/)
+  assert.equal(runTopicsHook(box, two).answer, null, 'the next call runs: no transcript is read for that id')
+  lines(4, 'with no second line')
 })
