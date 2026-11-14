@@ -13,8 +13,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
-import { BUILDER, callGraph, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { BUILDER, callGraph, graphFile, node, readGraphFile, reVerify, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
 const SHAPE = [node(13, 'total'), node(14, 'basket'), node(15, 'checkout', { depends_on: [13, 14] })]
@@ -33,6 +34,19 @@ function passed(t) {
 }
 
 const editTotal = (box, w13) => tryEdit(box, { sessionId: BUILDER, cwd: w13, tool: 'Edit', path: join(w13, 'src/total/index.mjs') })
+
+/** A person changes or adds `file` in `dir` with an editor, outside any agent: no hook sees it. */
+function personWrites(dir, file, text) {
+  mkdirSync(dirname(join(dir, file)), { recursive: true })
+  writeFileSync(join(dir, file), text)
+}
+
+/** A script that writes the graph of `task` in `repo` as `change` leaves it, past the hook. */
+function scriptWrites(box, repo, task, change) {
+  const graph = readGraphFile(box, repo, task)
+  change(graph)
+  writeFileSync(graphFile(box, repo, task), JSON.stringify(graph, null, 2))
+}
 
 test('a person is never asked to approve a reopen of a pass the task did not pass on, or a close of another graph: the server refuses each and names the one it would take', (t) => {
   const { box, repo, w13, commit } = passed(t)
@@ -67,4 +81,38 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
   assert.doesNotMatch(shown, /a reopen was recorded|Not closed/, 'a refused call records nothing')
   assert.equal(readGraphFile(box, 'shop', '6').nodes[0].runs[0].reopens.length, 0)
   assert.ok(editTotal(box, w13).denied, 'its files stay frozen')
+})
+
+test('a person can trust that approving a reopen reopens the pass they saw alone: the approved reopen of a task\'s first pass, copied by a script onto its second pass, leaves it passed and frozen, and show says why', (t) => {
+  const { box, repo, w13, commit: first } = passed(t)
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: first })
+  assert.equal(reopened.isError, false, reopened.text)
+  assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false, 'the reopened task runs again')
+  personWrites(w13, 'src/total/index.mjs', 'export const total = (cents) => Math.round(cents)\n')
+  box.git(w13, 'add', 'src/total/index.mjs')
+  box.git(w13, 'commit', '-q', '-m', 'the total rounds to whole cents')
+  const second = box.git(w13, 'rev-parse', 'HEAD')
+  reVerify(box, w13, 'total')
+  const again = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(again.isError, false, again.text)
+  const runs = readGraphFile(box, 'shop', '6').nodes[0].runs
+  assert.equal(runs.length, 2, 'its second run is a run of its own')
+  assert.equal(runs[1].passes[0].commit, second, 'its second run passed on the new commit')
+  assert.equal(runs[0].reopens[0].commit, first)
+  assert.ok(editTotal(box, w13).denied, 'its second pass freezes it')
+
+  // The stamp as it was approved, then with the commit of the second pass written on it: the record is not what is trusted.
+  const stamp = runs[0].reopens[0]
+  for (const copy of [stamp, { ...stamp, commit: second }]) {
+    scriptWrites(box, 'shop', '6', (graph) => {
+      graph.nodes[0].runs[1].reopens = [copy]
+    })
+    const shown = callGraph(box, repo, 'show', {}).text
+    assert.match(shown, /#13 · "The total is shown": passed\n/, shown)
+    assert.match(shown, new RegExp(`a reopen was recorded at ${stamp.at}, and it does not count: the tool call ${reopened.toolUseId} a person approved reopened its pass on commit ${first.slice(0, 7)}, not the pass on commit ${second.slice(0, 7)} that stands for it now`))
+    assert.ok(editTotal(box, w13).denied, 'a reopen approved for its first pass does not reopen its second')
+    const start = callGraph(box, repo, 'start', { node: 13 })
+    assert.equal(start.isError, true, start.text)
+    assert.match(start.text, new RegExp(`passed on commit ${second.slice(0, 7)}, so it does not run again`))
+  }
 })
