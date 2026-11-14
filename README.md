@@ -2625,7 +2625,8 @@ it would not write, a detail file it does not list, or a map in any other file f
 line outside the map is compared as the rest are. A block a person ruled removed is listed in `ruled-removed.json` in the folder, as
 `[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`, and must be in no staged file.
 Each detail file is read and measured by the hook's own code: one too long for one answer, or that
-nothing calls for, fails, and so does a path-scoped rule with no `paths`. It prints what it found,
+nothing calls for, fails, and so does a path-scoped rule with no `paths`, and a trigger that reads
+as a sentence, as a trigger's words go into the topics map. It prints what it found,
 each changed reference as `- above` and `+ in …`, and ends with `Result: PASS` or
 `Result: FAIL`, exiting 1 on a failure.
 
