@@ -104,3 +104,8 @@ test('a person can trust that a one-letter wildcard in the folder name is stoppe
   const { box, repo } = atHome(t)
   stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/${name[0]}?${name.slice(2)}/shop/6.json`)
 })
+
+test('a person can trust that a brace list naming the folder among others is stopped: `chmod 000 ~/.claude/harness/{graph,x}/shop/6.json`', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/{${name},x}/shop/6.json`)
+})
