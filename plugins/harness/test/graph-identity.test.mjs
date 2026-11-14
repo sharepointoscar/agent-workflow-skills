@@ -123,3 +123,47 @@ test('a person can trust that approving a reopen reopens the pass they saw alone
     assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
   }
 })
+
+
+test('a person can trust that approving a close closes the graph declaration they saw alone: the approved close of a body of work\'s first graph, copied by a script onto the next graph declared for it under the same name, leaves that graph open, its passed task frozen, and show says why', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/6-shop')
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total')] }).isError, false)
+  const closed = callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 })
+  assert.equal(closed.isError, false, closed.text)
+  assert.match(closed.held, /It is the graph as declared at revision 1, /)
+
+  // The next graph of the same body of work: the same file, the same name, a declaration of its own.
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(14, 'basket')] }).isError, false)
+  const w14 = worktree(box, repo, 14)
+  assert.equal(callGraph(box, repo, 'start', { node: 14 }).isError, false)
+  verified(box, w14, 'basket')
+  assert.equal(callGraph(box, repo, 'pass', { node: 14 }).isError, false)
+  const editBasket = () => editIn(box, w14, 'basket')
+  assert.ok(editBasket().denied, 'the passed task of the next graph is frozen')
+  const record = readGraphFile(box, 'shop', '6')
+  assert.equal(record.earlier.length, 1, 'the closed graph is kept beside the next one')
+  const at = record.declared.revision
+  assert.ok(at > 1, `the next graph is declared at a revision of its own: ${at}`)
+  const stamp = record.earlier[0].closed
+  assert.equal(stamp.revision, 1)
+
+  // The stamp as it was approved, then with the next graph's revision written on it: the record is not what is trusted.
+  for (const copy of [stamp, { ...stamp, revision: at }]) {
+    const graph = structuredClone(record)
+    graph.closed = copy
+    graph.closes = [copy]
+    writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(graph, null, 2))
+    const shown = callGraph(box, repo, 'show', {}).text
+    assert.match(shown, new RegExp(`^Task graph of issue #6 in shop: 1 task, declared \\S+ at revision ${at}, filed under "shop#6"\\.`), `the graph is still open:\n${shown}`)
+    assert.ok(shown.includes(`Not closed: a close was recorded at ${stamp.at}, and it does not count: the tool call ${closed.toolUseId} a person approved closed the graph filed under "shop#6" as declared at revision 1, not as declared at revision ${at}, which is this one.`), shown)
+    assert.match(shown, /#14 · "The basket is shown": passed/)
+    assert.ok(editBasket().denied, 'a close approved for the graph before does not end this one\'s freeze')
+  }
+
+  const redeclared = callGraph(box, repo, 'declare', { nodes: [node(14, 'basket')] })
+  assert.equal(redeclared.isError, false, redeclared.text)
+  const kept = readGraphFile(box, 'shop', '6')
+  assert.equal(kept.earlier.length, 1, 'no new graph replaces the open one')
+  assert.equal(kept.nodes[0].runs.length, 1, 'the pass of #14 stays in the graph that is open')
+})
