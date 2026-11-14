@@ -2374,7 +2374,7 @@ caller is the agent Claude Code names in the hook, never an argument.
 | `label` | The kind of change a task makes, which decides the checks it needs before it passes. |
 | `review` | A second opinion, from an agent that neither built nor verified the work, on the commit the task is at. |
 | `pass` | A running task passed. Only when the check of its issue ([Proof of done](#proof-of-done)) is verified on the commit its branch is at with a clean tree, its diff stays inside its files, and every check its label requires is met. The commit is recorded. |
-| `reopen` | Held for a person: reopens a task that passed, with a reason it runs again with. It names the commit the task passed on, in full, and the number of that pass, as `show` gives them; any other pass is refused. |
+| `reopen` | Held for a person: reopens a task that passed, with a reason it runs again with. It names what the graph is filed under and the revision it was declared at, the commit the task passed on, in full, and the number of that pass, as `show` gives them; any other graph, declaration of it or pass is refused. |
 | `close` | Held for a person: closes the graph when the body of work is done. It names what the graph is filed under and the revision it was declared at, as `show` gives them; any other graph, or another declaration of it, is refused. |
 
 **What a label requires.** The agent labels a change; a table written in the plugin
@@ -2408,18 +2408,20 @@ same repository owns a file it owns. With no graph anywhere, the hook answers be
 and refuses nothing.
 
 **Only a person reopens a task or closes the graph.** `reopen` and `close` are held at Claude Code's
-approval prompt in any permission mode, naming the task, its issue, the commit it passed on and the
-number of that pass, or the graph, what it is filed under, the revision it was declared at and its
-tasks. They count only when the transcript shows that a person approved that one call, by the rule
-an agreement to a check is held to: `decision` `accept`, a `source` that starts with `user` and is
-not `user_reject`, and `grantScope` `once`. The approval counts for what the call named and nothing
-else: a reopen for that task, that reason and that one pass, by its commit and its number, and a
-close for that graph as declared at that revision. Copied by a script onto a later pass of the
-task, on another commit or on the same one, or onto another graph, whether of another body of work
-or a later graph of the same one, it does not count. It is read every time, never stored as
-approved. A closed graph refuses nothing, its record is kept, and the next `declare` starts a new
-one beside it. A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `graph` folder, and a
-Bash line that names it and could write, are held for a person the same way as the `check` folder.
+approval prompt in any permission mode, naming the task, its issue, the graph it is in and the
+revision that graph was declared at, the commit it passed on and the number of that pass, or the
+graph, what it is filed under, the revision it was declared at and its tasks. They count only when
+the transcript shows that a person approved that one call, by the rule an agreement to a check is
+held to: `decision` `accept`, a `source` that starts with `user` and is not `user_reject`, and
+`grantScope` `once`. The approval counts for what the call named and nothing else: a reopen for
+that task, that reason and that one pass, by its commit and its number, in that graph as declared
+at that revision, and a close for that graph as declared at that revision. Copied by a script onto
+a later pass of the task, on another commit or on the same one, or onto another graph, whether of
+another body of work or a later graph of the same one, it does not count. It is read every time,
+never stored as approved. A closed graph refuses nothing, its record is kept, and the next
+`declare` starts a new one beside it. A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the
+`graph` folder, and a Bash line that names it and could write, are held for a person the same way
+as the `check` folder.
 
 Approval of what cannot be undone (a merge, a close of an issue, a destroy, a pull request) is not
 part of the graph: see [Approval gates](#approval-gates).
@@ -2437,18 +2439,24 @@ person's approval of them leaves were tested with the transcript shape seen live
 - `show` says `Not closed` or that a reopen `does not count`. The transcript does not show a person
   approving that call at the prompt, and the line says why. A person approves it again.
 - A reopen or a close that counted before this version now `does not count`, saying the approved
-  call named no pass or no graph, or no pass number or no revision. Calls approved then named none
-  of these. A person approves it again.
+  call named no pass or no graph, or no pass number or no revision, or that a reopen named a task
+  of no graph. Calls approved then named none of these. A person approves it again.
 - `show` numbers a pass `as pass 2` on the same commit as pass 1. A task reopened and passed again
   on an unchanged commit has a second pass, and an approval to reopen the first does not reopen it.
+- `show` numbers a task's pass `as pass 1` although it passed in a graph before. Each graph counts
+  its tasks' passes from 1, so a reopen also names the graph and the revision it was declared at,
+  and an approval given in another graph, or in the graph before, does not reopen it.
+- A task a person reopened is `passed` and frozen again, and `show` says the reopen does not count
+  because the graph is declared at another revision. The graph was declared again before the task
+  started, and an approval counts in the declaration the person saw. A person approves it again.
 - `show` says `at revision 3` while the file says `"revision": 17`. The file's `revision` counts
-  every change to the graph; a close names the revision the graph was declared at, kept as
-  `declared.revision`. A graph declared before this version kept no such revision, and is shown at
-  the revision it was first declared at: 1, or one past the last revision of the graph closed
+  every change to the graph; a reopen and a close name the revision the graph was declared at, kept
+  as `declared.revision`. A graph declared before this version kept no such revision, and is shown
+  at the revision it was first declared at: 1, or one past the last revision of the graph closed
   before it.
-- A close naming the revision `show` printed is refused, naming another. The graph was declared
-  again in between, and an approval counts for one declaration only. Run `show` again and close the
-  revision it prints; the person approves that one.
+- A reopen or a close naming the revision `show` printed is refused, naming another. The graph was
+  declared again in between, and an approval counts for one declaration only. Run `show` again and
+  name the revision it prints; the person approves that one.
 - A task a person reopened, or a graph they closed, is frozen again a month or so later. The
   approval is read from the transcript every time and never stored, so once Claude Code deletes
   that transcript (`cleanupPeriodDays`, 30 days by default) it no longer counts. A person approves
