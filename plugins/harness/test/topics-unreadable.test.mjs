@@ -24,10 +24,16 @@ test('a detail folder that cannot be read lets every call run and every prompt t
   writeDetail(box, COMMITS)
   const dir = detailDir(box)
   chmodSync(dir, 0o000)
-  t.after(() => chmodSync(dir, 0o755))
-
-  assert.equal(runTopicsHook(box, promptPayload({ cwd: repo, prompt: 'commit it' })).answer, null, 'the prompt goes through as it is')
-  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m one')).answer, null, 'the commit runs: no topic can be read, so none is needed')
+  // Opened again before the test ends: the sandbox is removed after it, and a folder nobody can read cannot be.
+  let prompt, commit
+  try {
+    prompt = runTopicsHook(box, promptPayload({ cwd: repo, prompt: 'commit it' }))
+    commit = runTopicsHook(box, bashPayload(repo, 'git commit -m one'))
+  } finally {
+    chmodSync(dir, 0o755)
+  }
+  assert.equal(prompt.answer, null, 'the prompt goes through as it is')
+  assert.equal(commit.answer, null, 'the commit runs: no topic can be read, so none is needed')
   const logged = topicsErrors(box)
   assert.ok(logged.length >= 1, 'the reason is in the error log')
   assert.ok(logged.every((entry) => entry.file === '~/.claude/rules-detail' && /EACCES/.test(entry.error)), `each line names the folder and why: ${JSON.stringify(logged)}`)
@@ -42,12 +48,16 @@ test('a detail file that cannot be read, or whose frontmatter cannot be, is left
   writeFileSync(join(detailDir(box), 'nameless.md'), '---\nprompts: [PR]\n---\n- FIXTURE-NAMELESS: a made-up rule with no topic name.\n')
   mkdirSync(join(detailDir(box), 'a-folder.md'))
   chmodSync(locked, 0o000)
-  t.after(() => chmodSync(locked, 0o644))
-
-  const asked = runTopicsHook(box, promptPayload({ cwd: repo, prompt: 'commit it and open a PR' }))
+  let asked, commit
+  try {
+    asked = runTopicsHook(box, promptPayload({ cwd: repo, prompt: 'commit it and open a PR' }))
+    commit = runTopicsHook(box, bashPayload(repo, 'git commit -m one'))
+  } finally {
+    chmodSync(locked, 0o644)
+  }
   assert.ok(asked.context?.includes(PULLS.body), 'the topic that can be read is added')
   assert.ok(!asked.context.includes('FIXTURE-COMMITS') && !asked.context.includes('FIXTURE-NAMELESS'), 'the ones that cannot are not')
-  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m one')).answer, null, 'the commit its locked file is about runs')
+  assert.equal(commit.answer, null, 'the commit its locked file is about runs')
 
   const why = Object.fromEntries(topicsErrors(box).map((entry) => [entry.file, entry.error]))
   assert.match(why['~/.claude/rules-detail/branches-and-commits.md'] ?? '', /EACCES/, 'the locked file is named, with why')
