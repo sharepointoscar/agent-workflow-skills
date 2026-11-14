@@ -13,7 +13,7 @@ import { inFiles, quoted } from './check.mjs'
 import { changedSince } from './check-tree.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
-import { CLOSE_TOOL, REOPEN_TOOL, graphName, graphView, graphsOf, lastRun, recordedState, short, standingPass } from './graph.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, declaredRevision, graphName, graphView, graphsOf, lastRun, passNumber, recordedState, short, standingPass } from './graph.mjs'
 import { oneLine } from './state.mjs'
 import { pinnedTask, unreadableCheckout } from './checkout.mjs'
 import { taskFor } from './task.mjs'
@@ -162,10 +162,12 @@ const shown = (text) => {
 /**
  * Whether the reopen recorded on `node` counts: `approvedByPerson()`, and the
  * call the person approved is the reopen of this very node, with the reason
- * recorded with it, of the pass that stands for it now. The stamp is only
- * read off the graph file, so the transcript says which task the person
- * agreed to reopen, why, and on which commit it had passed: a reopen
- * approved for one pass, copied onto a later one, does not count.
+ * recorded with it, of the pass that stands for it now: by its commit, and
+ * by its number counted over all the task's runs (`passNumber()`). The stamp
+ * is only read off the graph file, so the transcript says which task the
+ * person agreed to reopen, why, on which commit it had passed and as which
+ * pass: a reopen approved for one pass, copied onto a later one, does not
+ * count, even when the later one is on the same commit.
  */
 function reopenApproval(reopen, node) {
   const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
@@ -177,15 +179,20 @@ function reopenApproval(reopen, node) {
   const commit = approval.input?.commit
   const standing = standingPass(node).commit
   if (commit !== standing) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${typeof commit === 'string' && COMMIT.test(commit) ? `its pass on commit ${short(commit)}` : 'no pass named by its commit'}, not the pass on commit ${short(standing)} that stands for it now` }
+  const pass = approval.input?.pass
+  const number = passNumber(node)
+  if (pass !== number) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${Number.isInteger(pass) && pass > 0 ? `its pass ${pass}` : 'no pass named by its number'} on commit ${short(standing)}, not its pass ${number} on that commit, which stands for it now` }
   return approval
 }
 
 /**
  * Whether the close recorded on `record` counts: `approvedByPerson()`, and
  * the call the person approved is the close of this very graph, by the body
- * of work it is filed under (`graphName()`). The stamp is only read off the
+ * of work it is filed under (`graphName()`), as declared at the revision it
+ * was declared at (`declaredRevision()`). The stamp is only read off the
  * graph file, so the transcript says which graph the person agreed to close:
- * a close approved for one graph, copied onto another, does not count.
+ * a close approved for one graph, copied onto another, does not count, even
+ * onto a later graph of the same body of work.
  */
 function closeApproval(record) {
   const close = record.closed
@@ -194,6 +201,9 @@ function closeApproval(record) {
   const asked = approval.input?.graph
   const name = graphName(record)
   if (asked !== name) return { counts: false, why: `the tool call ${close.tool_use_id} a person approved closed ${typeof asked === 'string' && asked.trim() ? `the graph filed under ${quoted(shown(asked))}` : 'no graph named by what it is filed under'}, not the one filed under ${quoted(name)}` }
+  const revision = approval.input?.revision
+  const declared = declaredRevision(record)
+  if (revision !== declared) return { counts: false, why: `the tool call ${close.tool_use_id} a person approved closed the graph filed under ${quoted(name)} ${Number.isInteger(revision) ? `as declared at revision ${revision}` : 'with no revision named'}, not as declared at revision ${declared}, which is this one` }
   return approval
 }
 
