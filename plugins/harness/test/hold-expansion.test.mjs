@@ -114,3 +114,8 @@ test('a person can trust that a wildcard in a path relative to the harness home,
   const { box, repo } = atHome(t)
   stopped(box, repo, (name) => `cd ~/.claude/harness && chmod 000 ${name.slice(0, 2)}*/shop/6.json`)
 })
+
+test('a person can trust that a variable after the harness home spelled as `$HARNESS_HOME` is stopped, whatever the variable holds: `chmod 000 $HARNESS_HOME/$f/shop/6.json`', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, () => 'chmod 000 $HARNESS_HOME/$f/shop/6.json')
+})
