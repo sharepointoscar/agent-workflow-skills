@@ -17,8 +17,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BUILDER, GRAPH_PREFIX, callGraph, graphFile, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { leaveTicket } from '../lib/state-tickets.mjs'
+import { BUILDER, GRAPH_PREFIX, GRAPH_SERVER, callGraph, graphFile, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
+import { INITIALIZE, INITIALIZED, serve } from './helpers/state-server.mjs'
 
 const REASON = 'The total must round to whole cents'
 
@@ -40,13 +42,13 @@ test('a person is never asked to approve a reopen of another pass of the task on
   const { box, repo, w13, commit } = passed(t)
 
   for (const [wrong, said] of [[2, '2'], [0, '0'], ['1', '"1"']]) {
-    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: wrong })
+    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: wrong, graph: 'shop#6', revision: 1 })
     assert.equal(answer.held, null, `a reopen naming pass ${JSON.stringify(wrong)} is not held for a person`)
     assert.equal(answer.isError, true, answer.text)
     assert.ok(answer.text.includes(`#13 · "The total is shown" was not reopened: \`pass\` names ${said}, and the pass that stands for it, on commit ${commit.slice(0, 7)}, is pass 1. A reopen names the number of the pass it reopens, as the ${GRAPH_PREFIX}show tool names it.`), answer.text)
     assert.match(answer.text, /Nothing was reopened\./)
   }
-  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit })
+  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, graph: 'shop#6', revision: 1 })
   assert.equal(unnamed.held, null, 'a reopen naming no pass is not held for a person')
   assert.equal(unnamed.isError, true, unnamed.text)
   assert.match(unnamed.text, /The reopen tool needs `pass`/)
@@ -81,9 +83,60 @@ test('a person is never asked to approve a reopen of another pass of the task on
   assert.equal(readGraphFile(box, 'shop', '6').closes.length, 0, 'the new graph records no close')
 })
 
+test('a person is never asked to approve a reopen in another graph than the one the task is in, or in another declaration of it: the server refuses each and names the one it would take, and takes no ticket held for another', (t) => {
+  const { box, repo, w13, commit } = passed(t)
+  const reopen = (args) => callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, ...args })
+  const reopens = () => readGraphFile(box, 'shop', '6').nodes[0].runs[0].reopens.length
+
+  for (const [wrong, said] of [['shop#7', '"shop#7"'], ['cart#6', '"cart#6"'], [6, 'a number']]) {
+    const answer = reopen({ graph: wrong, revision: 1 })
+    assert.equal(answer.held, null, `a reopen naming the graph ${JSON.stringify(wrong)} is not held for a person`)
+    assert.equal(answer.isError, true, answer.text)
+    assert.ok(answer.text.includes(`#13 · "The total is shown" was not reopened: \`graph\` names ${said}, and its task graph is filed under "shop#6". A reopen names the body of work the graph of its task is filed under, as the first line of the ${GRAPH_PREFIX}show tool names it.`), answer.text)
+    assert.match(answer.text, /Nothing was reopened\./)
+  }
+  for (const [wrong, said] of [[2, '2'], [0, '0'], ['1', '"1"'], [1.5, 'a number']]) {
+    const answer = reopen({ graph: 'shop#6', revision: wrong })
+    assert.equal(answer.held, null, `a reopen naming revision ${JSON.stringify(wrong)} is not held for a person`)
+    assert.equal(answer.isError, true, answer.text)
+    assert.ok(answer.text.includes(`#13 · "The total is shown" was not reopened: \`revision\` names ${said}, and its task graph was declared at revision 1. A reopen names the revision the graph of its task was declared at, as the first line of the ${GRAPH_PREFIX}show tool names it.`), answer.text)
+  }
+  for (const [args, missing] of [[{ revision: 1 }, 'graph'], [{ graph: 'shop#6' }, 'revision']]) {
+    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, ...args })
+    assert.equal(answer.held, null, `a reopen naming no ${missing} is not held for a person`)
+    assert.equal(answer.isError, true, answer.text)
+    assert.match(answer.text, new RegExp(`The reopen tool needs \`${missing}\``))
+  }
+
+  // By hand: a ticket held for another graph file, or for another declaration, and the graph server run with it.
+  const file = graphFile(box, 'shop', '6')
+  const held = { held: 'reopen', file, node: 13, reason: REASON, commit, pass: 1, revision: 1 }
+  for (const [ticket, what] of [[{ ...held, file: graphFile(box, 'shop', '7') }, 'another graph file'], [{ ...held, revision: 2 }, 'another revision'], [{ ...held, file: undefined }, 'no graph file'], [{ ...held, revision: undefined }, 'no revision']]) {
+    const id = `toolu_forged_${what.replaceAll(' ', '_')}`
+    leaveTicket(box.harnessHome, id, { tool: `${GRAPH_PREFIX}reopen`, session_id: BUILDER, agent_id: null, agent_type: null, transcript_path: null, cwd: repo, ...ticket })
+    const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'reopen', arguments: { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 }, _meta: { 'claudecode/toolUseId': id, progressToken: 2 } } }
+    const result = serve(box, repo, [INITIALIZE, INITIALIZED, call], { server: GRAPH_SERVER, env: { HARNESS_GIT_TIMEOUT_MS: '60000' } }).answer(2).result
+    assert.equal(result.isError, true, `a ticket held for ${what} reopens nothing`)
+    assert.ok(result.content[0].text.includes('was not reopened: a reopen is held for a person\'s approval at the prompt, and this call was not held there for this task, this reason and its pass 1, on commit'), result.content[0].text)
+  }
+  assert.equal(reopens(), 0, 'a refused reopen records nothing')
+  assert.ok(editIn(box, w13, 'total').denied, 'its files stay frozen')
+
+  // Declared again, with a task added: the graph is at a declaration of its own, and a reopen names that one.
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] }).isError, false)
+  const at = readGraphFile(box, 'shop', '6').declared.revision
+  assert.ok(Number.isInteger(at) && at > 1, `the graph declared again is at a revision of its own: ${at}`)
+  const stale = reopen({ graph: 'shop#6', revision: 1 })
+  assert.equal(stale.held, null, 'a reopen naming the declaration before is not held for a person')
+  assert.ok(stale.text.includes(`\`revision\` names 1, and its task graph was declared at revision ${at}.`), stale.text)
+  const current = reopen({ graph: 'shop#6', revision: at })
+  assert.equal(current.isError, false, current.text)
+  assert.ok(current.held.includes(`filed under "shop#6" as declared at revision ${at}. It passed its check on commit ${commit}`), current.held)
+})
+
 test('a person can trust that approving a reopen reopens the pass they saw alone, even when the task passes again on the same commit: the approved reopen of its first pass, copied by a script onto its second, leaves it passed and frozen, and show says why', (t) => {
   const { box, repo, w13, commit } = passed(t)
-  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 })
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(reopened.isError, false, reopened.text)
   assert.match(reopened.held, /, its pass 1, so its files are frozen/)
   assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false, 'the reopened task runs again')
@@ -123,7 +176,6 @@ test('a person can trust that approving a reopen reopens the pass they saw alone
     assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
   }
 })
-
 
 test('a person can trust that approving a close closes the graph declaration they saw alone: the approved close of a body of work\'s first graph, copied by a script onto the next graph declared for it under the same name, leaves that graph open, its passed task frozen, and show says why', (t) => {
   const box = sandbox(t)

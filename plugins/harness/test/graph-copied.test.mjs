@@ -60,7 +60,7 @@ test('a person can trust that approving a reopen reopens the pass they saw alone
   const repo = box.repo('shop', 'feat/6-shop')
   const w13 = passedIn(box, repo, 13, 'total')
   const first = readGraphFile(box, 'shop', '6').nodes[0].runs[0].passes[0].commit
-  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: 'The total must round to whole cents', commit: first, pass: 1 })
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: 'The total must round to whole cents', commit: first, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(reopened.isError, false, reopened.text)
   assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false)
   // A person changes the code and commits, so the second pass is on a commit of its own.

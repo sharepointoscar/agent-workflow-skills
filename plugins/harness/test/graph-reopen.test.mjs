@@ -38,13 +38,15 @@ const editTotal = (box, w13) => tryEdit(box, { sessionId: BUILDER, cwd: w13, too
 
 test('a person can reopen a passed task, and it then runs again with their reason, its earlier pass kept', (t) => {
   const { box, repo, w13, commit, pass } = passed(t)
-  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 })
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 })
   assert.ok(reopened.held, 'the reopen is held at the person’s approval prompt')
   assert.match(reopened.held, /An agent asks you to reopen #13 · "The total is shown" of the task graph of issue #6 in shop/)
   assert.match(reopened.held, new RegExp(`It passed its check on commit ${commit} \\(`), 'the person reads, in full, the commit of the pass they are asked to reopen')
   assert.match(reopened.held, new RegExp(`It passed its check on commit ${commit} \\([^)]+\\), its pass 1, so its files are frozen`), 'the person reads which of its passes they are asked to reopen, by its number')
   assert.match(reopened.held, new RegExp(`Your approval counts for its pass on commit ${commit.slice(0, 7)} alone`))
   assert.ok(reopened.held.includes(`Your approval counts for its pass on commit ${commit.slice(0, 7)} alone, as pass 1: once it passes again, on that commit or any other, only another approval reopens it.`), reopened.held)
+  assert.match(reopened.held, /of the task graph of issue #6 in shop, filed under "shop#6" as declared at revision 1\. It passed its check/, 'the person reads which graph, and which declaration of it, the task they are asked to reopen is in')
+  assert.ok(reopened.held.includes('It counts in the graph filed under "shop#6" as declared at revision 1 alone: in another graph, in a graph declared later for this body of work, or in this one once it is declared again, it reopens nothing.'), reopened.held)
   assert.match(reopened.held, new RegExp(`"${REASON}"`))
   assert.equal(reopened.isError, false, reopened.text)
   assert.match(reopened.text, /#13 · "The total is shown" is reopened/)
@@ -69,7 +71,7 @@ test('a person can reopen a passed task, and it then runs again with their reaso
 
 test('a person can trust that no agent reopens a passed task on its own: a reopen nobody answered, one the permission mode let through, and one approved for the whole session each leave it passed and frozen', (t) => {
   const { box, repo, w13, commit } = passed(t)
-  const absent = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 }, { person: 'absent' })
+  const absent = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 }, { person: 'absent' })
   assert.ok(absent.held)
   assert.equal(absent.text, null, 'with nobody at the prompt, the call is never made')
 
@@ -77,7 +79,7 @@ test('a person can trust that no agent reopens a passed task on its own: a reope
     [DECIDED.MODE, /let through by the settings/],
     [DECIDED.ALWAYS, /grantScope "session"/],
   ]) {
-    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 }, { decided })
+    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 }, { decided })
     assert.ok(answer.held)
     const shown = callGraph(box, repo, 'show', {}).text
     assert.match(shown, /#13 · "The total is shown": passed/)
@@ -89,14 +91,14 @@ test('a person can trust that no agent reopens a passed task on its own: a reope
     assert.match(start.text, /passed on commit [0-9a-f]{7}, so it does not run again/)
   }
 
-  const unheld = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 }, { hook: false })
+  const unheld = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 }, { hook: false })
   assert.equal(unheld.isError, true, unheld.text)
   assert.match(unheld.text, /could not tell which agent made this call/)
 
-  const waiting = callGraph(box, repo, 'reopen', { node: 14, reason: REASON, commit, pass: 1 })
+  const waiting = callGraph(box, repo, 'reopen', { node: 14, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(waiting.isError, true, waiting.text)
   assert.match(waiting.text, /#14 · "The basket is shown" has not passed, so there is nothing to reopen/)
-  const blank = callGraph(box, repo, 'reopen', { node: 13, reason: '  ', commit, pass: 1 })
+  const blank = callGraph(box, repo, 'reopen', { node: 13, reason: '  ', commit, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(blank.isError, true, blank.text)
   assert.match(blank.text, /`reason` is what the task is to do differently when it runs again/)
 })
@@ -107,7 +109,7 @@ test('a person can trust that approving the reopen of one task reopens that task
   assert.equal(callGraph(box, repo, 'start', { node: 14 }).isError, false)
   verified(box, w14, 'basket')
   assert.equal(callGraph(box, repo, 'pass', { node: 14 }).isError, false)
-  const approved = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: passedOn, pass: 1 })
+  const approved = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: passedOn, pass: 1, graph: 'shop#6', revision: 1 })
   assert.equal(approved.isError, false, approved.text)
   assert.equal(editTotal(box, w13).stdout, '', 'the task the person reopened is open')
   const editBasket = () => tryEdit(box, { sessionId: BUILDER, cwd: w14, tool: 'Edit', path: join(w14, 'src/basket/index.mjs') })
@@ -117,8 +119,8 @@ test('a person can trust that approving the reopen of one task reopens that task
   const commit = graph.nodes[1].runs[0].passes[0].commit
 
   // By hand: a ticket under the id of the call the person approved, and the graph server run with it.
-  leaveTicket(box.harnessHome, approved.toolUseId, { tool: `${GRAPH_PREFIX}reopen`, session_id: stamp.session_id, agent_id: null, agent_type: null, transcript_path: stamp.transcript_path, cwd: repo, held: 'reopen', node: 14, reason: REASON, commit, pass: 1 })
-  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'reopen', arguments: { node: 14, reason: REASON, commit, pass: 1 }, _meta: { 'claudecode/toolUseId': approved.toolUseId, progressToken: 2 } } }
+  leaveTicket(box.harnessHome, approved.toolUseId, { tool: `${GRAPH_PREFIX}reopen`, session_id: stamp.session_id, agent_id: null, agent_type: null, transcript_path: stamp.transcript_path, cwd: repo, held: 'reopen', file, node: 14, reason: REASON, commit, pass: 1, revision: 1 })
+  const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'reopen', arguments: { node: 14, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 }, _meta: { 'claudecode/toolUseId': approved.toolUseId, progressToken: 2 } } }
   serve(box, repo, [INITIALIZE, INITIALIZED, call], { server: GRAPH_SERVER, env: { HARNESS_GIT_TIMEOUT_MS: '60000' } })
   const shown = callGraph(box, repo, 'show', {}).text
   assert.match(shown, /#14 · "The basket is shown": passed/, shown)
