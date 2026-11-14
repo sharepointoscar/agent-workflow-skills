@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+/**
+ * Proves that a split of the global rules lost nothing.
+ *
+ *     node scripts/rules-split-check.mjs --source ~/.claude/CLAUDE.md --staged <folder> [--expect-references N]
+ *
+ * `<folder>` holds the split as it would be installed under `~/.claude/`:
+ * `CLAUDE.md`, `rules-detail/*.md` (topics the topics hook hands over),
+ * `rules/*.md` (rules Claude Code loads for the paths in their frontmatter),
+ * and any other Markdown file bound elsewhere, such as a repository's
+ * `CLAUDE.md`. `ruled-removed.json`, when it is there, lists the blocks a
+ * person ruled removed: `[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`.
+ *
+ * The rules are compared block by block: a run of lines with no blank line
+ * in it, where a line starting `- `, `## ` or `@` also starts a new block,
+ * read without the indentation its lines share and, in a staged file,
+ * without its frontmatter. It passes only when:
+ *
+ * - every block of the source is in exactly one staged file, or is a block
+ *   a ruling removed and in none;
+ * - every staged block is a block of the source;
+ * - within each staged file, the blocks keep the source's order;
+ * - a block that changed changed only by references: each `above` or `below`
+ *   it loses is replaced by words naming the rule's file, in backticks, as it
+ *   will be installed (`~/.claude/...`), and that file is in the split. With
+ *   `--expect-references`, there are exactly that many;
+ * - every detail file reads as a topic the hook takes, something calls for
+ *   it, and it fits in one hook answer, measured by the hook's own code;
+ * - every path-scoped rule names its paths.
+ *
+ * Sizes are in characters as JavaScript counts them (UTF-16 code units), as
+ * Claude Code's limit on hook text is. It prints what it found, and exits 1
+ * when anything above does not hold.
+ */
+
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { HOOK_TEXT_LIMIT, answerSize, fitsInOneAnswer, parseDetail, splitFrontmatter } from '../lib/topics.mjs'
+
+const count = (n) => n.toLocaleString('en-US')
+const REFERENCE_WORDS = new Set(['above', 'below'])
+const MOST_WORDS_PER_REFERENCE = 15
+
+function usage(message) {
+  process.stderr.write(`${message}\nusage: node scripts/rules-split-check.mjs --source <CLAUDE.md> --staged <folder> [--expect-references N]\n`)
+  process.exit(2)
+}
+
+function readArgs(argv) {
+  const args = {}
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]
+    if (!['--source', '--staged', '--expect-references'].includes(flag)) usage(`unknown argument: ${flag}`)
+    if (i + 1 >= argv.length) usage(`${flag} needs a value`)
+    args[flag.slice(2)] = argv[++i]
+  }
+  if (!args.source || !args.staged) usage('--source and --staged are both required')
+  if (args['expect-references'] !== undefined && !/^\d+$/.test(args['expect-references'])) usage('--expect-references takes a whole number')
+  return { source: args.source, staged: args.staged, expected: args['expect-references'] === undefined ? null : Number(args['expect-references']) }
+}
+
+/* ---- Blocks ---- */
+
+/** The blocks of `text`, each with the line it starts on (counting from 1, plus `offset`). */
+function blocksOf(text, offset = 0) {
+  const blocks = []
+  let current = null
+  text.split('\n').forEach((line, index) => {
+    if (line.trim() === '') {
+      current = null
+      return
+    }
+    if (current === null || /^(- |## |@)/.test(line)) {
+      current = { lines: [], line: index + 1 + offset }
+      blocks.push(current)
+    }
+    current.lines.push(line)
+  })
+  return blocks.map(({ lines, line }) => ({ text: dedent(lines), line }))
+}
+
+function dedent(lines) {
+  const indent = Math.min(...lines.filter((line) => line.trim() !== '').map((line) => line.length - line.trimStart().length))
+  return lines.map((line) => line.slice(indent)).join('\n')
+}
+
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+const snippet = (text) => {
+  const first = text.split('\n')[0]
+  return first.length > 140 ? `${first.slice(0, 140)}…` : first
+}
+
+/* ---- Words ---- */
+
+const tokensOf = (text) => text.match(/`[^`]*`|[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*|\S/gu) ?? []
+
+/** The words, read as written, with no space before closing marks and none after opening ones. */
+function spoken(tokens) {
+  let out = ''
+  for (const token of tokens) {
+    if (out === '' || /^[)\].,:;!?]$/.test(token) || /[([]$/.test(out)) out += token
+    else out += ` ${token}`
+  }
+  return out
+}
+
+/** The hunks that turn `a` into `b`: each `{ removed, added }`, with the words around them left out. */
+function diff(a, b) {
+  const n = a.length
+  const m = b.length
+  const table = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1])
+  const hunks = []
+  let hunk = null
+  const open = () => (hunk ??= { removed: [], added: [] })
+  let i = 0
+  let j = 0
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) {
+      if (hunk) hunks.push(hunk)
+      hunk = null
+      i++
+      j++
+    } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) open().added.push(b[j++])
+    else open().removed.push(a[i++])
+  }
+  if (hunk) hunks.push(hunk)
+  return hunks
+}
+
+function similarity(a, b) {
+  const x = new Set(a)
+  const y = new Set(b)
+  let both = 0
+  for (const token of x) if (y.has(token)) both++
+  return both / Math.max(1, x.size + y.size - both)
+}
+
+/* ---- The staged files ---- */
+
+function markdownFiles(dir) {
+  const found = []
+  const walk = (folder) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true }).sort((p, q) => p.name.localeCompare(q.name))) {
+      const path = join(folder, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.toLowerCase().endsWith('.md')) found.push(path)
+    }
+  }
+  walk(dir)
+  return found
+}
+
+/** Where a reference's file is in the staging folder, or `null` when it does not name one there. */
+function stagedPathOf(reference, staged) {
+  const inner = reference.slice(1, -1)
+  if (!inner.startsWith('~/.claude/') || !inner.toLowerCase().endsWith('.md')) return null
+  const path = join(staged, inner.slice('~/.claude/'.length))
+  try {
+    return statSync(path).isFile() ? path : null
+  } catch {
+    return null
+  }
+}
+
+/* ---- The check ---- */
+
+function main() {
+  const { source, staged, expected } = readArgs(process.argv.slice(2))
+  const problems = []
+  const lines = []
+  const say = (line = '') => lines.push(line)
+
+  const sourceText = readFileSync(source, 'utf8')
+  const sourceBlocks = blocksOf(sourceText).map((block, index) => ({ ...block, index, removed: null, places: [] }))
+
+  // Each staged file, without its frontmatter, and what it says it is.
+  const files = []
+  for (const path of markdownFiles(staged)) {
+    const name = relative(staged, path).split(sep).join('/')
+    const text = readFileSync(path, 'utf8')
+    const file = { name, path, text, blocks: [], summary: '' }
+    files.push(file)
+    let body = text
+    let offset = 0
+    try {
+      const split = splitFrontmatter(text, name.startsWith('rules/') ? ['paths', 'description'] : ['topic', 'title', 'commands', 'tools', 'paths', 'prompts'])
+      if (split.values !== null) {
+        body = split.body
+        offset = text.slice(0, text.indexOf(body)).split('\n').length - 1
+      }
+      if (name.startsWith('rules-detail/')) {
+        const topic = { ...parseDetail(text), file: `~/.claude/${name}` }
+        for (const warning of topic.warnings) problems.push(`${name}: ${warning}`)
+        const triggers = topic.commands.length + topic.tools.length + topic.paths.length + topic.prompts.length
+        if (triggers === 0) problems.push(`${name}: nothing calls for it: its frontmatter names no commands, tools, paths or prompts`)
+        if (!fitsInOneAnswer(topic)) problems.push(`${name} is too long for one hook answer: its rules are ${count(topic.body.length)} characters, and the answer that hands them over would be ${count(answerSize(topic))} of ${count(HOOK_TEXT_LIMIT)}`)
+        file.summary = `topic ${topic.topic}   rules ${count(topic.body.length)}   answer ${count(answerSize(topic))} of ${count(HOOK_TEXT_LIMIT)}   commands ${topic.commands.length}, tools ${topic.tools.length}, paths ${topic.paths.length}, prompts ${topic.prompts.length}`
+      } else if (name.startsWith('rules/')) {
+        const paths = split.values?.paths
+        const list = Array.isArray(paths) ? paths : paths ? [paths] : []
+        for (const warning of split.warnings) problems.push(`${name}: ${warning}`)
+        if (list.length === 0) problems.push(`${name} has no paths in its frontmatter, so Claude Code would load it at launch for every file`)
+        file.summary = `paths ${list.join(', ')}   rules ${count(body.length)}`
+      } else {
+        file.summary = `rules ${count(body.length)}`
+      }
+    } catch (error) {
+      problems.push(`${name}: ${error.message}`)
+    }
+    file.blocks = blocksOf(body, offset).map((block) => ({ ...block, file: name, source: null }))
+  }
+  const stagedBlocks = files.flatMap((file) => file.blocks)
+
+  // The blocks a person ruled removed.
+  const rulingsPath = join(staged, 'ruled-removed.json')
+  let rulings = []
+  try {
+    rulings = JSON.parse(readFileSync(rulingsPath, 'utf8'))
+    if (!Array.isArray(rulings)) throw new Error('it is not a list')
+  } catch (error) {
+    if (error.code !== 'ENOENT') problems.push(`ruled-removed.json cannot be read: ${error.message}`)
+    rulings = []
+  }
+  for (const ruling of rulings) {
+    const matches = sourceBlocks.filter((block) => sha256(block.text) === ruling?.sha256)
+    if (matches.length === 0) problems.push(`A ruled removal matches no block of the source: ${ruling?.sha256} (${ruling?.ruling ?? 'no ruling given'})`)
+    else if (matches.length > 1) problems.push(`A ruled removal matches ${matches.length} blocks of the source: ${ruling.sha256}`)
+    else matches[0].removed = String(ruling.ruling ?? '')
+  }
+
+  // Blocks staged word for word.
+  const byText = new Map()
+  for (const block of sourceBlocks) byText.set(block.text, [...(byText.get(block.text) ?? []), block])
+  for (const block of stagedBlocks) {
+    const candidates = byText.get(block.text)
+    if (!candidates) continue
+    const free = candidates.find((candidate) => candidate.places.length === 0) ?? candidates[0]
+    free.places.push(block)
+    block.source = free
+  }
+
+  // Blocks that changed: each paired with the source block most like it.
+  const unplacedSource = sourceBlocks.filter((block) => block.places.length === 0 && block.removed === null)
+  const unplacedStaged = stagedBlocks.filter((block) => block.source === null)
+  const pairs = []
+  for (const s of unplacedSource) for (const t of unplacedStaged) {
+    const score = similarity(tokensOf(s.text), tokensOf(t.text))
+    if (score >= 0.5) pairs.push({ s, t, score })
+  }
+  pairs.sort((p, q) => q.score - p.score)
+  const references = []
+  for (const { s, t } of pairs) {
+    if (s.places.length > 0 || t.source !== null) continue
+    s.places.push(t)
+    t.source = s
+    t.changed = true
+    const where = `source line ${s.line}, ${t.file}:${t.line}`
+    const hunks = diff(tokensOf(s.text), tokensOf(t.text))
+    if (hunks.length === 0) {
+      problems.push(`A block differs only in its spacing (${where}):\n      ${snippet(t.text)}`)
+      continue
+    }
+    const removed = hunks.flatMap((hunk) => hunk.removed)
+    const added = hunks.flatMap((hunk) => hunk.added)
+    const paths = added.filter((token) => /^`[^`]*\.md`$/i.test(token))
+    const lost = removed.filter((token) => !REFERENCE_WORDS.has(token.toLowerCase()))
+    const shown = hunks.map((hunk) => `${hunk.removed.length ? `      - ${spoken(hunk.removed)}\n` : ''}${hunk.added.length ? `      + ${spoken(hunk.added)}` : ''}`.trimEnd()).join('\n')
+    const refs = removed.length - lost.length
+    const why = []
+    if (lost.length > 0) why.push(`it loses words that are not "above" or "below": ${spoken(lost)}`)
+    if (refs === 0) why.push('it loses no "above" or "below"')
+    if (paths.length < refs) why.push(`it names ${paths.length} file${paths.length === 1 ? '' : 's'} for ${refs} reference${refs === 1 ? '' : 's'}`)
+    if (added.length > MOST_WORDS_PER_REFERENCE * Math.max(1, refs)) why.push(`it adds ${added.length} words, more than ${MOST_WORDS_PER_REFERENCE} for each reference`)
+    for (const path of paths) if (stagedPathOf(path, staged) === null) why.push(`${path} names no staged file`)
+    if (why.length > 0) {
+      problems.push(`A block changed, and it is not a reference change (${where}): ${why.join('; ')}\n${shown}`)
+      continue
+    }
+    references.push({ where, shown, refs })
+  }
+
+  for (const block of sourceBlocks) {
+    if (block.removed !== null && block.places.length > 0) problems.push(`A block is ruled removed, and still staged (source line ${block.line}; staged ${block.places.map((p) => `${p.file}:${p.line}`).join(', ')}):\n      ${snippet(block.text)}`)
+    else if (block.removed === null && block.places.length === 0) problems.push(`A block of the source is in no staged file (source line ${block.line}):\n      ${snippet(block.text)}`)
+    else if (block.places.length > 1) problems.push(`A block of the source is in ${block.places.length} staged places (source line ${block.line}; staged ${block.places.map((p) => `${p.file}:${p.line}`).join(', ')}):\n      ${snippet(block.text)}`)
+  }
+  for (const block of stagedBlocks) if (block.source === null) problems.push(`A staged block is not in the source (${block.file}:${block.line}):\n      ${snippet(block.text)}`)
+
+  for (const file of files) {
+    const order = file.blocks.filter((block) => block.source !== null).map((block) => block.source)
+    for (let k = 1; k < order.length; k++) {
+      if (order[k].index < order[k - 1].index) {
+        problems.push(`The blocks of ${file.name} are out of the source's order: source line ${order[k - 1].line} comes before source line ${order[k].line}`)
+        break
+      }
+    }
+  }
+
+  const total = references.reduce((sum, ref) => sum + ref.refs, 0)
+  if (expected !== null && total !== expected) problems.push(`There are ${total} reference changes, and ${expected} were expected`)
+
+  // The report.
+  const removed = sourceBlocks.filter((block) => block.removed !== null && block.places.length === 0)
+  say(`Source: ${source}`)
+  say(`  ${sourceBlocks.length} blocks, ${count(sourceText.length)} characters`)
+  say()
+  say(`Staged: ${staged}`)
+  const width = Math.max(...files.map((file) => file.name.length), 10)
+  for (const file of files) say(`  ${file.name.padEnd(width)}   ${file.summary}   (${file.blocks.length} blocks, ${count(file.text.length)} characters in the file)`)
+  say()
+  say(`Ruled removed, in no staged file: ${removed.length}`)
+  for (const block of removed) say(`  source line ${block.line}: ${snippet(block.text)}\n      ruling: ${block.removed}`)
+  say()
+  say(`Reference changes: ${total}${expected === null ? '' : ` (expected ${expected})`}`)
+  references.forEach((ref, k) => say(`  ${k + 1}. ${ref.where}\n${ref.shown}`))
+  say()
+  const placed = sourceBlocks.filter((block) => block.places.length === 1 && block.removed === null).length
+  say(`Source blocks in exactly one staged file: ${placed} of ${sourceBlocks.length - removed.length} (the other ${removed.length} ruled removed)`)
+  if (problems.length > 0) {
+    say()
+    say('Problems:')
+    for (const problem of problems) say(`  - ${problem}`)
+  }
+  say()
+  say(`Result: ${problems.length === 0 ? 'PASS' : 'FAIL'}`)
+  process.stdout.write(`${lines.join('\n')}\n`)
+  process.exit(problems.length === 0 ? 0 : 1)
+}
+
+main()

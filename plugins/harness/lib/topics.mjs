@@ -138,15 +138,11 @@ function isFile(path, entry) {
  * reported as warnings and the file still loads.
  */
 export function parseDetail(text) {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/)
-  if (lines[0].trim() !== '---') throw new Error('it has no frontmatter, so it names no topic: the file must start with a line "---"')
-  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
-  if (end === -1) throw new Error('its frontmatter never ends: no second line "---" closes it')
-  const { values, warnings } = readFrontmatter(lines.slice(1, end))
+  const { values, warnings, body } = splitFrontmatter(text, KEYS)
+  if (values === null) throw new Error('it has no frontmatter, so it names no topic: the file must start with a line "---"')
   const topic = values.topic
   if (typeof topic !== 'string' || topic === '') throw new Error('its frontmatter names no topic: add a line "topic: <name>"')
   if (!TOPIC_NAME.test(topic)) throw new Error(`its topic "${topic}" is not a name the harness takes: lower-case letters, digits and dashes only`)
-  const body = lines.slice(end + 1).join('\n').replace(/^\n+/, '').trimEnd()
   const title = typeof values.title === 'string' && values.title !== '' ? values.title : topic
   const lists = {}
   for (const key of LISTS) {
@@ -157,12 +153,28 @@ export function parseDetail(text) {
 }
 
 /**
+ * A Markdown file's frontmatter and the text after it. `values` is `null`
+ * when the file has none. `known` is the keys its reader takes: any other is
+ * named in `warnings`. Throws when the frontmatter never ends or a line of it
+ * cannot be read.
+ * @returns {{ values: object | null, warnings: string[], body: string }}
+ */
+export function splitFrontmatter(text, known) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/)
+  if (lines[0].trim() !== '---') return { values: null, warnings: [], body: lines.join('\n').trimEnd() }
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
+  if (end === -1) throw new Error('its frontmatter never ends: no second line "---" closes it')
+  const { values, warnings } = readFrontmatter(lines.slice(1, end), known)
+  return { values, warnings, body: lines.slice(end + 1).join('\n').replace(/^\n+/, '').trimEnd() }
+}
+
+/**
  * The frontmatter's keys, read as the part of YAML a detail file needs: a
  * key with a value, a key with a list in brackets, and a key followed by
  * `- item` lines. Values may be quoted, and `#` starts a comment outside
  * quotes. Throws on a line it cannot read.
  */
-function readFrontmatter(lines) {
+function readFrontmatter(lines, known) {
   const values = {}
   const warnings = []
   let list = null
@@ -177,7 +189,7 @@ function readFrontmatter(lines) {
     const pair = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line)
     if (!pair) throw new Error(`line ${index + 2} of its frontmatter cannot be read: ${JSON.stringify(raw)}`)
     const [, key, rest] = pair
-    if (!KEYS.includes(key)) warnings.push(`its frontmatter has a key "${key}" that the harness does not read: it reads ${KEYS.join(', ')}`)
+    if (!known.includes(key)) warnings.push(`its frontmatter has a key "${key}" that is not read: the keys read are ${known.join(', ')}`)
     if (rest === '') {
       list = []
       values[key] = list
@@ -190,7 +202,8 @@ function readFrontmatter(lines) {
       list = null
     }
   })
-  for (const [key, value] of Object.entries(values)) if (Array.isArray(value) && value.length === 0 && !LISTS.includes(key)) values[key] = ''
+  // A key with nothing after it and no items below is an empty value, not an empty list.
+  for (const [key, value] of Object.entries(values)) if (Array.isArray(value) && value.length === 0 && (key === 'topic' || key === 'title')) values[key] = ''
   return { values, warnings }
 }
 
