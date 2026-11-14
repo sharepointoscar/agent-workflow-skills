@@ -2597,9 +2597,10 @@ still not found is held back once more, under this lead:
 > The harness held this call back once more: it could not find this call in the conversation yet, so it cannot tell whether the rules it needs were read before it. Nothing was run. They are in the answer to an earlier call that was held back with them. Make this call again: it is not held back for this reason again in this conversation.
 
 The next call not found runs, the topic counts as handed over, and a line in the error log names
-the call and the call whose refusal had the rules. With no transcript on disk, a call that carries
-no id, or an agent id that is not a plain file name, the hook cannot look: a held topic counts as
-handed over at once, and the other calls made with it run. No line is logged for that.
+the call and the call whose refusal had the rules. With no transcript path, no transcript on disk
+there, a call that carries no id, or an agent id that is not a plain file name, from which no path
+is built, the hook cannot look: a held topic counts as handed over at once, and the other calls
+made with it run.
 
 **When a topic comes again.** What each agent has been handed is kept in
 `~/.claude/harness/topics/<session>/main.json`, and `agent-<id>.json` beside it for each subagent:
@@ -2618,7 +2619,10 @@ over, the rest are named, and each comes with the next prompt, or the next time 
 **It fails open**, as every hook of the harness but the gates hook does. A detail file or folder that
 cannot be read, or a record that cannot be written, lets the prompt and the call go on, and the
 reason is one line in `~/.claude/harness/logs/errors.log`, once for each agent. A call it cannot
-record holding back is never held back, as it would be held back again each time it is made.
+look for in its transcript, for one of the reasons under calls made at the same time, is a line
+there too, naming why, the topics and the call, each time a topic counts as handed over without
+being looked for. A call it cannot record holding back is never held back, as it would be held
+back again each time it is made.
 
 **Splitting your own rules file.** `scripts/rules-split-check.mjs` proves that a split of
 `~/.claude/CLAUDE.md` lost nothing, before anything is installed. Stage the split in a folder laid
