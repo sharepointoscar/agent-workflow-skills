@@ -22,7 +22,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
 import { FAILURES, beforeBash, built, callPayload as roundsCall, edit, qaFails, readRounds, roundsErrors, roundsFile, runRoundsHook, stop } from './helpers/rounds.mjs'
@@ -44,6 +44,36 @@ function retry(box, payload) {
   const run = spawnSync(handler.command, handler.args.map((arg) => arg.replace(ROOT, PLUGIN_ROOT)), { input: JSON.stringify(payload), env: box.env, encoding: 'utf8', cwd: payload.cwd })
   assert.equal(run.status, 0, run.stderr)
   return run.stdout ? JSON.parse(run.stdout) : null
+}
+
+let serial = 0
+
+/**
+ * Write a line of the transcript of the agent of `work`, as Claude Code
+ * 2.1.311 writes it (the live run of 2026-11-14 on #12): a call before any of
+ * its hooks runs (in the main session its line is there when they start, five
+ * times of five), and its result after. The topics hook reads these to know
+ * whether its refusal is in the conversation before a call.
+ */
+function wrote(box, work, entry) {
+  box.clock = Math.max(box.clock ?? 0, work.t.clock, Date.now()) + 1000
+  const line = { parentUuid: null, isSidechain: work.agentId !== null, uuid: `uuid_topics_counts_${process.pid}_${++serial}`, timestamp: new Date(box.clock).toISOString(), userType: 'external', entrypoint: 'sdk-cli', cwd: work.repo, sessionId: work.sessionId, version: '2.1.311', gitBranch: work.t.branch, ...(work.agentId ? { agentId: work.agentId } : {}), ...entry }
+  appendFileSync(work.path, `${JSON.stringify(line)}\n`)
+}
+
+/** The assistant line of the call in `payload`. */
+const callLine = (payload) => ({ type: 'assistant', message: { id: `msg_topics_counts_${payload.tool_use_id}`, type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: payload.tool_use_id, name: payload.tool_name, input: payload.tool_input, caller: { type: 'direct' } }], stop_reason: 'tool_use' } })
+
+/** The result Claude Code writes for a call a `PreToolUse` hook denied with `reason`. */
+const refusalLine = (payload, reason) => {
+  const text = `PreToolUse:${payload.tool_name} hook error: ${reason}`
+  return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: text, is_error: true, tool_use_id: payload.tool_use_id }] }, toolUseResult: `Error: ${text}`, toolDenialKind: 'permission-rule', permissionDecision: { decision: 'reject', source: 'hook', reasonType: 'hook', reasonCode: 'hook:PreToolUse' } }
+}
+
+/** The result Claude Code writes for a Bash call that ran and failed. */
+const failureLine = (payload, ran) => {
+  const text = `Exit code ${ran.status}\n${ran.stdout}`
+  return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: text, is_error: true, tool_use_id: payload.tool_use_id }] }, toolUseResult: `Error: ${text}`, permissionDecision: { decision: 'accept', source: 'config', reasonType: 'mode' } }
 }
 
 /** The rounds counted for the task so far. No file is written before there is something to keep. */
@@ -71,10 +101,12 @@ test('a refusal by the topics hook is not a failed attempt for the retry limit a
   // The builder's first commit after QA's fail, before the rules about commits are in its context.
   const command = 'git commit -am "fix the total"'
   const refused = roundsCall(box, builder, 'Bash', { command, description: 'commit the fix' }, 'toolu_topics_refused_1')
+  wrote(box, builder, callLine(refused))
   assert.equal(retry(box, refused), null, 'the retry hook lets it through: it has never failed')
   assert.equal(runRoundsHook(box, refused).denied, null, 'the rounds hook lets it through')
   const topics = runTopicsHook(box, refused)
   assert.ok(topics.denied?.includes(COMMITS.body), 'the topics hook refuses it, with the rules attached')
+  wrote(box, builder, refusalLine(refused, topics.denied))
   // Claude Code makes no call and runs no hook after a refusal.
 
   assert.deepEqual(retryCounts(box, builder.sessionId), {}, 'no failure is on record for the refused command')
@@ -83,11 +115,13 @@ test('a refusal by the topics hook is not a failed attempt for the retry limit a
 
   // The same command again. This time it runs, and fails for a reason of its own: nothing is staged.
   const again = roundsCall(box, builder, 'Bash', { command, description: 'commit the fix' }, 'toolu_topics_again_1')
+  wrote(box, builder, callLine(again))
   assert.equal(retry(box, again), null)
   assert.equal(runRoundsHook(box, again).denied, null)
   assert.equal(runTopicsHook(box, again).answer, null, 'the topic is in context now, so the topics hook lets it run')
   const ran = spawnSync('git', ['commit', '-am', 'fix the total'], { cwd: repo, env: box.env, encoding: 'utf8' })
   assert.notEqual(ran.status, 0, 'git has nothing to commit')
+  wrote(box, builder, failureLine(again, ran))
   assert.equal(retry(box, { ...again, hook_event_name: 'PostToolUseFailure', error: `Exit code ${ran.status}\n${ran.stdout}`, is_interrupt: false }), null)
   const counted = Object.values(retryCounts(box, builder.sessionId))
   assert.equal(counted.length, 1, 'the failure that happened is on record')
