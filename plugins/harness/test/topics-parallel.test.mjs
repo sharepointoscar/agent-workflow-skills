@@ -285,7 +285,10 @@ test('a session whose transcript is not on disk, or a call with no id, is held b
   conversation.message([one, two])
   assert.ok(runTopicsHook(box, one).denied?.includes(COMMITS.body))
   assertPointsToTheOther(runTopicsHook(box, two).denied, 'with the transcript on disk, the call of the same message')
-  assert.deepEqual(topicsErrors(box), [])
+  const logged = topicsErrors(box)
+  assert.equal(logged.length, 2, 'the two cases the hook cannot look for each write one line, and the case with the transcript on disk none')
+  assert.match(logged[0].error, /is not on disk/)
+  assert.match(logged[1].error, /no tool_use_id/)
 })
 
 test('a call the hook cannot look for in its transcript is held back with the rules and says why in the error log, once: a transcript not on disk, no transcript path, a call with no id, or an agent id that is not a plain file name, from which no path is built', (t) => {
