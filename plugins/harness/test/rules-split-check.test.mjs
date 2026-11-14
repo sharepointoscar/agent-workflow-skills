@@ -52,6 +52,13 @@ const dedent = (block) => {
 const sha = (text) => createHash('sha256').update(text).digest('hex')
 const front = (lines, body) => `---\n${lines.join('\n')}\n---\n${body}\n`
 
+/** Each reference change a made-up ruling allows: the source's words and the staged words that replace them. */
+const REFERENCES = [
+  { before: 'The push rule below says', after: 'The push rule in `~/.claude/rules-detail/pushing.md` says', ruling: 'made-up ruling: rule A names the file the push rule is in' },
+  { before: 'as rule A above says', after: 'as rule A in `~/.claude/rules-detail/commits.md` says', ruling: 'made-up ruling: rule C names the file rule A is in' },
+]
+const rulings = (entries) => `${JSON.stringify(entries, null, 2)}\n`
+
 /** The faithful split of SOURCE, as files under the staging folder. */
 const faithful = () => ({
   'CLAUDE.md': [MAP_BLOCK, '', QUILL, RULE_C('in `~/.claude/rules-detail/commits.md`'), IMPORT, ''].join('\n'),
@@ -60,6 +67,7 @@ const faithful = () => ({
   'rules-detail/pushing-two.md': front(['topic: pushing-two', 'prompts: [push*]'], dedent(PART_TWO)),
   'rules/docs.md': front(['paths:', '  - "docs/**"'], RULE_E),
   'ruled-removed.json': `${JSON.stringify([{ sha256: sha(RULE_D), ruling: 'made-up ruling: rule D is removed, with no copy anywhere' }], null, 2)}\n`,
+  'ruled-references.json': rulings(REFERENCES),
 })
 
 /** Write `source` and the staged `files`, run the check on them, and return its exit status and output. */
@@ -222,9 +230,16 @@ const RULE_F = (ref) => `- **FIXTURE RULE F — changes.** Every change to ${ref
 const RULE_G = (ref) => `- **FIXTURE RULE G — home.** These rules live ${ref}, globally.`
 const RULE_H = (ref) => `- **FIXTURE RULE H — same.** Raise it first (same rule as part two${ref}).`
 const POINTED_SOURCE = SOURCE.replace(IMPORT, [RULE_F('this file'), RULE_G('here'), RULE_H(''), IMPORT].join('\n'))
+const POINTED_REFERENCES = [
+  ...REFERENCES,
+  { before: 'Every change to this file is', after: 'Every change to the made-up rules in `~/.claude/CLAUDE.md` is', ruling: 'made-up ruling: "this file" names the files' },
+  { before: 'These rules live here,', after: 'These rules live in `~/.claude/rules-detail/commits.md`,', ruling: 'made-up ruling: "here" names the file' },
+  { before: 'same rule as part two)', after: 'same rule as part two in `~/.claude/rules-detail/pushing-two.md`)', ruling: 'made-up ruling: part two gains its file' },
+]
 const pointed = (f = 'the made-up rules in `~/.claude/CLAUDE.md`', g = 'in `~/.claude/rules-detail/commits.md`', h = ' in `~/.claude/rules-detail/pushing-two.md`') => {
   const files = faithful()
   files['rules-detail/commits.md'] = files['rules-detail/commits.md'].replace(/\n$/, `\n${RULE_F(f)}\n${RULE_G(g)}\n${RULE_H(h)}\n`)
+  files['ruled-references.json'] = rulings(POINTED_REFERENCES)
   return files
 }
 
@@ -254,4 +269,56 @@ test('a pointer change that loses another word, names no file, or adds more than
   const long = check(t, pointed(undefined, 'in `~/.claude/rules-detail/commits.md` and in no other place, not in one other place, not in any other place'), { source: POINTED_SOURCE })
   assert.equal(long.status, 1, long.out)
   assert.match(long.out, /not a reference change[^\n]*it adds 19 words, more than 15 for one reference/)
+})
+
+// A count of references cannot tell an approved reference from an invented one: a person rules each, in
+// ruled-references.json, as the source's words and the staged words that replace them, and the check takes
+// no other. Without that, a real reference reverted and one invented elsewhere keep the count, and a word
+// such as "never" set beside a file name passes as part of a reference.
+const REVERTED_C = (files) => ({ ...files, 'CLAUDE.md': files['CLAUDE.md'].replace(RULE_C('in `~/.claude/rules-detail/commits.md`'), RULE_C('above')) })
+
+test('a reference no ruling lists fails, even when the count of references is the one expected: a real one reverted and one invented, or a word set beside the file name', (t) => {
+  const invented = check(t, { ...REVERTED_C(faithful()), 'rules/docs.md': front(['paths:', '  - "docs/**"'], RULE_E.replace('only.', 'only, in `~/.claude/rules/docs.md`.')) })
+  assert.equal(invented.status, 1, invented.out)
+  assert.match(invented.out, /Reference changes: 2 \(expected 2\)/, 'the count alone is fooled')
+  assert.match(invented.out, /A ruled reference is not in the split[^\n]*as rule A above says/, 'the reverted one is named')
+  assert.match(invented.out, /no ruled reference explains[^\n]*rules\/docs\.md/, 'and so is the invented one')
+
+  // A pointer word the source uses for no reference, spent on an invented one.
+  const strayRule = '- **FIXTURE RULE E — docs folder.** A made-up rule for one folder only, as said here.'
+  const stray = check(t, { ...REVERTED_C(faithful()), 'rules/docs.md': front(['paths:', '  - "docs/**"'], strayRule.replace('said here.', 'said in `~/.claude/rules/docs.md`.')) }, { source: SOURCE.replace(RULE_E, strayRule) })
+  assert.equal(stray.status, 1, stray.out)
+  assert.match(stray.out, /Reference changes: 2 \(expected 2\)/)
+  assert.match(stray.out, /no ruled reference explains[^\n]*rules\/docs\.md/)
+
+  const never = check(t, edited('rules-detail/commits.md', (text) => text.replace('pushing.md` says', 'pushing.md` never says')))
+  assert.equal(never.status, 1, never.out)
+  assert.match(never.out, /no ruled reference explains[^\n]*rules-detail\/commits\.md/, '"never" beside the file name changes what the rule says')
+
+  const not = check(t, edited('rules-detail/commits.md', (text) => text.replace('rule in `~', 'rule not in `~')))
+  assert.equal(not.status, 1, not.out)
+  assert.match(not.out, /no ruled reference explains[^\n]*rules-detail\/commits\.md/)
+
+  const pureAdd = check(t, edited('rules-detail/commits.md', (text) => text.replace('Commit in small steps.', 'Commit in small steps (`~/.claude/rules/docs.md`).')), { args: ['--expect-references', '3'] })
+  assert.equal(pureAdd.status, 1, pureAdd.out)
+  assert.match(pureAdd.out, /Reference changes: 3 \(expected 3\)/)
+  assert.match(pureAdd.out, /no ruled reference explains[^\n]*rules-detail\/commits\.md/)
+})
+
+test('a split with no ruled-references.json, or one whose ruling matches no place or two places in the source, fails', (t) => {
+  const none = check(t, { ...faithful(), 'ruled-references.json': null })
+  assert.equal(none.status, 1, none.out)
+  assert.match(none.out, /no ruled reference explains[^\n]*ruled-references\.json/, 'without the rulings, every changed block is unexplained, and the check says where rulings go')
+
+  const nowhere = check(t, edited('ruled-references.json', () => rulings([...REFERENCES, { before: 'words the source does not have', after: 'x', ruling: 'made-up' }])))
+  assert.equal(nowhere.status, 1, nowhere.out)
+  assert.match(nowhere.out, /A ruled reference matches no place in the source[^\n]*words the source does not have/)
+
+  const twice = check(t, edited('ruled-references.json', () => rulings([...REFERENCES, { before: 'FIXTURE RULE', after: 'x', ruling: 'made-up' }])))
+  assert.equal(twice.status, 1, twice.out)
+  assert.match(twice.out, /A ruled reference matches \d+ places in the source[^\n]*FIXTURE RULE/)
+
+  const unreadable = check(t, edited('ruled-references.json', () => '{ not json'))
+  assert.equal(unreadable.status, 1, unreadable.out)
+  assert.match(unreadable.out, /ruled-references\.json cannot be read/)
 })
