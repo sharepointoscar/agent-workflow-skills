@@ -14,9 +14,11 @@
  *   held one, in the same message, is held back too, pointing to it. A call
  *   the hook cannot find in the transcript within `WAIT_MS` is held back once
  *   for that, and the next is let through, with the reason in the error log.
- *   A session with no transcript at the path Claude Code sends, or a call
- *   with no id, cannot be looked for: the topic counts as handed over as soon
- *   as the call is held back.
+ *   A call with no id, a session with no transcript at the path Claude Code
+ *   sends or no path at all, or an agent id that is not a plain file name,
+ *   from which no path is built, cannot be looked for: the topic counts as
+ *   handed over as soon as the call is held back, and one line in the error
+ *   log says why.
  * - `SessionStart`: when a conversation was compacted or cleared, what it
  *   held is gone. Claude Code sends the same event for the session's own
  *   conversation and for a subagent's, with no `agent_id`, so the record of
@@ -148,7 +150,7 @@ function settle(record, names) {
 function holdWith(record, topics, id, own) {
   const composed = compose(topics, HOLD_LEAD, 'They come when you make this call again.')
   const names = composed.handed.map((topic) => topic.topic)
-  // With no transcript to look in, there is no telling when the refusal is read: the topics count as handed over at once.
+  // With no transcript to look in, there is no telling when the refusal is read: the topics count as handed over at once, and `holdOrPass` logs why.
   if (own === null) settle(record, names)
   else record.held = [...record.held.filter((hold) => !names.includes(hold.topic)), ...names.map((topic) => ({ topic, id }))]
   return composed
@@ -159,20 +161,25 @@ function holdWith(record, topics, id, own) {
  * refusals before it: the session's `transcript_path`, or for a subagent its
  * transcript beside it, as Claude Code sends a subagent's hooks the
  * session's path (the 2026-11-14 probe). `null` when there is none to look
- * in: the session keeps no transcript at the path it sends, or the call has
- * no id to find it by.
+ * in, with `why`: the call has no id to find it by, the hook was sent no
+ * transcript path or none is on disk there, or the agent id is not a plain
+ * file name, so no path is built from it. Any other error reading the path is
+ * thrown, and the hook fails open.
  */
 function ownTranscript(input) {
+  if (typeof input.tool_use_id !== 'string' || input.tool_use_id === '') return { path: null, why: 'the call has no tool_use_id to find it by' }
   const main = input.transcript_path
-  if (typeof input.tool_use_id !== 'string' || input.tool_use_id === '' || typeof main !== 'string' || main === '') return null
+  if (typeof main !== 'string' || main === '') return { path: null, why: 'the hook was sent no transcript path' }
   try {
     statSync(main)
   } catch (error) {
-    if (error.code === 'ENOENT') return null
+    if (error.code === 'ENOENT') return { path: null, why: `the transcript ${main} is not on disk` }
     throw error
   }
-  if (typeof input.agent_id === 'string' && input.agent_id !== '') return subagentTranscript(main, input.agent_id)
-  return main
+  if (typeof input.agent_id !== 'string' || input.agent_id === '') return { path: main, why: null }
+  const path = subagentTranscript(main, input.agent_id)
+  if (path === null) return { path: null, why: `the agent id ${JSON.stringify(input.agent_id.slice(0, 80))} is not a plain file name, so no path is built from it` }
+  return { path, why: null }
 }
 
 /**
@@ -260,24 +267,31 @@ function beforeCall(input) {
 }
 
 function holdOrPass(input, file, needed, started) {
-  const own = ownTranscript(input)
+  const { path: own, why } = ownTranscript(input)
   const id = input.tool_use_id
 
   // Under the lock: hold the call back with the topics no call carries yet, or name the calls whose refusals carry the rest.
+  // With no transcript to look in, the topics count as handed over at once, and the caller is told which.
   const first = updateRecord(file, (record) => {
     const unsettled = needed.filter((topic) => !record.added.includes(topic.topic))
     if (unsettled.length === 0) return null
     const holderOf = (topic) => record.held.find((hold) => hold.topic === topic.topic)?.id ?? null
     const fresh = unsettled.filter((topic) => holderOf(topic) === null || holderOf(topic) === id)
-    if (fresh.length > 0) return { hold: holdWith(record, fresh, id, own) }
+    if (fresh.length > 0) return { hold: holdWith(record, fresh, id, own), unlooked: own === null ? fresh : [] }
     if (own === null) {
       settle(record, unsettled.map((topic) => topic.topic))
-      return null
+      return { unlooked: unsettled }
     }
     return { pending: unsettled.map((topic) => ({ topic, id: holderOf(topic) })) }
   })
   if (first === null) return pass()
+  // Outside the lock: one line each time the hook could not look, naming why.
+  if ((first.unlooked ?? []).length > 0) {
+    const names = first.unlooked.map((topic) => topic.topic).join(', ')
+    logError(NAME, new Error(`${why}, so the hook cannot tell when the agent reads the refusal with the rules for ${names}: they count as handed over from the call ${id ?? 'with no id'} on, and calls made at the same time run`), { event: input.hook_event_name, ...(typeof input.transcript_path === 'string' && input.transcript_path !== '' ? { file: input.transcript_path } : {}) })
+  }
   if (first.hold) return { ...tellOf(input, first.hold.tooLong), ...denyToolCall(first.hold.text) }
+  if (!first.pending) return pass()
 
   // Outside the lock, as waiting up to WAIT_MS inside it would outlast it: a lock held over two seconds is taken over.
   const seen = lookFor(own, id, first.pending.map((entry) => entry.id))
