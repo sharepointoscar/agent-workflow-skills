@@ -177,6 +177,58 @@ test('a person can trust that approving a reopen reopens the pass they saw alone
   }
 })
 
+test('a person can trust that approving a reopen reopens the task in the graph they saw alone: the approved reopen of a task\'s pass, copied by a script onto that task passing on the same commit as pass 1 in the next graph of the body of work, or in another graph of the repository, leaves it passed, and show says why', (t) => {
+  const { box, repo, w13, commit } = passed(t)
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1, graph: 'shop#6', revision: 1 })
+  assert.equal(reopened.isError, false, reopened.text)
+  const stamp = readGraphFile(box, 'shop', '6').nodes[0].runs[0].reopens[0]
+  const editTotal = () => editIn(box, w13, 'total')
+
+  // The next graph of the same body of work: the first closed, the task declared again, started and passed on the same commit, as pass 1 of that graph.
+  assert.equal(callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 }).isError, false)
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total')] }).isError, false)
+  assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false)
+  assert.equal(callGraph(box, repo, 'pass', { node: 13 }).isError, false)
+  const next = readGraphFile(box, 'shop', '6')
+  const at = next.declared.revision
+  assert.equal(next.earlier.length, 1, 'the closed graph is kept beside the next one')
+  assert.equal(next.nodes[0].runs[0].passes[0].commit, commit, 'it passed on the same commit in the next graph')
+  assert.match(callGraph(box, repo, 'show', {}).text, new RegExp(`#13 · "The total is shown": passed\\n  passed on commit ${commit}, [^\\n]+, as pass 1\\n`), 'its passes in the next graph are counted from 1 again')
+  assert.ok(editTotal().denied, 'its pass in the next graph freezes it')
+  for (const copy of [stamp, { ...stamp, revision: at }]) {
+    const graph = structuredClone(next)
+    graph.nodes[0].runs[0].reopens = [copy]
+    writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(graph, null, 2))
+    const shown = callGraph(box, repo, 'show', {}).text
+    assert.match(shown, /#13 · "The total is shown": passed\n/, shown)
+    assert.ok(shown.includes(`a reopen was recorded at ${stamp.at}, and it does not count: the tool call ${reopened.toolUseId} a person approved reopened a task of the graph filed under "shop#6" as declared at revision 1, not as declared at revision ${at}, which is this one`), shown)
+    assert.ok(editTotal().denied, 'a reopen approved in the graph before does not reopen it in this one')
+    const start = callGraph(box, repo, 'start', { node: 13 })
+    assert.equal(start.isError, true, start.text)
+    assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
+  }
+  writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(next, null, 2))
+
+  // Another graph of the same repository, filed under another body of work, that has the task too and passes it on the same commit, as pass 1.
+  const coupons = worktree(box, repo, 7, 'coupons')
+  assert.equal(callGraph(box, coupons, 'declare', { nodes: [node(13, 'total')] }).isError, false)
+  assert.equal(callGraph(box, coupons, 'start', { node: 13 }).isError, false)
+  assert.equal(callGraph(box, coupons, 'pass', { node: 13 }).isError, false)
+  const other = readGraphFile(box, 'shop', '7')
+  assert.equal(other.nodes[0].runs[0].passes[0].commit, commit, 'it passed on the same commit in the other graph')
+  for (const copy of [stamp, { ...stamp, graph: 'shop#7', revision: other.declared.revision }]) {
+    const graph = structuredClone(other)
+    graph.nodes[0].runs[0].reopens = [copy]
+    writeFileSync(graphFile(box, 'shop', '7'), JSON.stringify(graph, null, 2))
+    const shown = callGraph(box, coupons, 'show', {}).text
+    assert.match(shown, /#13 · "The total is shown": passed\n/, shown)
+    assert.ok(shown.includes(`a reopen was recorded at ${stamp.at}, and it does not count: the tool call ${reopened.toolUseId} a person approved reopened a task of the graph filed under "shop#6", not of the one filed under "shop#7"`), shown)
+    const start = callGraph(box, coupons, 'start', { node: 13 })
+    assert.equal(start.isError, true, start.text)
+    assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
+  }
+})
+
 test('a person can trust that approving a close closes the graph declaration they saw alone: the approved close of a body of work\'s first graph, copied by a script onto the next graph declared for it under the same name, leaves that graph open, its passed task frozen, and show says why', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/6-shop')
