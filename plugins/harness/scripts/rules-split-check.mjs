@@ -310,6 +310,13 @@ function main() {
     else if (!hook.problems.some((problem) => stagedName(problem.file) === file)) problems.push(`${file} is not loaded by the hook, so these rules are never handed over`)
   }
 
+  // A trigger goes into the topics map every session reads: one that reads as a sentence carries rule text there.
+  for (const { topic, file } of loaded) {
+    for (const key of ['commands', 'tools', 'paths', 'prompts']) {
+      for (const value of topic[key]) if (/[.!?](\s|$)/.test(value)) problems.push(`${file}: its ${key} trigger "${value}" reads as a sentence, and it would go into the topics map every session reads, as words the source does not have`)
+    }
+  }
+
   // The topics map, against the one the builder writes from the detail files the hook loads.
   const wanted = topicsMap(loaded).split('\n').slice(1, -1)
   if (map === null && details.length > 0 && files.some((file) => file.name === 'CLAUDE.md') && !problems.some((p) => p.startsWith('CLAUDE.md must hold one topics map'))) {
