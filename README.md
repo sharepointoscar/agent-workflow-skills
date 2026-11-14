@@ -2551,6 +2551,17 @@ the way the mechanical rules read them (`lib/rules/command.mjs`): the command be
 `bash -c` counts, and words that are only text, as in `echo "git push"`, a quoted string or a
 heredoc, call for nothing. The matching is in `lib/topics.mjs`.
 
+**The topics map.** So that a session knows from its first message which topics there are and
+where, a split written for the harness ends the root `CLAUDE.md` with a map: one line for each
+detail file, giving its topic, its file and what calls for it, between two marker lines.
+`topicsMap` in `lib/topics.mjs` writes it from the detail files' frontmatter. For the file above:
+
+```markdown
+<!-- harness:topics-map:begin -->
+- The `branches-and-commits` rules are in `~/.claude/rules-detail/branches-and-commits.md`, handed over by the harness on: git commit, git checkout -b; prompts with commit*, branch*.
+<!-- harness:topics-map:end -->
+```
+
 **On a prompt**, the topics it calls for, and that this conversation has not been handed, are added
 to what the agent reads with it, under this lead:
 
@@ -2596,10 +2607,14 @@ node plugins/harness/scripts/rules-split-check.mjs --source ~/.claude/CLAUDE.md 
 ```
 
 It compares the two block by block: every block of the source must be in exactly one staged file,
-in the source's order, and every staged block must be in the source. A block may change only where
-an "above" or "below" that pointed at a rule now in another file is replaced by words naming that
-file, in backticks, as it will be installed; `--expect-references` says how many such changes there
-are. A block a person ruled removed is listed in `ruled-removed.json` in the folder, as
+in the source's order, and every staged block must be in the source. A block may change only by
+references, counted one for each place changed: a pointer that named a place in the one rules file,
+"above", "below", "here" or "this file", replaced by at most 15 words that name the file the rule
+is now in, in backticks, as it will be installed; or a pointer that stays, such as "stage 2",
+gaining that file. `--expect-references` says how many there are. The topics map is left out of
+the comparison, and must be exactly as `topicsMap` writes it from the staged detail files: a line
+it would not write, a detail file it does not list, or a map in any other file fails, and every
+line outside the map is compared as the rest are. A block a person ruled removed is listed in `ruled-removed.json` in the folder, as
 `[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`, and must be in no staged file.
 Each detail file is read and measured by the hook's own code: one too long for one answer, or that
 nothing calls for, fails, and so does a path-scoped rule with no `paths`. It prints what it found,
@@ -2614,8 +2629,9 @@ each changed reference as `- above` and `+ in …`, and ends with `Result: PASS`
 - `git branch --show-current` and `aws sts get-caller-identity` are held back too, the first time,
   when a topic names `git branch` or `aws`: a command pattern does not know which uses of a
   program change anything.
-- A call that needs two topics too long to go together is held back twice, once for each: when two
-  detail files both name `Agent`, an orchestrator's first `Agent` call can be one.
+- A call that needs two topics too long to go together is held back twice, once for each. When one
+  detail file names `gh pr` and another `gh pr merge`, the first `gh pr merge` of a conversation
+  can be one, and when two both name `Agent`, so can an orchestrator's first `Agent` call.
 - A prompt with an everyday word in it, such as `done`, `status`, `fix` or `test`, has topics
   added to it when a detail file names that word.
 - Calls the agent makes at the same time: the first that needs a topic is held back with it, and the
