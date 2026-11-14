@@ -2577,14 +2577,37 @@ read first: text a hook adds to a call it lets through reaches the agent only af
 run. The hook runs before every tool call, with no matcher, since a detail file can name any
 tool. A held call is not counted as a failed attempt for [the retry limit](#the-retry-limit) and
 is not a repair round: Claude Code runs no hook after a call that was held, so nothing that counts
-sees it.
+sees it. That holds for each of the answers below as well.
+
+**Calls made at the same time.** An agent can send several calls in one message, and the hook runs
+for each before any answer is read, so the topic does not count as handed over when the first is
+held back. A hold records the call it was made for, and a later call that needs the topic runs only
+when that call's refusal is before it in the agent's own transcript: the session's transcript for
+the main session, and `<session>/subagents/agent-<id>.jsonl` beside it for a subagent. The
+transcript is read entry by entry, by type, as Claude Code also records each request with the
+same call ids in it. A call that comes before the refusal was made at the same time, and is held
+back pointing to the call whose answer has the rules, followed by their titles and files:
+
+> The harness held this call back, so that the rules it needs are read before it runs. Nothing was run. You made it at the same time as another call that was held back with those rules: read them in that call's answer, then make this call again.
+
+Claude Code can write a subagent's call into its transcript after the hook has started, so a call
+the hook does not find there is looked for again every tenth of a second, for up to 3 seconds. One
+still not found is held back once more, under this lead:
+
+> The harness held this call back once more: it could not find this call in the conversation yet, so it cannot tell whether the rules it needs were read before it. Nothing was run. They are in the answer to an earlier call that was held back with them. Make this call again: it is not held back for this reason again in this conversation.
+
+The next call not found runs, the topic counts as handed over, and a line in the error log names
+the call and the call whose refusal had the rules. With no transcript on disk, a call that carries
+no id, or an agent id that is not a plain file name, the hook cannot look: a held topic counts as
+handed over at once, and the other calls made with it run. No line is logged for that.
 
 **When a topic comes again.** What each agent has been handed is kept in
 `~/.claude/harness/topics/<session>/main.json`, and `agent-<id>.json` beside it for each subagent:
 a subagent does not see what the session was handed, so it is handed its own. When a conversation is
-compacted or cleared (`SessionStart` with source `compact` or `clear`), what it held is gone, so
-its record is removed and every topic comes again when called for. A resumed session keeps its
-record. A session's folder is removed seven days after it last changed.
+compacted or cleared (`SessionStart` with source `compact` or `clear`), what it held is gone. The
+event carries no agent id, even when it is a subagent's conversation, so the record of every agent
+of the session is removed, and every topic comes again to each of them when called for. A resumed
+session keeps its records. A session's folder is removed seven days after it last changed.
 
 **One hook answer holds at most 10,000 characters**, as Claude Code takes no more from one hook, and
 the lead is part of it. A detail file too long for one answer is never cut: the agent is told how
@@ -2643,8 +2666,13 @@ each changed reference as `- above` and `+ in …`, and ends with `Result: PASS`
   can be one, and when two both name `Agent`, so can an orchestrator's first `Agent` call.
 - A prompt with an everyday word in it, such as `done`, `status`, `fix` or `test`, has topics
   added to it when a detail file names that word.
-- Calls the agent makes at the same time: the first that needs a topic is held back with it, and the
-  others that need it run, as it is already marked handed over.
+- Calls the agent makes at the same time that need a topic not handed over yet are all held back:
+  the first with the rules, the others pointing to its answer. Each runs when made again.
+- A subagent's call can be held back a second time for the same topic, saying the call could not be
+  found in the conversation yet. It runs when made again.
+- After a compaction or a clear of any agent, every agent of the session is held back once again
+  for each topic it calls for, even one whose own conversation still has those rules: the event
+  does not say which agent's conversation it was.
 - An agent that writes a file through Bash, as `cat > docs/notes.md` does, is not handed the topic
   of that path: only the writing tools are read for paths.
 
