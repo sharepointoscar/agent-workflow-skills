@@ -2582,11 +2582,15 @@ sees it. That holds for each of the answers below as well.
 **Calls made at the same time.** An agent can send several calls in one message, and the hook runs
 for each before any answer is read, so the topic does not count as handed over when the first is
 held back. A hold records the call it was made for, and a later call that needs the topic runs only
-when that call's refusal is before it in the agent's own transcript: the session's transcript for
-the main session, and `<session>/subagents/agent-<id>.jsonl` beside it for a subagent. The
-transcript is read entry by entry, by type, as Claude Code also records each request with the
-same call ids in it. A call that comes before the refusal was made at the same time, and is held
-back pointing to the call whose answer has the rules, followed by their titles and files:
+when that call's refusal is before it in the agent's own transcript, in a message of its own: the
+session's transcript for the main session, and `<session>/subagents/agent-<id>.jsonl` beside it for
+a subagent. The transcript is read entry by entry, by type, as Claude Code also records each
+request with the same call ids in it. A call that comes before the refusal was made at the same
+time, and so was a call of the same message, which shares its `message.id`, even when the refusal
+is written before it: Claude Code runs the first call of a message while the model is still writing
+the next, and records its answer as soon as it is done. A line with no `message.id` is read by its
+order alone. A call made at the same time is held back pointing to the call whose answer has the
+rules, followed by their titles and files:
 
 > The harness held this call back, so that the rules it needs are read before it runs. Nothing was run. You made it at the same time as another call that was held back with those rules: read them in that call's answer, then make this call again.
 
