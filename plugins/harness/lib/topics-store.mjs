@@ -9,8 +9,9 @@
  * handed over, and the problems with the detail files already written to the
  * error log, so each is written once.
  *
- * The record of an agent is removed when its conversation is compacted or
- * cleared, and a session's folder a week after it last changed.
+ * The records of every agent of a session are removed when a conversation of
+ * that session is compacted or cleared, as no event says which agent's it
+ * was, and a session's folder a week after it last changed.
  */
 
 import { readdirSync, rmSync, statSync } from 'node:fs'
@@ -30,9 +31,8 @@ export const topicsFolder = (home) => join(home, 'topics')
 
 /** The record of `agentId` (or the session's own conversation, when there is none) in `sessionId`. */
 export function recordFile(home, sessionId, agentId) {
-  if (typeof sessionId !== 'string' || sessionId.trim() === '') throw new Error('the hook input has no session_id, so there is no record to keep the topics handed over in')
   const agent = typeof agentId === 'string' && agentId !== '' ? `agent-${fileName(agentId)}.json` : 'main.json'
-  return join(topicsFolder(home), fileName(sessionId), agent)
+  return join(topicsFolder(home), fileName(recordSession(sessionId)), agent)
 }
 
 const empty = () => ({ version: 1, added: [], reported: [] })
@@ -69,6 +69,42 @@ export function updateRecord(file, change) {
 /** Remove the record at `file`, under its lock, so its agent is handed every topic again. */
 export function forget(file) {
   withLock(file, () => rmSync(file, { force: true }))
+}
+
+/**
+ * Remove the record of every agent of `sessionId`, each under its lock, so
+ * every agent of the session is handed every topic again. Claude Code sends
+ * the same `SessionStart` with `compact` for the session's own conversation
+ * and for a subagent's, with no `agent_id` (the 2026-11-14 probe), so no
+ * event says whose conversation was compacted. Only the records are touched:
+ * a name that does not end in `.json` is a lock or a file being written.
+ * Returns the records it could not remove, with why.
+ */
+export function forgetSession(home, sessionId) {
+  const folder = join(topicsFolder(home), fileName(recordSession(sessionId)))
+  let names
+  try {
+    names = readdirSync(folder)
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    return [{ file: folder, error }]
+  }
+  const failed = []
+  for (const name of names.filter((entry) => entry.endsWith('.json')).sort()) {
+    const file = join(folder, name)
+    try {
+      forget(file)
+    } catch (error) {
+      failed.push({ file, error })
+    }
+  }
+  return failed
+}
+
+/** The session id a record is filed under; throws, as `recordFile` does, when there is none. */
+function recordSession(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.trim() === '') throw new Error('the hook input has no session_id, so there is no record to keep the topics handed over in')
+  return sessionId
 }
 
 /**

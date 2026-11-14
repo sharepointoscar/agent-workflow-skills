@@ -9,8 +9,10 @@
  *   agent is told to make the same call again. Text a `PreToolUse` hook adds
  *   without holding the call back reaches the agent only after the call has
  *   run, so holding it back is the only way to have the rules read first.
- * - `SessionStart`: when the conversation was compacted or cleared, what it
- *   held is gone, so its record is removed and every topic is handed over
+ * - `SessionStart`: when a conversation was compacted or cleared, what it
+ *   held is gone. Claude Code sends the same event for the session's own
+ *   conversation and for a subagent's, with no `agent_id`, so the record of
+ *   every agent of the session is removed and each is handed every topic
  *   again when called for. Records of sessions over a week old are removed.
  *
  * It fails open, as every hook of the harness but the gates hook does: when
@@ -23,7 +25,7 @@
 import { guard, pass, denyToolCall } from './hook.mjs'
 import { harnessHome, logError } from './home.mjs'
 import { HOLD_LEAD, PROMPT_LEAD, compose, detailFolder, loadTopics, tooLongMessage, topicsForCall, topicsForPrompt } from './topics.mjs'
-import { forget, prune, readRecord, recordFile, updateRecord } from './topics-store.mjs'
+import { forgetSession, prune, readRecord, recordFile, updateRecord } from './topics-store.mjs'
 
 const NAME = 'topics'
 
@@ -140,14 +142,13 @@ function onSessionStart(input) {
   const home = harnessHome()
   for (const { folder, error } of prune(home, input.session_id)) logError(NAME, error, { event: input.hook_event_name, file: folder })
   if (input.source === 'compact' || input.source === 'clear') {
-    const file = recordOf(input)
-    if (file !== null) {
-      try {
-        forget(file)
-      } catch (error) {
-        logError(NAME, error, { event: input.hook_event_name, file })
-      }
+    let failed
+    try {
+      failed = forgetSession(home, input.session_id)
+    } catch (error) {
+      failed = [{ file: null, error }]
     }
+    for (const { file, error } of failed) logError(NAME, error, { event: input.hook_event_name, ...(file ? { file } : {}) })
   }
   return pass()
 }

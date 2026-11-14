@@ -9,8 +9,8 @@
  * - `PreToolUse`: a call that needs a topic the agent has not been handed in
  *   this conversation is held back once, with the rules in place of a
  *   result, and the agent makes the same call again.
- * - `SessionStart`: after a compaction or a clear, every topic is handed
- *   over again when called for.
+ * - `SessionStart`: after a compaction or a clear of any agent of the
+ *   session, every agent of it is handed every topic again when called for.
  *
  * What calls for each topic is in the frontmatter of its own detail file:
  * see `lib/topics.mjs`. It fails open: when anything cannot be read or
