@@ -44,8 +44,9 @@
 
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { HOOK_TEXT_LIMIT, TOPICS_MAP_BEGIN, TOPICS_MAP_END, answerSize, fitsInOneAnswer, parseDetail, splitFrontmatter, topicsMap } from '../lib/topics.mjs'
+import { HOOK_TEXT_LIMIT, TOPICS_MAP_BEGIN, TOPICS_MAP_END, answerSize, fitsInOneAnswer, loadTopics, parseDetail, splitFrontmatter, topicsMap } from '../lib/topics.mjs'
 
 const count = (n) => n.toLocaleString('en-US')
 /** The pointers a reference may remove: words that named a place in the one rules file the split cuts up. */
@@ -289,8 +290,23 @@ function main() {
   }
   const stagedBlocks = files.flatMap((file) => file.blocks)
 
-  // The topics map, against the one the builder writes from the detail files.
-  const wanted = topicsMap(details).split('\n').slice(1, -1)
+  // The detail files as the hook reads them: only those directly in rules-detail/, and one file for each topic.
+  // A file it would not load is never handed over, so it fails, and the map is the one written from what it loads.
+  const hook = loadTopics(join(staged, 'rules-detail'))
+  const stagedName = (file) => relative(staged, file.startsWith('~/') ? join(homedir(), file.slice(2)) : file).split(sep).join('/')
+  for (const problem of hook.problems) {
+    const message = `${stagedName(problem.file)}: ${problem.error}`
+    if (!problems.includes(message)) problems.push(message)
+  }
+  const loaded = hook.topics.map((topic) => ({ topic, file: stagedName(topic.file) }))
+  for (const { file } of details) {
+    if (loaded.some((detail) => detail.file === file)) continue
+    if (file.split('/').length > 2) problems.push(`${file} is in a folder inside rules-detail/, and the hook reads only the files directly in it, so these rules are never handed over`)
+    else if (!hook.problems.some((problem) => stagedName(problem.file) === file)) problems.push(`${file} is not loaded by the hook, so these rules are never handed over`)
+  }
+
+  // The topics map, against the one the builder writes from the detail files the hook loads.
+  const wanted = topicsMap(loaded).split('\n').slice(1, -1)
   if (map === null && details.length > 0 && files.some((file) => file.name === 'CLAUDE.md') && !problems.some((p) => p.startsWith('CLAUDE.md must hold one topics map'))) {
     problems.push(`CLAUDE.md has no topics map: it must hold one, between a line ${TOPICS_MAP_BEGIN} and a line ${TOPICS_MAP_END}, with a line for each detail file`)
   }
@@ -298,7 +314,7 @@ function main() {
     map.lines.forEach((line, k) => {
       if (!wanted.includes(line)) problems.push(`A line of the topics map matches no staged detail file (CLAUDE.md:${map.first + k + 1}):\n      ${line.trim() === '' ? '(a blank line)' : line}`)
     })
-    for (const { file } of details) {
+    for (const { file } of loaded) {
       const line = wanted.find((w) => w.includes(`\`~/.claude/${file}\``))
       const times = map.lines.filter((l) => l === line).length
       if (times === 0) problems.push(`The topics map does not list \`~/.claude/${file}\`, as the builder writes it, so a session starts without knowing of it`)
