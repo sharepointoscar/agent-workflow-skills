@@ -319,3 +319,25 @@ test('a split with no ruled-references.json, or one whose ruling matches no plac
   assert.equal(unreadable.status, 1, unreadable.out)
   assert.match(unreadable.out, /ruled-references\.json cannot be read/)
 })
+
+// The hook reads only the files directly in rules-detail/, and leaves out a second file naming a topic another
+// already names. The check reads the detail files the hook's way, so a split whose rules the hook would never
+// hand over fails, even when its map lists them.
+test('a detail file in a folder inside rules-detail, or a second detail file naming a topic another names, fails: the hook would never hand those rules over', (t) => {
+  const nestedFiles = faithful()
+  nestedFiles['rules-detail/sub/pushing-two.md'] = nestedFiles['rules-detail/pushing-two.md']
+  nestedFiles['rules-detail/pushing-two.md'] = null
+  // Its map line as the walker would write it, in the walker's order, so only the hook's way of reading can tell.
+  const nestedMap = [MAP_BEGIN, MAP.commits, MAP.pushing, MAP.pushingTwo.replace('rules-detail/pushing-two.md', 'rules-detail/sub/pushing-two.md'), MAP_END].join('\n')
+  nestedFiles['CLAUDE.md'] = nestedFiles['CLAUDE.md'].replace(MAP_BLOCK, nestedMap)
+  const nested = check(t, nestedFiles)
+  assert.equal(nested.status, 1, nested.out)
+  assert.match(nested.out, /- rules-detail\/sub\/pushing-two\.md is in a folder inside rules-detail\/[^\n]*never handed over/)
+
+  // Its map line as the walker would write it, so only the hook's way of reading can tell.
+  const twiceFiles = edited('rules-detail/pushing-two.md', (text) => text.replace('topic: pushing-two', 'topic: pushing'))
+  twiceFiles['CLAUDE.md'] = twiceFiles['CLAUDE.md'].replace(MAP.pushingTwo, MAP.pushingTwo.replace('`pushing-two` rules', '`pushing` rules'))
+  const twice = check(t, twiceFiles)
+  assert.equal(twice.status, 1, twice.out)
+  assert.match(twice.out, /- rules-detail\/pushing\.md: it names the topic "pushing", which [^\n]*rules-detail\/pushing-two\.md already names, so it is left out/)
+})
