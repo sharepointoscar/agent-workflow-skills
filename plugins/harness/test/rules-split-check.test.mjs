@@ -215,3 +215,42 @@ test('a line added just after the topics map, or a topics map anywhere but the r
   assert.equal(elsewhere.status, 1, elsewhere.out)
   assert.match(elsewhere.out, /rules\/docs\.md holds a topics map, and only CLAUDE\.md may/)
 })
+
+// Pointers other than "above" and "below": "this file" and "here", which named the one rules file, and a pointer
+// such as "stage 2" that stays and gains the file it is now in. Each becomes a reference change.
+const RULE_F = (ref) => `- **FIXTURE RULE F — changes.** Every change to ${ref} is measured first.`
+const RULE_G = (ref) => `- **FIXTURE RULE G — home.** These rules live ${ref}, globally.`
+const RULE_H = (ref) => `- **FIXTURE RULE H — same.** Raise it first (same rule as part two${ref}).`
+const POINTED_SOURCE = SOURCE.replace(IMPORT, [RULE_F('this file'), RULE_G('here'), RULE_H(''), IMPORT].join('\n'))
+const pointed = (f = 'the made-up rules in `~/.claude/CLAUDE.md`', g = 'in `~/.claude/rules-detail/commits.md`', h = ' in `~/.claude/rules-detail/pushing-two.md`') => {
+  const files = faithful()
+  files['rules-detail/commits.md'] = files['rules-detail/commits.md'].replace(/\n$/, `\n${RULE_F(f)}\n${RULE_G(g)}\n${RULE_H(h)}\n`)
+  return files
+}
+
+test('"this file", "here" and a pointer that gains its file each pass as a reference change, listed and counted with the others', (t) => {
+  const { status, out } = check(t, pointed(), { source: POINTED_SOURCE, args: ['--expect-references', '5'] })
+  assert.equal(status, 0, out)
+  assert.match(out, /Reference changes: 5 \(expected 5\)/)
+  assert.match(out, /- this file\n\s*\+ the made-up rules in `~\/\.claude\/CLAUDE\.md`/)
+  assert.match(out, /- here\n\s*\+ in `~\/\.claude\/rules-detail\/commits\.md`/)
+  assert.match(out, /\+ in `~\/\.claude\/rules-detail\/pushing-two\.md`/)
+})
+
+test('a pointer change that loses another word, names no file, or adds more than 15 words fails', (t) => {
+  const lostWord = check(t, pointed(), { source: POINTED_SOURCE.replace('These rules live here, globally.', 'These rules live here, globally, always.') })
+  assert.equal(lostWord.status, 1, lostWord.out)
+  assert.match(lostWord.out, /not a reference change[^\n]*it loses words that are not a pointer[^\n]*always/)
+
+  const noFile = check(t, pointed('the made-up rules'), { source: POINTED_SOURCE })
+  assert.equal(noFile.status, 1, noFile.out)
+  assert.match(noFile.out, /not a reference change[^\n]*it names no file/)
+
+  const added = check(t, pointed(undefined, undefined, ', see the docs'), { source: POINTED_SOURCE })
+  assert.equal(added.status, 1, added.out)
+  assert.match(added.out, /not a reference change[^\n]*it names no file[^\n]*\n\s*\+ , see the docs/)
+
+  const long = check(t, pointed(undefined, 'in `~/.claude/rules-detail/commits.md` and in no other place on any machine you will ever touch, today or tomorrow'), { source: POINTED_SOURCE })
+  assert.equal(long.status, 1, long.out)
+  assert.match(long.out, /not a reference change[^\n]*it adds 18 words, more than 15 for one reference/)
+})
