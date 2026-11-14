@@ -1,0 +1,49 @@
+/**
+ * #12 · [Task] The global rules load as a short map, with detail on demand:
+ * every session starts with a short guide holding the rules that apply to
+ * every message, and the harness loads the rest when the work calls for it.
+ *
+ * A person who writes a detail file, or wonders why a call was held back,
+ * finds the answer in the README, in the words the hook itself uses: the
+ * folder, the frontmatter, how each kind of pattern matches, the one-time
+ * hold and that it is not a failure, when a topic is handed over again, the
+ * size limit, and the check that proves a split lost nothing.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
+import { HOLD_LEAD, PROMPT_LEAD } from '../lib/topics.mjs'
+
+test('the README tells a person how the rules come on demand: the detail files, what calls for each, the one-time hold, when they come again, the size limit and the split check', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### Rules on demand\n')
+  assert.notEqual(start, -1, 'the harness section has a part on rules on demand')
+  const next = harness.indexOf('\n### ', start + 1)
+  const part = harness.slice(start, next === -1 ? undefined : next)
+
+  assert.ok(part.includes(HOLD_LEAD), 'what an agent reads when a call is held back is quoted exactly')
+  assert.ok(part.includes(PROMPT_LEAD), 'and what it reads with a prompt')
+  for (const needle of ['~/.claude/rules-detail/', '`topic`', '`title`', '`commands`', '`tools`', '`paths`', '`prompts`', 'hooks/topics.mjs', 'lib/topics.mjs']) {
+    assert.ok(part.includes(needle), `the part mentions ${needle}`)
+  }
+  // What calls for a topic, for each kind of pattern.
+  for (const needle of ['git commit', '`sh -c`', 'echo "git push"', '**/docs/**', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'every tool call']) {
+    assert.ok(part.includes(needle), `the part says how ${needle} is matched`)
+  }
+  // The hold is once, is not a failure, and comes again only after a compaction or a clear.
+  for (const needle of ['not counted as a failed attempt', 'not a repair round', '`compact`', '`clear`', '~/.claude/harness/topics/<session>/main.json', 'agent-<id>.json', 'seven days']) {
+    assert.ok(part.includes(needle), `the part says ${needle}`)
+  }
+  // The size limit, the file too long for it, and the split check.
+  for (const needle of ['10,000 characters', 'is never cut', 'come in turn', 'scripts/rules-split-check.mjs', '--expect-references', 'ruled-removed.json', 'Result: PASS']) {
+    assert.ok(part.includes(needle), `the part says ${needle}`)
+  }
+  // What looks wrong and is not.
+  for (const needle of ['git branch --show-current', 'held back twice', 'at the same time', 'writes a file through Bash']) {
+    assert.ok(part.includes(needle), `the part explains ${needle}`)
+  }
+})
