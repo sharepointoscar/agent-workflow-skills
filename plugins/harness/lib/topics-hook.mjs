@@ -10,8 +10,9 @@
  *   without holding the call back reaches the agent only after the call has
  *   run, so holding it back is the only way to have the rules read first.
  *   The topic counts as handed over once that refusal is in the agent's
- *   transcript before one of its calls: a call made at the same time as the
- *   held one, in the same message, is held back too, pointing to it. A call
+ *   transcript before one of its calls of a later message: a call made at
+ *   the same time as the held one, in the same message, is held back too,
+ *   pointing to it, even when the refusal was written before it. A call
  *   the hook cannot find in the transcript within `WAIT_MS` is held back once
  *   for that, and the next is let through, with the reason in the error log.
  *   A call with no id, a session with no transcript at the path Claude Code
@@ -184,24 +185,41 @@ function ownTranscript(input) {
 
 /**
  * Read the transcript at `path`: whether the call `current` is in it, and
- * which of the calls `held` have their result before it. Only the lines of
- * the conversation count: an `api-request-blob` line carries the same ids
+ * which of the calls `held` the model read the result of before it wrote
+ * `current`: the result is before `current`, and the two calls are not of one
+ * message. Claude Code starts the first call of a message while the model is
+ * still writing the next, and records its result as soon as it is done, so a
+ * refusal can be written between two calls of one message, which the model
+ * wrote before it read that refusal. The calls of one message share its
+ * `message.id`; a line with none is read by its order alone. Only the lines
+ * of the conversation count: an `api-request-blob` line carries the same ids
  * and is neither a call nor a result.
  */
 function scan(path, current, held) {
-  const before = new Set()
+  const results = new Set()
+  const messageOf = new Map()
   let found = false
+  let message = null
   readTranscript(path, (entry) => {
     const blocks = Array.isArray(entry.message?.content) ? entry.message.content : []
-    if (entry.type === 'assistant' && blocks.some((block) => block?.type === 'tool_use' && block.id === current)) {
-      found = true
-      return false
+    if (entry.type === 'assistant') {
+      const id = typeof entry.message?.id === 'string' && entry.message.id !== '' ? entry.message.id : null
+      for (const block of blocks) {
+        if (block?.type !== 'tool_use') continue
+        if (held.includes(block.id) && id !== null) messageOf.set(block.id, id)
+        if (block.id === current) {
+          found = true
+          message = id
+        }
+      }
+      if (found) return false
     }
     if (entry.type === 'user') {
-      for (const block of blocks) if (block?.type === 'tool_result' && held.includes(block.tool_use_id)) before.add(block.tool_use_id)
+      for (const block of blocks) if (block?.type === 'tool_result' && held.includes(block.tool_use_id)) results.add(block.tool_use_id)
     }
     return true
   })
+  const before = new Set([...results].filter((holder) => message === null || messageOf.get(holder) !== message))
   return { found, before }
 }
 
