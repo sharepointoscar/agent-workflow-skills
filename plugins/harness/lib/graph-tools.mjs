@@ -238,16 +238,17 @@ export function graphFor(caller, tool) {
 
 /**
  * The first open graph of the repository `repo`, besides the one in `file`,
- * that has a task of `nodes` other than the tasks `mine` the open graph in
- * `file` has already: `{ record, held }`, where `held` are its nodes of those
- * tasks, or `null`. A task is in one open graph of a repository at a time,
- * so a task that passed in one is not run again by declaring it into
- * another. A graph file that cannot be read is passed over, as `startFor()`
+ * that has a task of `nodes`: `{ record, held }`, where `held` are its nodes
+ * of those tasks, or `null`. A task is in one open graph of a repository at
+ * a time, so a task that passed in one is not run again by declaring it into
+ * another. Every task of the declaration is looked for, those the graph in
+ * `file` has already included: two open graphs that share a task, as an
+ * older file can leave them, are each refused it until a person closes the
+ * other. A graph file that cannot be read is passed over, as `startFor()`
  * passes it over.
  */
-function heldElsewhere(repo, file, nodes, mine) {
-  const asked = new Set(nodes.map((node) => node.issue).filter((issue) => !mine.has(issue)))
-  if (!asked.size) return null
+function heldElsewhere(repo, file, nodes) {
+  const asked = new Set(nodes.map((node) => node.issue))
   for (const found of graphsOf(harnessHome(), repo)) {
     if (!found.record || found.file === file) continue
     const held = found.record.nodes.filter((node) => asked.has(node.issue))
@@ -263,12 +264,10 @@ function declareFor(caller, args) {
   const existing = readFor(file, label, ctx.name, 'declare')
   // A graph a person closed is kept beside the new one; a close no person approved leaves it open (`declareGraph()`).
   const closedBy = existing && isClosed(existing) ? existing.closed.tool_use_id : null
-  // Declared again, an open graph keeps the tasks it has already, so declaring it puts none of them into a second open graph: only the tasks it adds are looked for in the others.
-  const mine = new Set(existing && closedBy === null ? existing.nodes.map((node) => node.issue) : [])
   let result
   try {
     const nodes = checkNodes(args.nodes)
-    const other = heldElsewhere(ctx.name, file, nodes, mine)
+    const other = heldElsewhere(ctx.name, file, nodes)
     if (other) {
       const name = quoted(graphName(other.record))
       throw new Refusal(`${listed(other.held.map(nodeLabel))} ${other.held.length === 1 ? 'is a task' : 'are tasks'} of the task graph of ${graphLabel(other.record)} in ${ctx.name}, filed under ${name}, which is open. A task is in one open graph of a repository at a time, so a task that passed in one is not run again by declaring it into another. A person closes the graph filed under ${name} first, with the ${CLOSE_TOOL} tool, which is held for their approval. Nothing was declared. ${DECLARED_IS_DATA}`)
