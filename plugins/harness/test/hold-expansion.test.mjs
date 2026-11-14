@@ -81,3 +81,8 @@ test('a person can trust that the braced form of the variable is stopped the sam
   const { box, repo } = atHome(t)
   stopped(box, repo, (name) => `f=${name}; chmod 000 ~/.claude/harness/\${f}/shop/6.json`)
 })
+
+test('a person can trust that a folder name printed by a command substitution is stopped: `chmod 000 ~/.claude/harness/$(echo graph)/shop/6.json`', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/$(echo ${name})/shop/6.json`)
+})
