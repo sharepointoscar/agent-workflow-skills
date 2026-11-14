@@ -8,7 +8,7 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, SHOW_TOOL, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, declaredRevision, graphLabel, graphName, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, passNumber, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
+import { CLOSE_TOOL, ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, SHOW_TOOL, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, declaredRevision, graphLabel, graphName, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, passNumber, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
 import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
@@ -32,7 +32,7 @@ const LABELS_TOLD = LABEL_NAMES.map((name) => `${name} (${LABELS[name].means}; r
 export const GRAPH_TOOLS = [
   {
     name: 'declare',
-    description: `Declare the task graph of this body of work: every task, the files each one owns, the label of its change and the tasks it depends on. The graph is kept outside the repository, where only the harness writes it. Declare it before the tasks start. Declared again, it keeps what happened to every task: a task that has started keeps the files it owns and the tasks it depends on. The body of work is the one your branch, or the HARNESS-TASK line that opens your prompt or brief, names.`,
+    description: `Declare the task graph of this body of work: every task, the files each one owns, the label of its change and the tasks it depends on. The graph is kept outside the repository, where only the harness writes it. Declare it before the tasks start. Declared again, it keeps what happened to every task: a task that has started keeps the files it owns and the tasks it depends on. A task is in one open graph of a repository at a time: a task another open graph of the repository has is refused, until a person closes that graph. The body of work is the one your branch, or the HARNESS-TASK line that opens your prompt or brief, names.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -236,6 +236,26 @@ export function graphFor(caller, tool) {
   return { ctx, task, label, file, record: null, closed }
 }
 
+/**
+ * The first open graph of the repository `repo`, besides the one in `file`,
+ * that has a task of `nodes` other than the tasks `mine` the open graph in
+ * `file` has already: `{ record, held }`, where `held` are its nodes of those
+ * tasks, or `null`. A task is in one open graph of a repository at a time,
+ * so a task that passed in one is not run again by declaring it into
+ * another. A graph file that cannot be read is passed over, as `startFor()`
+ * passes it over.
+ */
+function heldElsewhere(repo, file, nodes, mine) {
+  const asked = new Set(nodes.map((node) => node.issue).filter((issue) => !mine.has(issue)))
+  if (!asked.size) return null
+  for (const found of graphsOf(harnessHome(), repo)) {
+    if (!found.record || found.file === file) continue
+    const held = found.record.nodes.filter((node) => asked.has(node.issue))
+    if (held.length && !isClosed(found.record)) return { record: found.record, held }
+  }
+  return null
+}
+
 function declareFor(caller, args) {
   const { ctx, task } = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME.declare)
   const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
@@ -243,9 +263,17 @@ function declareFor(caller, args) {
   const existing = readFor(file, label, ctx.name, 'declare')
   // A graph a person closed is kept beside the new one; a close no person approved leaves it open (`declareGraph()`).
   const closedBy = existing && isClosed(existing) ? existing.closed.tool_use_id : null
+  // Declared again, an open graph keeps the tasks it has already, so declaring it puts none of them into a second open graph: only the tasks it adds are looked for in the others.
+  const mine = new Set(existing && closedBy === null ? existing.nodes.map((node) => node.issue) : [])
   let result
   try {
-    result = declareGraph(file, { ctx, task, closedBy }, checkNodes(args.nodes), caller)
+    const nodes = checkNodes(args.nodes)
+    const other = heldElsewhere(ctx.name, file, nodes, mine)
+    if (other) {
+      const name = quoted(graphName(other.record))
+      throw new Refusal(`${listed(other.held.map(nodeLabel))} ${other.held.length === 1 ? 'is a task' : 'are tasks'} of the task graph of ${graphLabel(other.record)} in ${ctx.name}, filed under ${name}, which is open. A task is in one open graph of a repository at a time, so a task that passed in one is not run again by declaring it into another. A person closes the graph filed under ${name} first, with the ${CLOSE_TOOL} tool, which is held for their approval. Nothing was declared. ${DECLARED_IS_DATA}`)
+    }
+    result = declareGraph(file, { ctx, task, closedBy }, nodes, caller)
   } catch (error) {
     if (error instanceof RefusedGraph) throw new Refusal(`${error.message}${error.message.includes(NEVER_SHARED) ? lessonsSaid({ rule: SPLIT_RULE }) : ''} Nothing was declared.`)
     throw error
