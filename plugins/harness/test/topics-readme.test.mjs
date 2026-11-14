@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
-import { HOLD_LEAD, PROMPT_LEAD } from '../lib/topics.mjs'
+import { HOLD_LEAD, PROMPT_LEAD, TOPICS_MAP_BEGIN, TOPICS_MAP_END, topicsMapLine } from '../lib/topics.mjs'
 
 test('the README tells a person how the rules come on demand: the detail files, what calls for each, the one-time hold, when they come again, the size limit and the split check', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
@@ -46,4 +46,22 @@ test('the README tells a person how the rules come on demand: the detail files, 
   for (const needle of ['git branch --show-current', 'held back twice', 'at the same time', 'writes a file through Bash']) {
     assert.ok(part.includes(needle), `the part explains ${needle}`)
   }
+})
+
+test('the README tells a person that the root file names every topic in one map, shows a line of it as the code writes it, and names the pointers the split check takes', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### Rules on demand\n')
+  const next = harness.indexOf('\n### ', start + 1)
+  const part = harness.slice(start, next === -1 ? undefined : next)
+
+  // The map line for the README's own example detail file, as the builder and the check write it.
+  const example = topicsMapLine({ topic: 'branches-and-commits', commands: ['git commit', 'git checkout -b'], tools: [], paths: [], prompts: ['commit*', 'branch*'] }, 'rules-detail/branches-and-commits.md')
+  for (const needle of [TOPICS_MAP_BEGIN, TOPICS_MAP_END, example, 'topicsMap']) {
+    assert.ok(part.includes(needle), `the part shows ${needle}`)
+  }
+  for (const needle of ['"above"', '"below"', '"here"', '"this file"', '"stage 2"', 'one for each place']) {
+    assert.ok(part.includes(needle), `the part says the split check takes ${needle}`)
+  }
+  assert.ok(part.includes('`gh pr merge`'), 'the part says a first merge can be held back once for each topic that names it')
 })
