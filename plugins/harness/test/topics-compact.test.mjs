@@ -39,10 +39,44 @@ test('a topic already added is not added again, and after the conversation is co
   assert.ok(refused.denied?.includes(COMMITS.body), 'after the conversation is cleared, the backstop hands the topic over again')
   assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m three')).answer, null)
 
-  // A subagent's conversation is its own: the main session's compaction leaves it as it was.
+  // Claude Code sends the same compaction event for every agent of the session, with no agent_id
+  // (the 2026-11-14 probe): no event says whose conversation was compacted, so every agent is
+  // handed its topic again. Bear's ruling of 2026-11-14 on #12.
   assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m four', { agentId: AGENT })).denied)
+  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m four', { agentId: AGENT })).answer, null, 'the subagent has the topic now')
   start('compact')
-  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m five', { agentId: AGENT })).answer, null, 'the subagent still has the topic')
-  assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m six')).denied, 'the main session does not')
+  assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m five', { agentId: AGENT })).denied?.includes(COMMITS.body), 'after a compaction the subagent is handed the topic again')
+  assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m six')).denied?.includes(COMMITS.body), 'and so is the main session')
+  assert.deepEqual(topicsErrors(box), [])
+})
+
+test('a compaction or a clear of any agent of a session, sent with no agent_id as Claude Code sends it, hands every agent of that session its topics again, and no agent of another session', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/12-topics')
+  writeDetail(box, COMMITS)
+  const other = 'cccccccc-2222-4333-8444-555555555555'
+  const second = 'a5656565656565656'
+  const call = (options) => runTopicsHook(box, bashPayload(repo, 'git commit -m x', options))
+  const agents = [{}, { agentId: AGENT }, { agentId: second }, { sessionId: other }, { sessionId: other, agentId: AGENT }]
+  const handOver = () => {
+    for (const options of agents) {
+      call(options)
+      assert.equal(call(options).answer, null, `handed over: ${JSON.stringify(options)}`)
+    }
+  }
+
+  for (const source of ['compact', 'clear']) {
+    handOver()
+    // What the probe of 2026-11-14 saw Claude Code send when a subagent's conversation was compacted.
+    const event = { ...sessionStartPayload({ cwd: repo, source }), prompt_id: 'prompt-compact', model: 'claude-test-model-1' }
+    assert.equal(event.agent_id, undefined, 'the event names no agent')
+    assert.equal(runTopicsHook(box, event).answer, null, `SessionStart (${source}) says nothing`)
+    for (const options of [{ agentId: AGENT }, { agentId: second }, {}]) {
+      assert.ok(call(options).denied?.includes(COMMITS.body), `after a ${source}, ${JSON.stringify(options)} is handed the topic again`)
+    }
+    for (const options of [{ sessionId: other }, { sessionId: other, agentId: AGENT }]) {
+      assert.equal(call(options).answer, null, `a ${source} of one session leaves another as it was: ${JSON.stringify(options)}`)
+    }
+  }
   assert.deepEqual(topicsErrors(box), [])
 })
