@@ -288,7 +288,7 @@ function main() {
       problems.push(`A block changed, and it is not a reference change (${where}): ${why.join('; ')}\n${shown}`)
       continue
     }
-    references.push({ where, shown, refs })
+    references.push({ where, shown, refs, line: s.line })
   }
 
   for (const block of sourceBlocks) {
@@ -318,13 +318,14 @@ function main() {
   say()
   say(`Staged: ${staged}`)
   const width = Math.max(...files.map((file) => file.name.length), 10)
-  for (const file of files) say(`  ${file.name.padEnd(width)}   ${file.summary}   (${file.blocks.length} blocks, ${count(file.text.length)} characters in the file)`)
+  for (const file of files) say(`  ${file.name.padEnd(width)}   ${file.summary}   (${file.blocks.length} block${file.blocks.length === 1 ? '' : 's'}, ${count(file.text.length)} characters in the file)`)
   say()
   say(`Ruled removed, in no staged file: ${removed.length}`)
   for (const block of removed) say(`  source line ${block.line}: ${snippet(block.text)}\n      ruling: ${block.removed}`)
   say()
   say(`Reference changes: ${total}${expected === null ? '' : ` (expected ${expected})`}`)
-  references.forEach((ref, k) => say(`  ${k + 1}. ${ref.where}\n${ref.shown}`))
+  references.sort((p, q) => p.line - q.line)
+  references.forEach((ref, k) => say(`  ${k + 1}. ${ref.where}${ref.refs > 1 ? `, ${ref.refs} references` : ''}\n${ref.shown}`))
   say()
   const placed = sourceBlocks.filter((block) => block.places.length === 1 && block.removed === null).length
   say(`Source blocks in exactly one staged file: ${placed} of ${sourceBlocks.length - removed.length} (the other ${removed.length} ruled removed)`)
