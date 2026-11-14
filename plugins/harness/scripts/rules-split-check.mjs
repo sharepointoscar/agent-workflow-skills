@@ -240,6 +240,11 @@ function main() {
     let text = readFileSync(path, 'utf8')
     const file = { name, path, text, blocks: [], summary: '' }
     files.push(file)
+    // Only where something installs it is a rule kept: anywhere else, it is lost when the split is installed.
+    // A detail file in a folder inside rules-detail/ is named below, where the detail files are read the hook's way.
+    if (!/^(CLAUDE\.md|rules\/[^/]+\.md|rules-detail\/.+\.md|repos\/[^/]+\/[^/]+\/CLAUDE\.md)$/i.test(name)) {
+      problems.push(`${name} is not a place rules are installed from: a staged rules file is CLAUDE.md, rules/*.md, rules-detail/*.md or repos/<owner>/<repo>/CLAUDE.md`)
+    }
     let body = text
     let offset = 0
     const markers = text.split('\n').filter((line) => line === TOPICS_MAP_BEGIN || line === TOPICS_MAP_END).length
