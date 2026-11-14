@@ -76,3 +76,8 @@ test('a person can trust that a line reaching a folder through a variable is sto
   stopped(box, repo, (name) => `f=${name}; chmod 000 ~/.claude/harness/$f/shop/6.json`)
   for (const name of FOLDERS) assert.equal(commandInto('f=graph; chmod 000 ~/.claude/harness/$f/shop/6.json', repo, name), true, `the line setting f=graph is stopped for the ${name} folder too`)
 })
+
+test('a person can trust that the braced form of the variable is stopped the same: `f=graph; chmod 000 ~/.claude/harness/${f}/shop/6.json`', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, (name) => `f=${name}; chmod 000 ~/.claude/harness/\${f}/shop/6.json`)
+})
