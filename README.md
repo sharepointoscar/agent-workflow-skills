@@ -2413,8 +2413,9 @@ the graph, what it is filed under and its tasks. They count only when the transc
 person approved that one call, by the rule an agreement to a check is held to: `decision` `accept`,
 a `source` that starts with `user` and is not `user_reject`, and `grantScope` `once`. The approval
 counts for what the call named and nothing else: a reopen for that task, that reason and its pass
-on that commit, and a close for that graph. Copied by a script onto a later pass of the task, or
-onto another graph, it does not count. It is read every time, never stored as approved. A closed
+on that commit, and a close for that graph. Copied by a script onto a later pass of the task on
+another commit, or onto a graph filed under another body of work, it does not count. It is read
+every time, never stored as approved. A closed
 graph refuses nothing, its record is kept, and the next `declare` starts a new one beside it. A
 `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `graph` folder, and a Bash line that names
 it and could write, are held for a person the same way as the `check` folder.
