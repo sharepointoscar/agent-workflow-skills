@@ -135,15 +135,18 @@ test('a person can trust that approving the reopen of one task reopens that task
 
 test('a person can end the freeze when the body of work is done: closing the graph is held for their approval, and once they approve, its tasks refuse nothing', (t) => {
   const { box, repo, w13 } = passed(t)
-  const byMode = callGraph(box, repo, 'close', { graph: 'shop#6' }, { decided: DECIDED.MODE })
+  assert.match(callGraph(box, repo, 'show', {}).text, /^Task graph of issue #6 in shop: 3 tasks, declared \S+ at revision 1, filed under "shop#6"\./, 'show names the revision the graph was declared at, as the close tool takes it')
+  const byMode = callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 }, { decided: DECIDED.MODE })
   assert.ok(byMode.held, 'closing is held at the person’s approval prompt')
   assert.match(byMode.held, /An agent asks you to close the task graph of issue #6 in shop, filed under "shop#6": the body of work is done/, 'the person reads which graph they are asked to close')
   assert.match(byMode.held, /Your approval counts for the graph filed under "shop#6" alone/)
+  assert.match(byMode.held, /the body of work is done\. It is the graph as declared at revision 1, \S+\./, 'the person reads which declaration of the graph they are asked to close')
+  assert.ok(byMode.held.includes('Your approval counts for the graph filed under "shop#6" alone. It counts for the graph as declared at revision 1 alone: a graph declared later for this body of work, or this one declared again, takes another approval to close.'), byMode.held)
   assert.match(byMode.held, /#13 · "The total is shown": passed/)
   assert.ok(editTotal(box, w13).denied, 'a close the permission mode let through does not end the freeze')
   assert.match(callGraph(box, repo, 'show', {}).text, /a close was recorded at .+, and it does not count: .*let through by the settings/)
 
-  const closed = callGraph(box, repo, 'close', { graph: 'shop#6' })
+  const closed = callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 })
   assert.equal(closed.isError, false, closed.text)
   assert.match(closed.text, /The task graph of issue #6 in shop is closed/)
   assert.equal(editTotal(box, w13).stdout, '', 'once a person closed it, its tasks refuse no edit')
@@ -152,6 +155,8 @@ test('a person can end the freeze when the body of work is done: closing the gra
   assert.equal(kept.closes.length, 2, 'every close is kept, the one that did not count too')
   assert.equal(kept.nodes[0].runs[0].passes.length, 1, 'the work it recorded is kept')
   assert.equal(kept.closed.graph, 'shop#6', 'the close is recorded with the graph it closed')
+  assert.equal(kept.closed.revision, 1, 'and with the revision that graph was declared at')
+  assert.equal(kept.declared.revision, 1, 'the graph records the revision it was declared at')
 
   const again = callGraph(box, repo, 'declare', { nodes: SHAPE })
   assert.equal(again.isError, false, again.text)

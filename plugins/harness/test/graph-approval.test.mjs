@@ -65,12 +65,12 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
   assert.equal(unnamed.isError, true, unnamed.text)
   assert.match(unnamed.text, /The reopen tool needs `commit`/)
 
-  const other = callGraph(box, repo, 'close', { graph: 'shop#7' })
+  const other = callGraph(box, repo, 'close', { graph: 'shop#7', revision: 1 })
   assert.equal(other.held, null, 'a close naming another graph is not held for a person')
   assert.equal(other.isError, true, other.text)
   assert.match(other.text, /The task graph of issue #6 in shop was not closed: `graph` names "shop#7", and this graph is filed under "shop#6"\./)
   assert.match(other.text, /Nothing was closed\./)
-  const none = callGraph(box, repo, 'close', {})
+  const none = callGraph(box, repo, 'close', { revision: 1 })
   assert.equal(none.held, null, 'a close naming no graph is not held for a person')
   assert.equal(none.isError, true, none.text)
   assert.match(none.text, /The close tool needs `graph`/)
@@ -129,7 +129,7 @@ test('a person can trust that approving a close closes the graph they saw alone:
   assert.ok(editCoupon().denied, 'the passed task of the second graph is frozen')
   assert.match(callGraph(box, coupons, 'show', {}).text, /^Task graph of issue #7 in shop: 1 task, declared .+, filed under "shop#7"\./)
 
-  const closed = callGraph(box, repo, 'close', { graph: 'shop#6' })
+  const closed = callGraph(box, repo, 'close', { graph: 'shop#6', revision: 1 })
   assert.equal(closed.isError, false, closed.text)
   assert.match(closed.held, /filed under "shop#6"/)
   const stamp = readGraphFile(box, 'shop', '6').closed

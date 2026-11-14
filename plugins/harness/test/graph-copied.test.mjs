@@ -37,7 +37,7 @@ test('a person can trust that approving the close of a graph in one repository c
   const editCart = () => tryEdit(box, { sessionId: BUILDER, cwd: w33, tool: 'Edit', path: join(w33, 'src/cart/index.mjs') })
   assert.ok(editCart().denied, 'the passed task of the other repository is frozen')
 
-  const closed = callGraph(box, shop, 'close', { graph: 'shop#6' })
+  const closed = callGraph(box, shop, 'close', { graph: 'shop#6', revision: 1 })
   assert.equal(closed.isError, false, closed.text)
   const stamp = readGraphFile(box, 'shop', '6').closed
 

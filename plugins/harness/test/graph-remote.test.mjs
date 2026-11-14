@@ -56,14 +56,14 @@ test('a person approving the close of a graph in a repository with a remote read
   assert.ok(close.inputSchema.properties.graph.description.includes(NAME), close.inputSchema.properties.graph.description)
 
   for (const spelled of ['shop#6', 'acme/shop#6', `${REPOSITORY}#7`, `github.ibm.com/acme/shop#6`]) {
-    const answer = callGraph(box, repo, 'close', { graph: spelled })
+    const answer = callGraph(box, repo, 'close', { graph: spelled, revision: 1 })
     assert.equal(answer.held, null, `a close naming ${spelled} is not put to a person`)
     assert.equal(answer.isError, true, answer.text)
     assert.ok(answer.text.includes(`\`graph\` names "${spelled}", and this graph is filed under "${NAME}".`), `the refusal names the spelling to send: ${answer.text}`)
   }
   assert.ok(editTotal().denied, 'a refused close ends no freeze')
 
-  const closed = callGraph(box, repo, 'close', { graph: NAME })
+  const closed = callGraph(box, repo, 'close', { graph: NAME, revision: 1 })
   assert.equal(closed.isError, false, closed.text)
   assert.ok(closed.held.includes(`close the task graph of issue #6 in ${REPOSITORY}, filed under "${NAME}"`), `the person reads the name the close carries:\n${closed.held}`)
   assert.ok(closed.held.includes(`Your approval counts for the graph filed under "${NAME}" alone.`), closed.held)
