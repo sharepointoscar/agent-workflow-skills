@@ -32,9 +32,12 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
-import { AGENT, COMMITS, SESSION, TOPICS_HOOK, bashPayload, promptPayload, runTopicsHook, topicsErrors, writeDetail } from './helpers/topics.mjs'
+import { AGENT, COMMITS, SESSION, TOPICS_HOOK, bashPayload, promptPayload, runTopicsHook as runWritingTranscript, topicsErrors, writeDetail } from './helpers/topics.mjs'
 import { subagentsDir } from '../lib/transcript.mjs'
 import { HOLD_LEAD } from '../lib/topics.mjs'
+
+// These tests write each transcript themselves, line by line, as the order of the lines is what they test.
+const runTopicsHook = (box, payload) => runWritingTranscript(box, payload, { transcript: false })
 
 let serial = 0
 let clock = Date.parse('2026-11-14T06:00:00.000Z')

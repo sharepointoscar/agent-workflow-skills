@@ -26,7 +26,10 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
 import { FAILURES, beforeBash, built, callPayload as roundsCall, edit, qaFails, readRounds, roundsErrors, roundsFile, runRoundsHook, stop } from './helpers/rounds.mjs'
-import { COMMITS, runTopicsHook, topicsErrors, writeDetail } from './helpers/topics.mjs'
+import { COMMITS, runTopicsHook as runWritingTranscript, topicsErrors, writeDetail } from './helpers/topics.mjs'
+
+// These tests write the builder's transcript themselves, with the clock the counting hooks read.
+const runTopicsHook = (box, payload) => runWritingTranscript(box, payload, { transcript: false })
 
 const ROOT = '${CLAUDE_PLUGIN_ROOT}'
 
