@@ -24,8 +24,18 @@ export const KEEP_MS = 7 * 24 * 60 * 60 * 1000
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
-/** A name the harness files under: the id itself when it is safe as a file name, otherwise encoded. */
-const fileName = (id) => (SAFE.test(id) ? id : encodeURIComponent(id))
+/**
+ * A name the harness files under: the id itself when it is safe as a file
+ * name, otherwise encoded. `encodeURIComponent` leaves dots as they are, so a
+ * name of dots alone has them encoded too: `.` and `..` name the folder itself
+ * and the one above it, and a record filed under either would land beside the
+ * harness settings, where a compaction of that session would remove them.
+ */
+function fileName(id) {
+  if (SAFE.test(id)) return id
+  const encoded = encodeURIComponent(id)
+  return /^\.+$/.test(encoded) ? encoded.replaceAll('.', '%2E') : encoded
+}
 
 /** The folder all records are in. */
 export const topicsFolder = (home) => join(home, 'topics')
