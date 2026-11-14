@@ -21,9 +21,13 @@
  *   a ruling removed and in none;
  * - every staged block is a block of the source;
  * - within each staged file, the blocks keep the source's order;
- * - a block that changed changed only by references: each `above` or `below`
- *   it loses is replaced by words naming the rule's file, in backticks, as it
- *   will be installed (`~/.claude/...`), and that file is in the split. With
+ * - a block that changed changed only by references. A change is a run of
+ *   removed and added words, two runs with at most two words between them
+ *   being one change, and each is a reference: it removes nothing but the
+ *   pointers `above`, `below`, `here` and `this file`, and adds at most 15
+ *   words that name the rule's file in backticks, as it will be installed
+ *   (`~/.claude/...`), a file that is in the split. A pointer that stays,
+ *   such as "stage 2", and only gains its file is a reference too. With
  *   `--expect-references`, there are exactly that many;
  * - every detail file reads as a topic the hook takes, something calls for
  *   it, and it fits in one hook answer, measured by the hook's own code;
@@ -44,8 +48,22 @@ import { join, relative, sep } from 'node:path'
 import { HOOK_TEXT_LIMIT, TOPICS_MAP_BEGIN, TOPICS_MAP_END, answerSize, fitsInOneAnswer, parseDetail, splitFrontmatter, topicsMap } from '../lib/topics.mjs'
 
 const count = (n) => n.toLocaleString('en-US')
-const REFERENCE_WORDS = new Set(['above', 'below'])
+/** The pointers a reference may remove: words that named a place in the one rules file the split cuts up. */
+const POINTERS = [['above'], ['below'], ['here'], ['this', 'file']]
 const MOST_WORDS_PER_REFERENCE = 15
+/** Two runs of changed words with at most this many words between them are one change. */
+const NEAR = 2
+
+/** The words of `removed` that are not pointers, read in order: `this file` only together. */
+function notPointers(removed) {
+  const lost = []
+  for (let k = 0; k < removed.length;) {
+    const pointer = POINTERS.find((words) => words.every((word, w) => removed[k + w]?.toLowerCase() === word))
+    if (pointer) k += pointer.length
+    else lost.push(removed[k++])
+  }
+  return lost
+}
 
 function usage(message) {
   process.stderr.write(`${message}\nusage: node scripts/rules-split-check.mjs --source <CLAUDE.md> --staged <folder> [--expect-references N]\n`)
@@ -119,28 +137,51 @@ function spoken(tokens) {
   return out
 }
 
-/** The hunks that turn `a` into `b`: each `{ removed, added }`, with the words around them left out. */
+/**
+ * The changes that turn `a` into `b`: runs of removed and added words, two
+ * runs with at most `NEAR` words between them being one change. Each is
+ * `{ removed, added, before, after }`: the words it removes and adds, and the
+ * whole stretch as it reads before and after, the words between included.
+ */
 function diff(a, b) {
   const n = a.length
   const m = b.length
   const table = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1])
-  const hunks = []
-  let hunk = null
-  const open = () => (hunk ??= { removed: [], added: [] })
+  const changes = []
+  let change = null
+  let between = []
+  const step = (removed, token) => {
+    if (change !== null && between.length > NEAR) {
+      changes.push(change)
+      change = null
+    }
+    if (change === null) change = { removed: [], added: [], before: [], after: [] }
+    else {
+      change.before.push(...between)
+      change.after.push(...between)
+    }
+    between = []
+    if (removed) {
+      change.removed.push(token)
+      change.before.push(token)
+    } else {
+      change.added.push(token)
+      change.after.push(token)
+    }
+  }
   let i = 0
   let j = 0
   while (i < n || j < m) {
     if (i < n && j < m && a[i] === b[j]) {
-      if (hunk) hunks.push(hunk)
-      hunk = null
+      if (change !== null) between.push(a[i])
       i++
       j++
-    } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) open().added.push(b[j++])
-    else open().removed.push(a[i++])
+    } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) step(false, b[j++])
+    else step(true, a[i++])
   }
-  if (hunk) hunks.push(hunk)
-  return hunks
+  if (change !== null) changes.push(change)
+  return changes
 }
 
 function similarity(a, b) {
@@ -311,23 +352,22 @@ function main() {
     t.source = s
     t.changed = true
     const where = `source line ${s.line}, ${t.file}:${t.line}`
-    const hunks = diff(tokensOf(s.text), tokensOf(t.text))
-    if (hunks.length === 0) {
+    const changes = diff(tokensOf(s.text), tokensOf(t.text))
+    if (changes.length === 0) {
       problems.push(`A block differs only in its spacing (${where}):\n      ${snippet(t.text)}`)
       continue
     }
-    const removed = hunks.flatMap((hunk) => hunk.removed)
-    const added = hunks.flatMap((hunk) => hunk.added)
-    const paths = added.filter((token) => /^`[^`]*\.md`$/i.test(token))
-    const lost = removed.filter((token) => !REFERENCE_WORDS.has(token.toLowerCase()))
-    const shown = hunks.map((hunk) => `${hunk.removed.length ? `      - ${spoken(hunk.removed)}\n` : ''}${hunk.added.length ? `      + ${spoken(hunk.added)}` : ''}`.trimEnd()).join('\n')
-    const refs = removed.length - lost.length
+    const shown = changes.map((change) => `${change.before.length ? `      - ${spoken(change.before)}\n` : ''}${change.after.length ? `      + ${spoken(change.after)}` : ''}`.trimEnd()).join('\n')
+    const refs = changes.length
     const why = []
-    if (lost.length > 0) why.push(`it loses words that are not "above" or "below": ${spoken(lost)}`)
-    if (refs === 0) why.push('it loses no "above" or "below"')
-    if (paths.length < refs) why.push(`it names ${paths.length} file${paths.length === 1 ? '' : 's'} for ${refs} reference${refs === 1 ? '' : 's'}`)
-    if (added.length > MOST_WORDS_PER_REFERENCE * Math.max(1, refs)) why.push(`it adds ${added.length} words, more than ${MOST_WORDS_PER_REFERENCE} for each reference`)
-    for (const path of paths) if (stagedPathOf(path, staged) === null) why.push(`${path} names no staged file`)
+    for (const change of changes) {
+      const lost = notPointers(change.removed)
+      const paths = change.added.filter((token) => /^`[^`]*\.md`$/i.test(token))
+      if (lost.length > 0) why.push(`it loses words that are not a pointer ("above", "below", "here", "this file"): ${spoken(lost)}`)
+      if (paths.length === 0) why.push(`it names no file in backticks where it adds ${change.added.length === 0 ? 'nothing' : `"${spoken(change.added)}"`}`)
+      if (change.added.length > MOST_WORDS_PER_REFERENCE) why.push(`it adds ${change.added.length} words, more than ${MOST_WORDS_PER_REFERENCE} for one reference`)
+      for (const path of paths) if (stagedPathOf(path, staged) === null) why.push(`${path} names no staged file`)
+    }
     if (why.length > 0) {
       problems.push(`A block changed, and it is not a reference change (${where}): ${why.join('; ')}\n${shown}`)
       continue
