@@ -115,3 +115,31 @@ test('a compaction removes only the records of the session: a file still being w
   assert.deepEqual(readdirSync(folder).sort(), [lock, writing].sort(), 'the records are removed, and the file being written and the lock are left as they are')
   assert.deepEqual(topicsErrors(box), [], 'neither is read as a record')
 })
+
+test('a session id of one dot or two is filed in a folder of its own under topics/, so its records never land beside the harness settings, and its compaction removes nothing of anyone else', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/12-topics')
+  writeDetail(box, COMMITS)
+  // The person's harness settings, in the folder two dots would point at from a session's folder.
+  const settings = join(box.harnessHome, 'config.json')
+  mkdirSync(box.harnessHome, { recursive: true })
+  writeFileSync(settings, '{"note":"the person\'s own harness settings"}\n')
+  const other = 'cccccccc-2222-4333-8444-555555555555'
+  assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m x', { sessionId: other })).denied)
+  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m x', { sessionId: other })).answer, null, 'another session has its topic')
+
+  for (const sessionId of ['..', '.']) {
+    assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m y', { sessionId })).denied?.includes(COMMITS.body), `the session "${sessionId}" is handed the topic`)
+    assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m y', { sessionId })).answer, null, `and the session "${sessionId}" counts it as handed over`)
+    assert.ok(!existsSync(join(box.harnessHome, 'main.json')), `the record of the session "${sessionId}" is not in the harness home itself`)
+    assert.ok(!existsSync(join(box.harnessHome, 'topics', 'main.json')), `nor in topics/ itself`)
+    assert.equal(runTopicsHook(box, sessionStartPayload({ cwd: repo, source: 'compact', sessionId })).answer, null)
+    assert.ok(existsSync(settings), `a compaction of the session "${sessionId}" leaves the person's harness settings`)
+    assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m z', { sessionId })).denied?.includes(COMMITS.body), `and hands the session "${sessionId}" its topic again`)
+  }
+  const folders = readdirSync(join(box.harnessHome, 'topics'))
+  assert.equal(folders.length, 3, `one folder for each of the three sessions: ${folders.join(', ')}`)
+  assert.ok(folders.every((name) => name !== '.' && name !== '..' && !name.endsWith('.json')), 'each is a folder name of its own')
+  assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m x', { sessionId: other })).answer, null, 'the other session still has its topic')
+  assert.deepEqual(topicsErrors(box), [])
+})
