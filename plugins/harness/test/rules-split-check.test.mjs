@@ -25,7 +25,8 @@ const QUILL = '- Call me by the made-up name **Quill** (FIXTURE-SPLIT-0001).'
 const RULE_A = (ref) => `- **FIXTURE RULE A — commits.** Commit in small steps. The push rule ${ref} says when to push.`
 const RULE_B = '- **FIXTURE RULE B — pushing.** Push only at the end of the work.'
 const PART_ONE = ['  **Sub-heading one.** The first part of rule B.', '  - a sub-bullet of part one, made up for the test'].join('\n')
-const PART_TWO = '  **Sub-heading two.** The second part of rule B, which goes to a file of its own.'
+// Moved to a file of its own, a sub-section loses the indent it had under its rule, and its list with it.
+const PART_TWO = ['  **Sub-heading two.** The second part of rule B, which goes to a file of its own.', '  - a sub-bullet of part two, made up for the test', '    - and one below it'].join('\n')
 const RULE_C = (ref) => `- **FIXTURE RULE C — tone.** Plain words, as rule A ${ref} says.`
 const RULE_D = '- **FIXTURE RULE D — removed.** A made-up rule that a made-up ruling removed.'
 const RULE_E = '- **FIXTURE RULE E — docs folder.** A made-up rule for one folder only.'
