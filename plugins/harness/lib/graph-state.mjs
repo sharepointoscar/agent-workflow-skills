@@ -111,7 +111,7 @@ export function changedAfterPass(node, root) {
 }
 
 /**
- * Where `node` stands now: `{ state, changed, lost, damaged, reopen,
+ * Where `node` of the graph `record` stands now: `{ state, changed, lost, damaged, reopen,
  * unproven }`. It is the state its runs record (see the top of
  * `lib/graph.mjs`), except that a passed node a person reopened is
  * `reopened` (`reopen` is that reopen), and a passed node a file of which
@@ -121,13 +121,13 @@ export function changedAfterPass(node, root) {
  * as `{ at, why }`. `root` is any checkout of the repository; without one,
  * nothing is compared with the commit it passed on.
  */
-export function liveStatus(node, root) {
+export function liveStatus(record, node, root) {
   const state = recordedState(node)
   if (state !== 'passed') return { state, changed: [], lost: false, damaged: null, reopen: null, unproven: null }
   const reopens = lastRun(node).reopens ?? []
   let unproven = null
   for (const reopen of [...reopens].reverse()) {
-    const approval = reopenApproval(reopen, node)
+    const approval = reopenApproval(reopen, node, record)
     if (approval.counts) return { state: 'reopened', changed: [], lost: false, damaged: null, reopen, unproven: null }
     unproven ??= { at: reopen.at, why: approval.why }
   }
@@ -160,18 +160,29 @@ const shown = (text) => {
 }
 
 /**
- * Whether the reopen recorded on `node` counts: `approvedByPerson()`, and the
- * call the person approved is the reopen of this very node, with the reason
- * recorded with it, of the pass that stands for it now: by its commit, and
- * by its number counted over all the task's runs (`passNumber()`). The stamp
- * is only read off the graph file, so the transcript says which task the
- * person agreed to reopen, why, on which commit it had passed and as which
- * pass: a reopen approved for one pass, copied onto a later one, does not
- * count, even when the later one is on the same commit.
+ * Whether the reopen recorded on `node` of the graph `record` counts:
+ * `approvedByPerson()`, and the call the person approved is the reopen of a
+ * task of this very graph, by the body of work it is filed under
+ * (`graphName()`) and the revision it was declared at
+ * (`declaredRevision()`), of this very node, with the reason recorded with
+ * it, of the pass that stands for it now: by its commit, and by its number
+ * counted over all the task's runs (`passNumber()`). The stamp is only read
+ * off the graph file, so the transcript says in which graph the person
+ * agreed to reopen which task, why, on which commit it had passed and as
+ * which pass: a reopen approved for one pass, copied onto a later one, does
+ * not count, even when the later one is on the same commit, nor copied onto
+ * the task in another graph, or in a later graph of the same body of work,
+ * where its passes are counted from 1 again.
  */
-function reopenApproval(reopen, node) {
+function reopenApproval(reopen, node, record) {
   const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
   if (!approval.counts) return approval
+  const graph = approval.input?.graph
+  const name = graphName(record)
+  if (graph !== name) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${typeof graph === 'string' && graph.trim() ? `a task of the graph filed under ${quoted(shown(graph))}` : 'a task of no graph named by what it is filed under'}, not of the one filed under ${quoted(name)}` }
+  const revision = approval.input?.revision
+  const declared = declaredRevision(record)
+  if (revision !== declared) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened a task of the graph filed under ${quoted(name)} ${Number.isInteger(revision) ? `as declared at revision ${revision}` : 'with no revision named'}, not as declared at revision ${declared}, which is this one` }
   const asked = approval.input?.node
   if (asked !== node.issue) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${Number.isInteger(asked) ? `#${asked}` : 'no task'}, not #${node.issue}` }
   const reason = typeof approval.input?.reason === 'string' ? oneLine(approval.input.reason) : null
@@ -217,14 +228,14 @@ function unclosedOf(record) {
   return approval.counts ? null : { at: record.closed.at, why: approval.why }
 }
 
-/** The state of `node` now, as `liveStatus()` reads it. */
-export const liveState = (node, root) => liveStatus(node, root).state
+/** The state of `node` of the graph `record` now, as `liveStatus()` reads it. */
+export const liveState = (record, node, root) => liveStatus(record, node, root).state
 
 /** Whether a node in `state` has passed and was not reopened, whether or not its files changed since: its label and its files are then as it passed. */
 export const hasPassed = (state) => state === 'passed' || state === 'needs_review'
 
 /** `graphView()` with every node as it is now, in the repository of the checkout `root`. */
-export const liveView = (record, root) => ({ ...graphView(record, (node) => liveStatus(node, root)), unclosed: unclosedOf(record) })
+export const liveView = (record, root) => ({ ...graphView(record, (node) => liveStatus(record, node, root)), unclosed: unclosedOf(record) })
 
 /**
  * `path` as the file system names it, with every link on the way resolved:
@@ -294,7 +305,7 @@ export function ownersOf(home, path, cache = new Map()) {
   const owners = []
   for (const { record } of known.graphs) {
     for (const node of record.nodes) {
-      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.unreadable ? null : known.issue === node.issue, unreadable: known.unreadable })
+      if (inFiles(node.files, posix)) owners.push({ record, node, ...liveStatus(record, node, known.ctx.root), pass: standingPass(node), file: posix, ctx: known.ctx, ownCheckout: known.unreadable ? null : known.issue === node.issue, unreadable: known.unreadable })
     }
   }
   return owners

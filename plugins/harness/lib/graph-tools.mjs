@@ -341,7 +341,7 @@ function failFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
-  const state = liveState(node, where.ctx.root)
+  const state = liveState(where.record, node, where.ctx.root)
   if (state === 'waiting') refuse(`has not started, so it cannot fail: only a running task fails`)
   if (hasPassed(state)) refuse(`passed on commit ${short(standingPass(node).commit)}, so it cannot fail: only a person reopens it, with the ${REOPEN_TOOL} tool, which is held for their approval`)
   if (state === 'failed') refuse(`failed already, at ${lastRun(node).failed.at}: start it again with the ${START_TOOL} tool`)
@@ -429,7 +429,7 @@ function labelFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`${name} ${why}. Nothing was recorded. ${DECLARED_IS_DATA}`)
   }
-  if (hasPassed(liveState(node, where.ctx.root))) refuse(`passed on commit ${short(standingPass(node).commit)}, so its label stays as it passed`)
+  if (hasPassed(liveState(where.record, node, where.ctx.root))) refuse(`passed on commit ${short(standingPass(node).commit)}, so its label stays as it passed`)
   if (label === node.label) return { text: `${name} is labelled ${label} already: nothing changed. ${DECLARED_IS_DATA}`, isError: false }
   if (!asStrict(node.label, label)) refuse(`is labelled ${node.label}, which requires ${listed(requiredBy(node.label))}, and ${label} requires ${listed(requiredBy(label))}: a label is only made stricter`)
   write(where, 'label', (record, now) => {
@@ -453,7 +453,7 @@ function reviewFor(caller, args) {
   const refuse = (why) => {
     throw new Refusal(`The second opinion on ${name} is refused: ${why}. ${nothing} ${DECLARED_IS_DATA}`)
   }
-  const state = liveState(node, where.ctx.root)
+  const state = liveState(where.record, node, where.ctx.root)
   if (state === 'waiting') refuse('it has not started')
   if (state === 'passed') refuse(`it passed on commit ${short(standingPass(node).commit)}, and nothing it owns changed since`)
   if (state === 'failed') refuse(`it failed, and a second opinion is given on a task that is running`)
@@ -481,7 +481,7 @@ function passFor(caller, args) {
   const where = openGraph(caller, 'pass')
   const node = nodeFor(where, args.node, 'pass')
   const name = nodeLabel(node)
-  const state = liveState(node, where.ctx.root)
+  const state = liveState(where.record, node, where.ctx.root)
   // A refusal by a gate of the task's label names the lessons behind that gate (#15).
   const refuse = (why, gate = null) => {
     throw new Refusal(`${name} cannot pass: ${why}.${gate ? lessonsSaid(gate) : ''} Nothing was recorded. ${DECLARED_IS_DATA}`)
