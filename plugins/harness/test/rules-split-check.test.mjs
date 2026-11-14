@@ -1,0 +1,169 @@
+/**
+ * #12 · [Task] The global rules load as a short map, with detail on demand:
+ * every session starts with a short guide holding the rules that apply to
+ * every message, and the harness loads the rest when the work calls for it.
+ *
+ * How to test, step 4 (negative): every rule in today's rules file appears
+ * in exactly one place after the split, and the only changed words are the
+ * "above" / "below" references, each now naming the rule's file. The check
+ * is `scripts/rules-split-check.mjs`; these tests run it on made-up rule
+ * files, a faithful split and splits that each lose or change something.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
+
+const CHECK = join(PLUGIN_ROOT, 'scripts', 'rules-split-check.mjs')
+
+const QUILL = '- Call me by the made-up name **Quill** (FIXTURE-SPLIT-0001).'
+const RULE_A = (ref) => `- **FIXTURE RULE A — commits.** Commit in small steps. The push rule ${ref} says when to push.`
+const RULE_B = '- **FIXTURE RULE B — pushing.** Push only at the end of the work.'
+const PART_ONE = ['  **Sub-heading one.** The first part of rule B.', '  - a sub-bullet of part one, made up for the test'].join('\n')
+const PART_TWO = '  **Sub-heading two.** The second part of rule B, which goes to a file of its own.'
+const RULE_C = (ref) => `- **FIXTURE RULE C — tone.** Plain words, as rule A ${ref} says.`
+const RULE_D = '- **FIXTURE RULE D — removed.** A made-up rule that a made-up ruling removed.'
+const RULE_E = '- **FIXTURE RULE E — docs folder.** A made-up rule for one folder only.'
+const IMPORT = '@OTHER.md'
+
+const SOURCE = [QUILL, RULE_A('below'), '', [RULE_B, '', PART_ONE, '', PART_TWO].join('\n'), RULE_C('above'), RULE_D, RULE_E, IMPORT, ''].join('\n')
+
+const dedent = (block) => {
+  const lines = block.split('\n')
+  const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => line.length - line.trimStart().length))
+  return lines.map((line) => line.slice(indent)).join('\n')
+}
+const sha = (text) => createHash('sha256').update(text).digest('hex')
+const front = (lines, body) => `---\n${lines.join('\n')}\n---\n${body}\n`
+
+/** The faithful split of SOURCE, as files under the staging folder. */
+const faithful = () => ({
+  'CLAUDE.md': [QUILL, RULE_C('in `~/.claude/rules-detail/commits.md`'), IMPORT, ''].join('\n'),
+  'rules-detail/commits.md': front(['topic: commits', 'title: Commits', 'commands: [git commit]', 'prompts: [commit*]'], RULE_A('in `~/.claude/rules-detail/pushing.md`')),
+  'rules-detail/pushing.md': front(['topic: pushing', 'commands:', '  - git push'], `${RULE_B}\n\n${PART_ONE}`),
+  'rules-detail/pushing-two.md': front(['topic: pushing-two', 'prompts: [push*]'], dedent(PART_TWO)),
+  'rules/docs.md': front(['paths:', '  - "docs/**"'], RULE_E),
+  'ruled-removed.json': `${JSON.stringify([{ sha256: sha(RULE_D), ruling: 'made-up ruling: rule D is removed, with no copy anywhere' }], null, 2)}\n`,
+})
+
+/** Write `source` and the staged `files`, run the check on them, and return its exit status and output. */
+function check(t, files, { source = SOURCE, args = ['--expect-references', '2'] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-split-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'CLAUDE.md'), source)
+  for (const [path, text] of Object.entries(files)) {
+    if (text === null) continue
+    mkdirSync(dirname(join(dir, 'staged', path)), { recursive: true })
+    writeFileSync(join(dir, 'staged', path), text)
+  }
+  const run = spawnSync(process.execPath, [CHECK, '--source', join(dir, 'CLAUDE.md'), '--staged', join(dir, 'staged'), ...args], { encoding: 'utf8' })
+  return { status: run.status, out: `${run.stdout}${run.stderr}` }
+}
+
+/** The faithful split with `change` applied to the text of the file at `path`. */
+const edited = (path, change) => {
+  const files = faithful()
+  files[path] = change(files[path])
+  return files
+}
+
+test('a faithful split passes, and the check shows each reference that changed, the ruled removals and the size of each file', (t) => {
+  const { status, out } = check(t, faithful())
+  assert.equal(status, 0, out)
+  assert.match(out, /Result: PASS/)
+  assert.match(out, /Reference changes: 2 \(expected 2\)/)
+  assert.match(out, /- below/)
+  assert.match(out, /\+ in `~\/\.claude\/rules-detail\/pushing\.md`/)
+  assert.match(out, /- above/)
+  assert.match(out, /\+ in `~\/\.claude\/rules-detail\/commits\.md`/)
+  assert.match(out, /Ruled removed, in no staged file: 1/)
+  assert.match(out, /made-up ruling: rule D is removed/)
+  assert.match(out, /rules-detail\/commits\.md\s+topic commits/)
+  assert.match(out, /of 10,000/, 'the size of the answer each topic is handed over in')
+  assert.match(out, /rules\/docs\.md\s+paths docs\/\*\*/)
+})
+
+test('a split that drops a rule, changes a word, or holds a rule twice or one the source does not have fails, saying which', (t) => {
+  const dropped = check(t, edited('CLAUDE.md', (text) => text.replace(`${RULE_C('in `~/.claude/rules-detail/commits.md`')}\n`, '')))
+  assert.equal(dropped.status, 1, dropped.out)
+  assert.match(dropped.out, /Result: FAIL/)
+  assert.match(dropped.out, /in no staged file[^\n]*\n[^\n]*FIXTURE RULE C/)
+
+  const changed = check(t, edited('rules-detail/commits.md', (text) => text.replace('small steps', 'big steps')))
+  assert.equal(changed.status, 1, changed.out)
+  assert.match(changed.out, /- small/)
+  assert.match(changed.out, /\+ big/)
+  assert.match(changed.out, /not a reference change/)
+
+  const twice = check(t, edited('CLAUDE.md', (text) => text.replace(IMPORT, `${RULE_E}\n${IMPORT}`)))
+  assert.equal(twice.status, 1, twice.out)
+  assert.match(twice.out, /in 2 staged places[^\n]*\n[^\n]*FIXTURE RULE E/)
+
+  const added = check(t, edited('CLAUDE.md', (text) => text.replace(IMPORT, `- **FIXTURE RULE Z — new.** A rule no source holds.\n${IMPORT}`)))
+  assert.equal(added.status, 1, added.out)
+  assert.match(added.out, /not in the source[^\n]*\n[^\n]*FIXTURE RULE Z/)
+
+  const spaced = check(t, edited('rules/docs.md', (text) => text.replace('for one folder', 'for  one folder')))
+  assert.equal(spaced.status, 1, spaced.out)
+  assert.match(spaced.out, /differs only in its spacing/)
+})
+
+test('a reference that drops a word, names a file the split does not have, or a count of references that is not the one expected, fails', (t) => {
+  const lostWord = check(t, edited('CLAUDE.md', (text) => text.replace('as rule A in `~/.claude/rules-detail/commits.md` says', 'as rule in `~/.claude/rules-detail/commits.md` says')))
+  assert.equal(lostWord.status, 1, lostWord.out)
+  assert.match(lostWord.out, /- A/)
+  assert.match(lostWord.out, /not a reference change/)
+
+  const nowhere = check(t, edited('CLAUDE.md', (text) => text.replace('rules-detail/commits.md', 'rules-detail/nowhere.md')))
+  assert.equal(nowhere.status, 1, nowhere.out)
+  assert.match(nowhere.out, /`~\/\.claude\/rules-detail\/nowhere\.md` names no staged file/)
+
+  const counted = check(t, faithful(), { args: ['--expect-references', '8'] })
+  assert.equal(counted.status, 1, counted.out)
+  assert.match(counted.out, /Reference changes: 2 \(expected 8\)/)
+})
+
+test('a rule the ruling removed that is still staged, or a ruled removal that matches nothing in the source, fails', (t) => {
+  const kept = check(t, edited('CLAUDE.md', (text) => text.replace(IMPORT, `${RULE_D}\n${IMPORT}`)))
+  assert.equal(kept.status, 1, kept.out)
+  assert.match(kept.out, /ruled removed, and still staged/)
+
+  const orphan = check(t, edited('ruled-removed.json', () => JSON.stringify([{ sha256: sha(RULE_D), ruling: 'made-up' }, { sha256: sha('- a rule that is nowhere'), ruling: 'made-up' }])))
+  assert.equal(orphan.status, 1, orphan.out)
+  assert.match(orphan.out, /matches no block of the source/)
+
+  const notDeclared = check(t, { ...faithful(), 'ruled-removed.json': null })
+  assert.equal(notDeclared.status, 1, notDeclared.out)
+  assert.match(notDeclared.out, /in no staged file[^\n]*\n[^\n]*FIXTURE RULE D/, 'without the ruling, a removed rule is a dropped rule')
+})
+
+test('blocks out of their order, a detail file too long for one hook answer or one nothing calls for, and a path-scoped rule with no paths, fail', (t) => {
+  const swapped = check(t, edited('rules-detail/pushing.md', (text) => text.replace(`${RULE_B}\n\n${PART_ONE}`, `${PART_ONE}\n\n${RULE_B}`)))
+  assert.equal(swapped.status, 1, swapped.out)
+  assert.match(swapped.out, /out of the source's order/)
+
+  const long = `- **FIXTURE RULE L — long.** ${'A made-up sentence, here only for its length. '.repeat(215)}`
+  const source = SOURCE.replace(IMPORT, `${long}\n${IMPORT}`)
+  const tooLong = check(t, { ...faithful(), 'rules-detail/long.md': front(['topic: long', 'prompts: [long]'], long) }, { source })
+  assert.equal(tooLong.status, 1, tooLong.out)
+  assert.match(tooLong.out, /rules-detail\/long\.md is too long for one hook answer/)
+
+  const silent = check(t, edited('rules-detail/pushing-two.md', (text) => text.replace('prompts: [push*]\n', '')))
+  assert.equal(silent.status, 1, silent.out)
+  assert.match(silent.out, /rules-detail\/pushing-two\.md: nothing calls for it/)
+
+  const unscoped = check(t, edited('rules/docs.md', (text) => text.replace('paths:\n  - "docs/**"\n', 'description: x\n')))
+  assert.equal(unscoped.status, 1, unscoped.out)
+  assert.match(unscoped.out, /rules\/docs\.md has no paths/)
+
+  // What a detail file says it is must parse as the hook reads it.
+  const nameless = check(t, edited('rules-detail/commits.md', (text) => text.replace('topic: commits\n', '')))
+  assert.equal(nameless.status, 1, nameless.out)
+  assert.match(nameless.out, /rules-detail\/commits\.md: its frontmatter names no topic/)
+  assert.ok(readFileSync(CHECK, 'utf8').includes("from '../lib/topics.mjs'"), 'the size and the frontmatter are read by the hook\'s own code, not a copy of it')
+})
