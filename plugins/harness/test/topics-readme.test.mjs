@@ -80,3 +80,17 @@ test('the README tells a person that calls made at the same time each wait for t
   }
   assert.ok(!part.includes('as it is already marked handed over'), 'the part no longer says the other calls made at the same time run')
 })
+
+test('the README tells a person that a call of the same message as the held one waits for the rules even when the refusal is written before it', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### Rules on demand\n')
+  const next = harness.indexOf('\n### ', start + 1)
+  // Read as one line, as the README wraps its sentences.
+  const part = harness.slice(start, next === -1 ? undefined : next).replace(/\s+/g, ' ')
+
+  for (const needle of ['`message.id`', 'while the model is still writing']) {
+    assert.ok(part.includes(needle), `the part says ${needle}`)
+  }
+  assert.ok(!part.includes("runs only when that call's refusal is before it in the agent's own transcript:"), 'the part no longer says the order of the lines alone lets a call run')
+})
