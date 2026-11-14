@@ -61,8 +61,8 @@ function wrote(box, work, entry) {
   appendFileSync(work.path, `${JSON.stringify(line)}\n`)
 }
 
-/** The assistant line of the call in `payload`. */
-const callLine = (payload) => ({ type: 'assistant', message: { id: `msg_topics_counts_${payload.tool_use_id}`, type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: payload.tool_use_id, name: payload.tool_name, input: payload.tool_input, caller: { type: 'direct' } }], stop_reason: 'tool_use' } })
+/** The assistant line of the call in `payload`, in the message `message`: the calls of one message share its id. */
+const callLine = (payload, message = `msg_topics_counts_${payload.tool_use_id}`) => ({ type: 'assistant', message: { id: message, type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: payload.tool_use_id, name: payload.tool_name, input: payload.tool_input, caller: { type: 'direct' } }], stop_reason: 'tool_use' } })
 
 /** The result Claude Code writes for a call a `PreToolUse` hook denied with `reason`. */
 const refusalLine = (payload, reason) => {
@@ -134,6 +134,45 @@ test('a refusal by the topics hook is not a failed attempt for the retry limit a
   assert.equal(stop(box, builder).sentBack, null)
   assert.equal(roundsOf(box).length, 1, 'the repair is counted as the first round')
 
+  assert.deepEqual(roundsErrors(box), [])
+  assert.deepEqual(topicsErrors(box), [])
+})
+
+test('calls made at the same time and held back by the topics hook, the one with the rules and the one pointing to it, are not failed attempts and not repair rounds', (t) => {
+  const { box, builder, qa } = built(t)
+  qaFails(qa, FAILURES[0])
+  writeDetail(box, COMMITS)
+  assert.equal(beforeBash(box, builder, 'git status').denied, null)
+  const roundsBefore = roundsOf(box)
+
+  // Two calls of one message, each needing the rules about commits. Claude Code writes both before their hooks run.
+  const message = (commands, prefix) => {
+    const payloads = commands.map((command, index) => roundsCall(box, builder, 'Bash', { command, description: 'commit the fix' }, `${prefix}_${index + 1}`))
+    for (const payload of payloads) wrote(box, builder, callLine(payload, `msg_${prefix}`))
+    return payloads
+  }
+  const commands = ['git commit -am "fix the total"', 'git checkout -b feat/14-total']
+  const held = message(commands, 'toolu_topics_same')
+  const answers = held.map((payload) => {
+    assert.equal(retry(box, payload), null, 'the retry hook lets it through: it has never failed')
+    assert.equal(runRoundsHook(box, payload).denied, null, 'the rounds hook lets it through')
+    return runTopicsHook(box, payload)
+  })
+  assert.ok(answers[0].denied?.includes(COMMITS.body), 'the first is held back with the rules')
+  assert.ok(answers[1].denied, 'the second is held back too')
+  assert.ok(!answers[1].denied.includes(COMMITS.body), 'pointing to the first, without the rules')
+  held.forEach((payload, index) => wrote(box, builder, refusalLine(payload, answers[index].denied)))
+  // Claude Code makes no call and runs no hook after a refusal.
+
+  assert.deepEqual(retryCounts(box, builder.sessionId), {}, 'no failure is on record for either refused command')
+  assert.equal(stop(box, builder).sentBack, null, 'the turn can end')
+  assert.deepEqual(roundsOf(box), roundsBefore, 'and no round is counted')
+
+  for (const payload of message(commands, 'toolu_topics_same_again')) {
+    assert.equal(retry(box, payload), null)
+    assert.equal(runRoundsHook(box, payload).denied, null)
+    assert.equal(runTopicsHook(box, payload).answer, null, 'made again after the refusals, each runs')
+  }
   assert.deepEqual(roundsErrors(box), [])
   assert.deepEqual(topicsErrors(box), [])
 })
