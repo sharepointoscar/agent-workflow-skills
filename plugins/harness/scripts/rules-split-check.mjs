@@ -336,6 +336,42 @@ function main() {
     block.source = free
   }
 
+  // The references a person ruled: each the source's words and the staged words that replace them.
+  const referencesPath = join(staged, 'ruled-references.json')
+  let ruledReferences = []
+  let noReferencesFile = false
+  try {
+    ruledReferences = JSON.parse(readFileSync(referencesPath, 'utf8'))
+    if (!Array.isArray(ruledReferences)) throw new Error('it is not a list')
+  } catch (error) {
+    if (error.code === 'ENOENT') noReferencesFile = true
+    else problems.push(`ruled-references.json cannot be read: ${error.message}`)
+    ruledReferences = []
+  }
+  const occurrences = (text, words) => {
+    let n = 0
+    for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + words.length)) n++
+    return n
+  }
+  const ruled = ruledReferences.flatMap((ruling) => {
+    const { before, after } = ruling ?? {}
+    const shown = `${JSON.stringify(before)} → ${JSON.stringify(after)} (${ruling?.ruling ?? 'no ruling given'})`
+    if (typeof before !== 'string' || before === '' || typeof after !== 'string' || after === '' || before === after) {
+      problems.push(`A ruled reference must give the source's words as "before" and the different staged words as "after": ${shown}`)
+      return []
+    }
+    const places = sourceBlocks.flatMap((block) => Array(occurrences(block.text, before)).fill(block))
+    if (places.length === 0) {
+      problems.push(`A ruled reference matches no place in the source: ${shown}`)
+      return []
+    }
+    if (places.length > 1) {
+      problems.push(`A ruled reference matches ${places.length} places in the source, so which it rules cannot be told: ${shown}`)
+      return []
+    }
+    return [{ before, after, ruling: String(ruling.ruling ?? ''), shown, block: places[0], settled: false }]
+  })
+
   // Blocks that changed: each paired with the source block most like it.
   const unplacedSource = sourceBlocks.filter((block) => block.places.length === 0 && block.removed === null)
   const unplacedStaged = stagedBlocks.filter((block) => block.source === null)
@@ -353,6 +389,9 @@ function main() {
     t.changed = true
     const where = `source line ${s.line}, ${t.file}:${t.line}`
     const changes = diff(tokensOf(s.text), tokensOf(t.text))
+    // The rulings for this block: settled here, whatever is found, so a block already reported is not reported twice.
+    const rulings = ruled.filter((ruling) => ruling.block === s)
+    for (const ruling of rulings) ruling.settled = true
     if (changes.length === 0) {
       problems.push(`A block differs only in its spacing (${where}):\n      ${snippet(t.text)}`)
       continue
@@ -372,8 +411,21 @@ function main() {
       problems.push(`A block changed, and it is not a reference change (${where}): ${why.join('; ')}\n${shown}`)
       continue
     }
-    references.push({ where, shown, refs, line: s.line })
+    // Only a change a person ruled is a reference: the block with its rulings applied must be the staged block.
+    let ruledText = s.text
+    for (const ruling of rulings) ruledText = ruledText.replace(ruling.before, () => ruling.after)
+    if (ruledText !== t.text) {
+      const hint = noReferencesFile
+        ? ': there is no ruled-references.json in the staged folder, where each reference a person ruled is listed'
+        : rulings.length === 0
+          ? ': no ruling in ruled-references.json is for this block'
+          : `: with the ${rulings.length === 1 ? 'ruling' : `${rulings.length} rulings`} for this block applied, it still differs`
+      problems.push(`A block changed by words no ruled reference explains (${where})${hint}\n${shown}`)
+      continue
+    }
+    references.push({ where, shown, refs, line: s.line, rulings: rulings.map((ruling) => ruling.ruling) })
   }
+  for (const ruling of ruled) if (!ruling.settled) problems.push(`A ruled reference is not in the split: ${ruling.shown}`)
 
   for (const block of sourceBlocks) {
     if (block.removed !== null && block.places.length > 0) problems.push(`A block is ruled removed, and still staged (source line ${block.line}; staged ${block.places.map((p) => `${p.file}:${p.line}`).join(', ')}):\n      ${snippet(block.text)}`)
@@ -415,7 +467,7 @@ function main() {
   say()
   say(`Reference changes: ${total}${expected === null ? '' : ` (expected ${expected})`}`)
   references.sort((p, q) => p.line - q.line)
-  references.forEach((ref, k) => say(`  ${k + 1}. ${ref.where}${ref.refs > 1 ? `, ${ref.refs} references` : ''}\n${ref.shown}`))
+  references.forEach((ref, k) => say(`  ${k + 1}. ${ref.where}${ref.refs > 1 ? `, ${ref.refs} references` : ''}\n${ref.shown}${ref.rulings.map((ruling) => `\n      ruling: ${ruling}`).join('')}`))
   say()
   const placed = sourceBlocks.filter((block) => block.places.length === 1 && block.removed === null).length
   say(`Source blocks in exactly one staged file: ${placed} of ${sourceBlocks.length - removed.length} (the other ${removed.length} ruled removed)`)
