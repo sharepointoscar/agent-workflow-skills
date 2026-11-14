@@ -12,9 +12,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BUILDER, callGraph, graphFile, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { BUILDER, callGraph, graphFile, node, readGraphFile, reVerify, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
 /** The graph of `repo`'s branch with the one task `issue`, called `name`, passed in its own worktree. */
@@ -53,4 +53,40 @@ test('a person can trust that approving the close of a graph in one repository c
     assert.match(shown, /#33 · "The cart is shown": passed/)
     assert.ok(editCart().denied, 'a close approved in another repository does not end this one\'s freeze')
   }
+})
+
+test('a person can trust that approving a reopen reopens the pass they saw alone, wherever a script puts the later pass: the approved reopen of a first pass, with the second pass moved into the run that holds the approval, leaves the task passed and frozen, and show says why', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/6-shop')
+  const w13 = passedIn(box, repo, 13, 'total')
+  const first = readGraphFile(box, 'shop', '6').nodes[0].runs[0].passes[0].commit
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: 'The total must round to whole cents', commit: first })
+  assert.equal(reopened.isError, false, reopened.text)
+  assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false)
+  // A person changes the code and commits, so the second pass is on a commit of its own.
+  mkdirSync(join(w13, 'src/total'), { recursive: true })
+  writeFileSync(join(w13, 'src/total/index.mjs'), 'export const total = (cents) => Math.round(cents)\n')
+  box.git(w13, 'add', 'src/total/index.mjs')
+  box.git(w13, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'the total rounds to whole cents')
+  const second = box.git(w13, 'rev-parse', 'HEAD')
+  reVerify(box, w13, 'total')
+  assert.equal(callGraph(box, repo, 'pass', { node: 13 }).isError, false)
+  const editTotal = () => tryEdit(box, { sessionId: BUILDER, cwd: w13, tool: 'Edit', path: join(w13, 'src/total/index.mjs') })
+  assert.ok(editTotal().denied, 'its second pass freezes it')
+
+  // A script moves the second pass into the first run, which holds the approved reopen, and drops the second run.
+  const graph = readGraphFile(box, 'shop', '6')
+  const [run, later] = graph.nodes[0].runs
+  assert.equal(later.passes[0].commit, second)
+  run.passes.push(...later.passes)
+  graph.nodes[0].runs = [run]
+  writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(graph, null, 2))
+
+  const shown = callGraph(box, repo, 'show', {}).text
+  assert.match(shown, /#13 · "The total is shown": passed\n/, shown)
+  assert.ok(shown.includes(`it does not count: the tool call ${reopened.toolUseId} a person approved reopened its pass on commit ${first.slice(0, 7)}, not the pass on commit ${second.slice(0, 7)} that stands for it now`), shown)
+  assert.ok(editTotal().denied, 'a reopen approved for its first pass does not reopen its second')
+  const start = callGraph(box, repo, 'start', { node: 13 })
+  assert.equal(start.isError, true, start.text)
+  assert.match(start.text, new RegExp(`passed on commit ${second.slice(0, 7)}, so it does not run again`))
 })
