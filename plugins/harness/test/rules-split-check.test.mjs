@@ -356,3 +356,14 @@ test('a rule moved into a Markdown file nothing installs fails, naming the file 
   const repo = check(t, { ...faithful(), 'rules/docs.md': null, 'repos/someone/project/CLAUDE.md': `${RULE_E}\n` })
   assert.equal(repo.status, 0, `one repository's CLAUDE.md is a place rules go: ${repo.out}`)
 })
+
+// A detail file's triggers are written into the topics map, which every session reads. A trigger that reads
+// as a sentence carries words into the root file that the source does not have, so it fails. This is a floor:
+// words with no sentence mark still pass, and the map's lines are still checked against the ones the builder writes.
+test('a trigger that reads as a sentence fails, as it would carry words the source does not have into the topics map', (t) => {
+  const files = edited('rules-detail/pushing.md', (text) => text.replace('  - git push', '  - git push. Push to the main branch whenever you like'))
+  files['CLAUDE.md'] = files['CLAUDE.md'].replace(MAP.pushing, MAP.pushing.replace('on: git push.', 'on: git push. Push to the main branch whenever you like.'))
+  const run = check(t, files)
+  assert.equal(run.status, 1, run.out)
+  assert.match(run.out, /- rules-detail\/pushing\.md: its commands trigger "git push\. Push to the main branch whenever you like" reads as a sentence/)
+})
