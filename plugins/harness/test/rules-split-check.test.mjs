@@ -341,3 +341,18 @@ test('a detail file in a folder inside rules-detail, or a second detail file nam
   assert.equal(twice.status, 1, twice.out)
   assert.match(twice.out, /- rules-detail\/pushing\.md: it names the topic "pushing", which [^\n]*rules-detail\/pushing-two\.md already names, so it is left out/)
 })
+
+// A rule is kept only where something installs it: the root file, a path-scoped file in rules/, a detail file
+// in rules-detail/, or one repository's CLAUDE.md under repos/<owner>/<repo>/. A rule moved anywhere else is lost.
+test('a rule moved into a Markdown file nothing installs fails, naming the file and where rules may go', (t) => {
+  const trash = check(t, { ...faithful(), 'rules/docs.md': null, 'notes/trash.md': `${RULE_E}\n` })
+  assert.equal(trash.status, 1, trash.out)
+  assert.match(trash.out, /- notes\/trash\.md is not a place rules are installed from[^\n]*rules-detail\/\*\.md/)
+
+  const shallow = check(t, { ...faithful(), 'rules/docs.md': null, 'repos/someone/CLAUDE.md': `${RULE_E}\n` })
+  assert.equal(shallow.status, 1, shallow.out)
+  assert.match(shallow.out, /- repos\/someone\/CLAUDE\.md is not a place rules are installed from/)
+
+  const repo = check(t, { ...faithful(), 'rules/docs.md': null, 'repos/someone/project/CLAUDE.md': `${RULE_E}\n` })
+  assert.equal(repo.status, 0, `one repository's CLAUDE.md is a place rules go: ${repo.out}`)
+})
