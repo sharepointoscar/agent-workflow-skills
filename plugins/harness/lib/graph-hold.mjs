@@ -12,33 +12,44 @@
 
 import { DECLARED_IS_DATA, quoted } from './check.mjs'
 import { HELD, TO_AN_AGENT, commandInto, fileToolInto, shown } from './check-hold.mjs'
-import { afterPass, graphDir, nodeLabel, short, standingPass } from './graph.mjs'
+import { afterPass, graphDir, graphName, nodeLabel, short, standingPass } from './graph.mjs'
 import { harnessHome, tildify } from './home.mjs'
 
-/** What a person reads at the prompt of a call that reopens `node` of the graph `label` in `repo`, which stands at `at` (`liveStatus()`), with the reason `reason`. */
+/**
+ * What a person reads at the prompt of a call that reopens `node` of the
+ * graph `label` in `repo`, which stands at `at` (`liveStatus()`), with the
+ * reason `reason`. The call names the commit of its standing pass, which is
+ * shown in full: the hook holds no reopen that names another.
+ */
 export function heldReopen(node, at, reason, label, repo) {
   const pass = standingPass(node)
   const since = at.state === 'needs_review' ? ` Since then, ${afterPass(pass, at)}.` : ''
   return [
     HELD,
-    `An agent asks you to reopen ${nodeLabel(node)} of the task graph of ${label} in ${repo}. It passed its check on commit ${short(pass.commit)} (${pass.at}), so its files are frozen and it does not run again.${since}`,
+    `An agent asks you to reopen ${nodeLabel(node)} of the task graph of ${label} in ${repo}. It passed its check on commit ${pass.commit} (${pass.at}), so its files are frozen and it does not run again.${since}`,
     [DECLARED_IS_DATA, `The reason it is to run again with: ${quoted(reason)}`].join('\n'),
-    `Approve and it is reopened: its files are no longer frozen, and it can start again, with that reason. Its pass on ${short(pass.commit)} is kept in the file. Decline, or leave it unanswered in a run with nobody there, and it stays passed.`,
+    `Approve and it is reopened: its files are no longer frozen, and it can start again, with that reason. Its pass on ${short(pass.commit)} is kept in the file. Your approval counts for its pass on commit ${short(pass.commit)} alone: once it passes on another commit, only another approval reopens it. Decline, or leave it unanswered in a run with nobody there, and it stays passed.`,
     TO_AN_AGENT,
   ].join('\n\n')
 }
 
-/** What a person reads at the prompt of a call that closes the graph `record`, named `label`, whose tasks stand as `view` says (`liveView()`). */
+/**
+ * What a person reads at the prompt of a call that closes the graph
+ * `record`, named `label`, whose tasks stand as `view` says (`liveView()`).
+ * The call names the body of work the graph is filed under (`graphName()`),
+ * which is shown: the hook holds no close that names another.
+ */
 export function heldClose(record, view, label) {
+  const name = quoted(graphName(record))
   const tasks = view.nodes.map(({ node, state }) => {
     const pass = standingPass(node)
     return `${nodeLabel(node)}: ${state}${pass && state !== 'running' && state !== 'failed' && state !== 'reopened' ? `, on commit ${short(pass.commit)}` : ''}`
   })
   return [
     HELD,
-    `An agent asks you to close the task graph of ${label} in ${record.repo}: the body of work is done. Once it is closed, its tasks refuse no edit, the tasks that passed included, and a new graph can be declared for the task.`,
+    `An agent asks you to close the task graph of ${label} in ${record.repo}, filed under ${name}: the body of work is done. Once it is closed, its tasks refuse no edit, the tasks that passed included, and a new graph can be declared for the task.`,
     [DECLARED_IS_DATA, 'Its tasks as they stand:', ...tasks].join('\n'),
-    'Approve and the graph is closed, recorded with this session and the time; what it recorded is kept in the file. Decline, or leave it unanswered in a run with nobody there, and it stays open.',
+    `Approve and the graph is closed, recorded with this session and the time; what it recorded is kept in the file. Your approval counts for the graph filed under ${name} alone. Decline, or leave it unanswered in a run with nobody there, and it stays open.`,
     TO_AN_AGENT,
   ].join('\n\n')
 }

@@ -8,7 +8,7 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, graphLabel, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
+import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, SHOW_TOOL, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, graphLabel, graphName, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
 import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
@@ -117,21 +117,29 @@ export const GRAPH_TOOLS = [
   },
   {
     name: 'reopen',
-    description: 'Ask a person to reopen a task of the task graph that passed, so that it runs again. The call is held for their approval at the prompt, and the reopen counts only once the transcript shows a person approved that one call: its files are then no longer frozen, and it starts again, with the reason given. The pass it had is kept.',
+    description: 'Ask a person to reopen a task of the task graph that passed, so that it runs again. The call names the task, the reason and the commit it passed on, and is held for their approval at the prompt. The reopen counts only once the transcript shows a person approved that one call, for that task, that reason and that commit: its files are then no longer frozen, and it starts again, with the reason given. The pass it had is kept.',
     inputSchema: {
       type: 'object',
       properties: {
         node: issue('The issue number of the task to reopen, as the graph names it.'),
         reason: text(`What the task is to do differently when it runs again, on one line of at most ${FEEDBACK_MAX} characters. The person reads it before they approve.`),
+        commit: text('The commit of the pass to reopen: the one the task passed on, in full, as the show tool names it. The person reads it before they approve, and the reopen counts for that pass alone.'),
       },
-      required: ['node', 'reason'],
+      required: ['node', 'reason', 'commit'],
       additionalProperties: false,
     },
   },
   {
     name: 'close',
-    description: 'Ask a person to close the task graph of this body of work, once the work is done. The call is held for their approval at the prompt, and the close counts only once the transcript shows a person approved that one call: its tasks then refuse no edit, and a new graph can be declared for the task. What the graph recorded is kept.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Ask a person to close the task graph of this body of work, once the work is done. The call names the body of work the graph is filed under, and is held for their approval at the prompt. The close counts only once the transcript shows a person approved that one call, for that graph: its tasks then refuse no edit, and a new graph can be declared for the task. What the graph recorded is kept.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graph: text('The body of work the task graph is filed under, as the first line of the show tool names it: <repository>#<issue>, such as github.com/acme/shop#6, or <repository>@<task> for work with no issue. The person reads it before they approve, and the close counts for that graph alone.'),
+      },
+      required: ['graph'],
+      additionalProperties: false,
+    },
   },
 ]
 
@@ -146,6 +154,8 @@ const EVIDENCE_SHOWN = 160
 const sentence = (words) => words.charAt(0).toUpperCase() + words.slice(1)
 const typeOf = (value) => (value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'object' ? 'an object' : typeof value === 'string' ? 'text' : `a ${typeof value}`)
 const named = (words) => (words.length > 80 ? `${words.slice(0, 79)}…` : words)
+/** An argument as a refusal names it: text quoted on one line, anything else by its type. */
+const given = (value) => (typeof value === 'string' ? quoted(named(oneLine(value))) : typeOf(value))
 
 /** A call the tool refuses: the text says why and what to send instead. */
 export class Refusal extends Error {}
@@ -522,6 +532,8 @@ function reopenFor(caller, args) {
   if (at.state === 'reopened') refuse(`is reopened already, at ${at.reopen.at}: start it with the ${START_TOOL} tool`)
   if (!hasPassed(at.state)) refuse(`has not passed, so there is nothing to reopen: it is ${at.state}`)
   const pass = standingPass(node)
+  // A reopen names the pass it reopens, so a person approves the reopen of that one pass; the hook does not hold one that names another.
+  if (args.commit !== pass.commit) refuse(`was not reopened: \`commit\` names ${given(args.commit)}, and it passed on commit ${pass.commit}. A reopen names the commit of the pass it reopens, in full, as the ${SHOW_TOOL} tool names it`)
   // Only the call the hook held at the prompt for this very task, reason and pass reopens it; a person approved what they read there.
   if (caller.held !== 'reopen' || caller.node !== node.issue || caller.reason !== reason || caller.commit !== pass.commit) {
     refuse(`was not reopened: a reopen is held for a person's approval at the prompt, and this call was not held there for this task, this reason and its pass on commit ${short(pass.commit)}. Call it again`)
@@ -533,14 +545,17 @@ function reopenFor(caller, args) {
   return { text: `${name} is reopened, once the transcript shows a person approved this call at the prompt: its files are no longer frozen, and it starts again with the ${START_TOOL} tool, with the reason ${quoted(reason)}. Its pass on commit ${short(pass.commit)} is kept. ${DECLARED_IS_DATA}`, isError: false }
 }
 
-function closeFor(caller) {
+function closeFor(caller, args) {
   const where = openGraph(caller, 'close')
+  const name = graphName(where.record)
+  // A close names the graph it closes, so a person approves the close of that one graph; the hook does not hold one that names another.
+  if (args.graph !== name) throw new Refusal(`The task graph of ${where.label} in ${where.ctx.name} was not closed: \`graph\` names ${given(args.graph)}, and this graph is filed under ${quoted(name)}. A close names the body of work its graph is filed under, as the first line of the ${SHOW_TOOL} tool names it. Nothing was closed.`)
   // Only the call the hook held at the prompt for this graph closes it.
   if (caller.held !== 'close' || caller.file !== where.file) {
     throw new Refusal(`The task graph of ${where.label} in ${where.ctx.name} was not closed: a close is held for a person's approval at the prompt, and this call was not held there for this graph. Call it again. Nothing was closed.`)
   }
   write(where, 'close', (record, now) => {
-    const close = { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null }
+    const close = { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null, graph: name }
     record.closes = [...(record.closes ?? []), close]
     record.closed = close
   })

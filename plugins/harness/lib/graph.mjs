@@ -29,7 +29,9 @@
  *
  * A person closes a graph when its body of work is done, held the same way:
  * its tasks then refuse nothing, and a new graph can be declared for the
- * task. Every close is kept, under `closes`; `closed` is the last.
+ * task. Every close is kept, under `closes`; `closed` is the last. A reopen
+ * names the commit of the pass it reopens, and a close the body of work the
+ * graph is filed under (`graphName()`).
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -83,6 +85,14 @@ export const nodeLabel = (node) => `#${node.issue} · ${quoted(node.title)}`
 
 /** How the graph of `record` is named: by the task it is filed under. */
 export const graphLabel = (record) => taskLabel({ task: record.task, issue: record.issue, branch: record.branch })
+
+/**
+ * The body of work the graph `record` is filed under, as the close tool
+ * takes it: its repository and its task, as a `HARNESS-TASK` line spells
+ * them, `<repository>#<issue>`, or `<repository>@<task>` for work with no
+ * issue. Two graphs of one repository, or of two repositories, never share it.
+ */
+export const graphName = (record) => `${record.repo}${Number.isInteger(record.issue) ? '#' : '@'}${record.task}`
 
 const NODE_KEYS = ['issue', 'title', 'files', 'label', 'depends_on']
 
@@ -425,15 +435,16 @@ export function afterPass(pass, { changed, lost, damaged = null }) {
 }
 
 /**
- * The graph as a person or an agent reads it: every task with its state, the
- * files it owns, its label and what that requires, what it depends on, then
- * what can start now and what waits. Every text an agent declared is quoted,
- * and said to be data.
+ * The graph as a person or an agent reads it: the body of work it is filed
+ * under, every task with its state, the commit its pass stands on, the files
+ * it owns, its label and what that requires, what it depends on, then what
+ * can start now and what waits. Every text an agent declared is quoted, and
+ * said to be data.
  */
 export function renderGraph(record, view) {
   const byIssue = new Map(record.nodes.map((node) => [node.issue, node]))
   const named = (issues) => listed(issues.map((issue) => nodeLabel(byIssue.get(issue))))
-  const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}.`, '']
+  const lines = [`Task graph of ${graphLabel(record)} in ${record.repo}: ${plural(record.nodes.length, 'task')}, declared ${record.declared.at}, filed under ${quoted(graphName(record))}.`, '']
   if (view.unclosed) lines.push(`Not closed: a close was recorded at ${view.unclosed.at}, and it does not count: ${view.unclosed.why}.`, '')
   for (const { node, state, changed, lost, damaged, reopen, unproven } of view.nodes) {
     const run = lastRun(node)
@@ -441,7 +452,8 @@ export function renderGraph(record, view) {
     lines.push(`${nodeLabel(node)}: ${state}`)
     if (state === 'running') lines.push(`  started ${run.started.at}${run.feedback ? `, again, with the feedback ${quoted(run.feedback)}` : ''}`)
     if (state === 'failed') lines.push(`  failed ${run.failed.at}, feedback ${quoted(run.failed.feedback)}`)
-    if (pass) lines.push(`  passed on commit ${short(pass.commit)}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
+    // In full: a reopen names the commit of the pass it reopens.
+    if (pass) lines.push(`  passed on commit ${pass.commit}, ${pass.at}${pass.clean ? ', with a clean tree' : ''}`)
     if (state === 'reopened') lines.push(`  reopened ${reopen.at}, by a person at the prompt, with the reason ${quoted(reopen.reason)}`)
     if (unproven) lines.push(`  a reopen was recorded at ${unproven.at}, and it does not count: ${unproven.why}`)
     if (state === 'needs_review') lines.push(`  ${afterPass(pass, { changed, lost, damaged })}: its check reruns before it passes again, with the ${PASS_TOOL} tool`)
