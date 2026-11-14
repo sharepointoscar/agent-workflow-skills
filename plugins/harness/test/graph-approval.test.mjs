@@ -54,13 +54,13 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
   assert.notEqual(elsewhere, commit, 'the commit of the checkout is not the one #13 passed on')
 
   for (const wrong of [elsewhere, commit.slice(0, 7)]) {
-    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: wrong })
+    const answer = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: wrong, pass: 1 })
     assert.equal(answer.held, null, `a reopen naming ${wrong} is not held for a person`)
     assert.equal(answer.isError, true, answer.text)
     assert.match(answer.text, new RegExp(`#13 · "The total is shown" was not reopened: \`commit\` names "${wrong}", and it passed on commit ${commit}\\.`))
     assert.match(answer.text, /Nothing was reopened\./)
   }
-  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON })
+  const unnamed = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, pass: 1 })
   assert.equal(unnamed.held, null, 'a reopen naming no commit is not held for a person')
   assert.equal(unnamed.isError, true, unnamed.text)
   assert.match(unnamed.text, /The reopen tool needs `commit`/)
@@ -85,7 +85,7 @@ test('a person is never asked to approve a reopen of a pass the task did not pas
 
 test('a person can trust that approving a reopen reopens the pass they saw alone: the approved reopen of a task\'s first pass, copied by a script onto its second pass, leaves it passed and frozen, and show says why', (t) => {
   const { box, repo, w13, commit: first } = passed(t)
-  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: first })
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit: first, pass: 1 })
   assert.equal(reopened.isError, false, reopened.text)
   assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false, 'the reopened task runs again')
   personWrites(w13, 'src/total/index.mjs', 'export const total = (cents) => Math.round(cents)\n')
