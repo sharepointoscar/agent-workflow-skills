@@ -11,8 +11,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox.mjs'
-import { AGENT, COMMITS, bashPayload, promptPayload, runTopicsHook, sessionStartPayload, topicsErrors, writeDetail } from './helpers/topics.mjs'
+import { AGENT, COMMITS, SESSION, bashPayload, promptPayload, runTopicsHook, sessionStartPayload, topicsErrors, writeDetail } from './helpers/topics.mjs'
 
 test('a topic already added is not added again, and after the conversation is compacted or cleared it is added again', (t) => {
   const box = sandbox(t)
@@ -79,4 +82,36 @@ test('a compaction or a clear of any agent of a session, sent with no agent_id a
     }
   }
   assert.deepEqual(topicsErrors(box), [])
+})
+
+test('a compaction removes only the records of the session: a file still being written and a lock beside them are left, and a session with no records has nothing to remove', (t) => {
+  const box = sandbox(t)
+  const repo = box.repo('shop', 'feat/12-topics')
+  writeDetail(box, COMMITS)
+
+  // Nothing is kept yet for any session: a compaction or a clear has nothing to do, and says nothing.
+  for (const source of ['compact', 'clear']) {
+    assert.equal(runTopicsHook(box, sessionStartPayload({ cwd: repo, source })).answer, null, `SessionStart (${source}) with no records at all says nothing`)
+  }
+  assert.ok(!existsSync(join(box.harnessHome, 'topics')), 'and makes no folder')
+  // Another session has records; this one has none.
+  assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m x', { sessionId: 'cccccccc-2222-4333-8444-555555555555' })).denied)
+  assert.equal(runTopicsHook(box, sessionStartPayload({ cwd: repo, source: 'compact' })).answer, null, 'a session with no folder of its own has nothing to remove')
+  assert.deepEqual(topicsErrors(box), [], 'and nothing goes wrong')
+
+  for (const options of [{}, { agentId: AGENT }]) {
+    assert.ok(runTopicsHook(box, bashPayload(repo, 'git commit -m y', options)).denied)
+    assert.equal(runTopicsHook(box, bashPayload(repo, 'git commit -m y', options)).answer, null)
+  }
+  const folder = join(box.harnessHome, 'topics', SESSION)
+  // What a writer leaves in the folder while it works: the file it renames into place, and the lock
+  // of a new subagent's first record, taken by a process still running (this one) before the record exists.
+  const writing = `main.json.${process.pid + 1}.tmp`
+  writeFileSync(join(folder, writing), '{"version":1,"added":[],"held":[],"unfound":[],"reported":[]}\n')
+  const lock = 'agent-a9898989898989898.json.lock'
+  mkdirSync(join(folder, lock))
+  writeFileSync(join(folder, lock, `owner-${process.pid}-0123456789ab`), `${JSON.stringify({ pid: process.pid, host: hostname(), taken_at: new Date().toISOString() })}\n`)
+  assert.equal(runTopicsHook(box, sessionStartPayload({ cwd: repo, source: 'compact' })).answer, null)
+  assert.deepEqual(readdirSync(folder).sort(), [lock, writing].sort(), 'the records are removed, and the file being written and the lock are left as they are')
+  assert.deepEqual(topicsErrors(box), [], 'neither is read as a record')
 })
