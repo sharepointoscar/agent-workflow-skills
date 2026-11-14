@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
-import { HOLD_LEAD, PROMPT_LEAD, TOPICS_MAP_BEGIN, TOPICS_MAP_END, topicsMapLine } from '../lib/topics.mjs'
+import { HOLD_LEAD, NOT_FOUND_LEAD, PROMPT_LEAD, SAME_TIME_LEAD, TOPICS_MAP_BEGIN, TOPICS_MAP_END, topicsMapLine } from '../lib/topics.mjs'
 
 test('the README tells a person how the rules come on demand: the detail files, what calls for each, the one-time hold, when they come again, the size limit and the split check', () => {
   const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
@@ -64,4 +64,19 @@ test('the README tells a person that the root file names every topic in one map,
     assert.ok(part.includes(needle), `the part says the split check takes ${needle}`)
   }
   assert.ok(part.includes('`gh pr merge`'), 'the part says a first merge can be held back once for each topic that names it')
+})
+
+test('the README tells a person that calls made at the same time each wait for the rules, what a call the hook cannot find yet is answered, and that a compaction of any agent hands every agent of the session its topics again', () => {
+  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
+  const start = harness.indexOf('\n### Rules on demand\n')
+  const next = harness.indexOf('\n### ', start + 1)
+  const part = harness.slice(start, next === -1 ? undefined : next)
+
+  assert.ok(part.includes(SAME_TIME_LEAD), 'what a call made at the same time as the held one reads is quoted exactly')
+  assert.ok(part.includes(NOT_FOUND_LEAD), 'and what a call the hook cannot find in the transcript yet reads')
+  for (const needle of ['subagents/agent-<id>.jsonl', '3 seconds', 'no transcript', 'every agent of the session', 'carries no agent id']) {
+    assert.ok(part.includes(needle), `the part says ${needle}`)
+  }
+  assert.ok(!part.includes('as it is already marked handed over'), 'the part no longer says the other calls made at the same time run')
 })
