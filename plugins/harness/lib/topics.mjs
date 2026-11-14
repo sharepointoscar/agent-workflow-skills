@@ -152,6 +152,39 @@ export function parseDetail(text) {
   return { topic, title, body, ...lists, warnings }
 }
 
+/* ---- The topics map ---- */
+
+/** The line before the topics map in the root `CLAUDE.md`. */
+export const TOPICS_MAP_BEGIN = '<!-- harness:topics-map:begin -->'
+
+/** The line after it. */
+export const TOPICS_MAP_END = '<!-- harness:topics-map:end -->'
+
+/**
+ * The topics map's line for one detail file: its topic, the file as it is
+ * installed, and what calls for it, in the words of its frontmatter.
+ * `file` is the file's path under `~/.claude/`, such as `rules-detail/commits.md`.
+ */
+export function topicsMapLine(topic, file) {
+  const calls = [
+    topic.commands.join(', '),
+    topic.tools.length > 0 ? `calls to ${topic.tools.join(', ')}` : '',
+    topic.paths.length > 0 ? `writes to ${topic.paths.join(', ')}` : '',
+    topic.prompts.length > 0 ? `prompts with ${topic.prompts.join(', ')}` : '',
+  ].filter(Boolean)
+  return `- The \`${topic.topic}\` rules are in \`~/.claude/${file}\`, handed over by the harness on: ${calls.length > 0 ? calls.join('; ') : 'nothing'}.`
+}
+
+/**
+ * The whole topics map, markers included: a line for each of `details`
+ * (`{ topic, file }`, `topic` as `parseDetail` reads it), in the order of
+ * their files' names.
+ */
+export function topicsMap(details) {
+  const lines = [...details].sort((p, q) => (p.file < q.file ? -1 : p.file > q.file ? 1 : 0)).map(({ topic, file }) => topicsMapLine(topic, file))
+  return [TOPICS_MAP_BEGIN, ...lines, TOPICS_MAP_END].join('\n')
+}
+
 /**
  * A Markdown file's frontmatter and the text after it. `values` is `null`
  * when the file has none. `known` is the keys its reader takes: any other is

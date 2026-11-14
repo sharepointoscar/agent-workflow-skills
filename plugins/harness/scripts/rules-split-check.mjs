@@ -27,7 +27,11 @@
  *   `--expect-references`, there are exactly that many;
  * - every detail file reads as a topic the hook takes, something calls for
  *   it, and it fits in one hook answer, measured by the hook's own code;
- * - every path-scoped rule names its paths.
+ * - every path-scoped rule names its paths;
+ * - the root `CLAUDE.md` holds the topics map, between its two marker lines,
+ *   exactly as `topicsMap` writes it from the staged detail files: a line
+ *   for each, and nothing else. No other staged file holds one. The map is
+ *   left out of the block comparison; every line outside it is compared.
  *
  * Sizes are in characters as JavaScript counts them (UTF-16 code units), as
  * Claude Code's limit on hook text is. It prints what it found, and exits 1
@@ -37,7 +41,7 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import { HOOK_TEXT_LIMIT, answerSize, fitsInOneAnswer, parseDetail, splitFrontmatter } from '../lib/topics.mjs'
+import { HOOK_TEXT_LIMIT, TOPICS_MAP_BEGIN, TOPICS_MAP_END, answerSize, fitsInOneAnswer, parseDetail, splitFrontmatter, topicsMap } from '../lib/topics.mjs'
 
 const count = (n) => n.toLocaleString('en-US')
 const REFERENCE_WORDS = new Set(['above', 'below'])
@@ -187,13 +191,31 @@ function main() {
 
   // Each staged file, without its frontmatter, and what it says it is.
   const files = []
+  const details = []
+  let map = null
   for (const path of markdownFiles(staged)) {
     const name = relative(staged, path).split(sep).join('/')
-    const text = readFileSync(path, 'utf8')
+    let text = readFileSync(path, 'utf8')
     const file = { name, path, text, blocks: [], summary: '' }
     files.push(file)
     let body = text
     let offset = 0
+    const markers = text.split('\n').filter((line) => line === TOPICS_MAP_BEGIN || line === TOPICS_MAP_END).length
+    if (name === 'CLAUDE.md') {
+      // The topics map: read here, checked once every detail file is read, and left out of the blocks.
+      const all = text.split('\n')
+      const begins = all.flatMap((line, k) => (line === TOPICS_MAP_BEGIN ? [k] : []))
+      const ends = all.flatMap((line, k) => (line === TOPICS_MAP_END ? [k] : []))
+      if (begins.length === 1 && ends.length === 1 && ends[0] > begins[0]) {
+        map = { first: begins[0] + 1, lines: all.slice(begins[0] + 1, ends[0]) }
+        text = all.map((line, k) => (k >= begins[0] && k <= ends[0] ? '' : line)).join('\n')
+        body = text
+      } else if (begins.length + ends.length > 0) {
+        problems.push(`CLAUDE.md must hold one topics map, between one line ${TOPICS_MAP_BEGIN} and one line ${TOPICS_MAP_END} after it`)
+      }
+    } else if (markers > 0) {
+      problems.push(`${name} holds a topics map, and only CLAUDE.md may`)
+    }
     try {
       const split = splitFrontmatter(text, name.startsWith('rules/') ? ['paths', 'description'] : ['topic', 'title', 'commands', 'tools', 'paths', 'prompts'])
       if (split.values !== null) {
@@ -202,6 +224,7 @@ function main() {
       }
       if (name.startsWith('rules-detail/')) {
         const topic = { ...parseDetail(text), file: `~/.claude/${name}` }
+        details.push({ topic, file: name })
         for (const warning of topic.warnings) problems.push(`${name}: ${warning}`)
         const triggers = topic.commands.length + topic.tools.length + topic.paths.length + topic.prompts.length
         if (triggers === 0) problems.push(`${name}: nothing calls for it: its frontmatter names no commands, tools, paths or prompts`)
@@ -213,6 +236,8 @@ function main() {
         for (const warning of split.warnings) problems.push(`${name}: ${warning}`)
         if (list.length === 0) problems.push(`${name} has no paths in its frontmatter, so Claude Code would load it at launch for every file`)
         file.summary = `paths ${list.join(', ')}   rules ${count(body.length)}`
+      } else if (name === 'CLAUDE.md' && map !== null) {
+        file.summary = `rules ${count(body.trim().length)}   topics map ${count([TOPICS_MAP_BEGIN, ...map.lines, TOPICS_MAP_END].join('\n').length)}`
       } else {
         file.summary = `rules ${count(body.length)}`
       }
@@ -222,6 +247,25 @@ function main() {
     file.blocks = blocksOf(body, offset).map((block) => ({ ...block, file: name, source: null }))
   }
   const stagedBlocks = files.flatMap((file) => file.blocks)
+
+  // The topics map, against the one the builder writes from the detail files.
+  const wanted = topicsMap(details).split('\n').slice(1, -1)
+  if (map === null && details.length > 0 && files.some((file) => file.name === 'CLAUDE.md') && !problems.some((p) => p.startsWith('CLAUDE.md must hold one topics map'))) {
+    problems.push(`CLAUDE.md has no topics map: it must hold one, between a line ${TOPICS_MAP_BEGIN} and a line ${TOPICS_MAP_END}, with a line for each detail file`)
+  }
+  if (map !== null) {
+    map.lines.forEach((line, k) => {
+      if (!wanted.includes(line)) problems.push(`A line of the topics map matches no staged detail file (CLAUDE.md:${map.first + k + 1}):\n      ${line.trim() === '' ? '(a blank line)' : line}`)
+    })
+    for (const { file } of details) {
+      const line = wanted.find((w) => w.includes(`\`~/.claude/${file}\``))
+      const times = map.lines.filter((l) => l === line).length
+      if (times === 0) problems.push(`The topics map does not list \`~/.claude/${file}\`, as the builder writes it, so a session starts without knowing of it`)
+      else if (times > 1) problems.push(`The topics map lists \`~/.claude/${file}\` ${times} times`)
+    }
+    const listed = map.lines.filter((line) => wanted.includes(line))
+    if (listed.length === wanted.length && new Set(listed).size === wanted.length && listed.some((line, k) => line !== wanted[k])) problems.push('The topics map is not in the order the builder writes it, by the names of the files')
+  }
 
   // The blocks a person ruled removed.
   const rulingsPath = join(staged, 'ruled-removed.json')
@@ -319,6 +363,12 @@ function main() {
   say(`Staged: ${staged}`)
   const width = Math.max(...files.map((file) => file.name.length), 10)
   for (const file of files) say(`  ${file.name.padEnd(width)}   ${file.summary}   (${file.blocks.length} block${file.blocks.length === 1 ? '' : 's'}, ${count(file.text.length)} characters in the file)`)
+  say()
+  if (map === null) say('Topics map in CLAUDE.md: none')
+  else {
+    say(`Topics map in CLAUDE.md: ${map.lines.length} line${map.lines.length === 1 ? '' : 's'}, ${map.lines.length === details.length ? 'one' : 'against one'} for each of the ${details.length} detail file${details.length === 1 ? '' : 's'}`)
+    for (const line of map.lines) say(`  ${line}`)
+  }
   say()
   say(`Ruled removed, in no staged file: ${removed.length}`)
   for (const block of removed) say(`  source line ${block.line}: ${snippet(block.text)}\n      ruling: ${block.removed}`)
