@@ -10,7 +10,9 @@
  * the repository holds, whatever its state there, names that graph's body of
  * work, and says a person closes it first. A closed graph holds nothing, a
  * graph of another repository holds nothing here, and a graph declared again
- * for its own body of work is not refused for the tasks it already has.
+ * for its own body of work is not another graph. Two open graphs that share
+ * a task, as an older file can leave them, are each refused it until a
+ * person closes the other.
  */
 
 import { test } from 'node:test'
@@ -112,7 +114,7 @@ test('a person can declare the graph of a body of work again, with the tasks it 
   assert.equal(readGraphFile(box, 'shop', '6').earlier.length, 1)
 })
 
-test('a person whose two open graphs of a repository both had a task before declaring refused it can still declare either again with the tasks it has, and a third graph is refused it', (t) => {
+test('a person whose two open graphs of a repository both have a task, as an older file can leave them, is refused declaring either again until a person closes the other, and a third graph is refused it', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/6-shop')
   const coupons = worktree(box, repo, 7, 'coupons')
@@ -120,22 +122,29 @@ test('a person whose two open graphs of a repository both had a task before decl
   // As a version before this one could leave it: the graph of issue #6 has #13 too, and is open.
   const seven = readGraphFile(box, 'shop', '7')
   writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify({ ...seven, task: '6', issue: 6, branch: 'feat/6-shop' }, null, 2), { mode: 0o600 })
+  const files = () => [readFileSync(graphFile(box, 'shop', '6'), 'utf8'), readFileSync(graphFile(box, 'shop', '7'), 'utf8')]
+  const before = files()
 
   const same = callGraph(box, coupons, 'declare', { nodes: [node(13, 'total')] })
-  assert.equal(same.isError, false, same.text)
-  assert.match(same.text, /is already this one: nothing changed\./)
-  const more = callGraph(box, repo, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] })
-  assert.equal(more.isError, false, more.text)
-  assert.match(more.text, /^Task graph declared again for issue #6 in shop: 2 tasks\./)
-  // A task it does not have yet is refused, though: the graph of issue #6 has #14 now.
-  const added = callGraph(box, coupons, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] })
-  assert.equal(added.isError, true, added.text)
-  assert.ok(added.text.includes(held('#14 · "The basket is shown" is a task')), added.text)
-  assert.doesNotMatch(added.text, /#13/, 'the task it has already is not named')
+  assert.equal(same.isError, true, same.text)
+  assert.ok(same.text.includes(held('#13 · "The total is shown" is a task')), same.text)
+  assert.ok(same.text.includes(closeFirst()), same.text)
+  const back = callGraph(box, repo, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] })
+  assert.equal(back.isError, true, back.text)
+  assert.ok(back.text.includes(held('#13 · "The total is shown" is a task', 'shop#7', 'issue #7')), back.text)
+  assert.ok(back.text.includes(closeFirst('shop#7')), back.text)
+  assert.doesNotMatch(back.text, /#14/, 'only the task the other open graph has is named')
+  assert.deepEqual(files(), before, 'neither graph is changed')
 
   const stall = worktree(box, repo, 8, 'stall')
   const third = callGraph(box, stall, 'declare', { nodes: [node(13, 'total')] })
   assert.equal(third.isError, true, third.text)
   assert.ok(third.text.includes(held('#13 · "The total is shown" is a task')), third.text)
   assert.equal(existsSync(graphFile(box, 'shop', '8')), false)
+
+  // A person closes the graph of issue #7: the graph of issue #6 is declared again.
+  assert.equal(callGraph(box, coupons, 'close', { graph: 'shop#7', revision: seven.declared.revision }).isError, false)
+  const again = callGraph(box, repo, 'declare', { nodes: [node(13, 'total'), node(14, 'basket')] })
+  assert.equal(again.isError, false, again.text)
+  assert.match(again.text, /^Task graph declared again for issue #6 in shop: 2 tasks\./)
 })
