@@ -2611,8 +2611,13 @@ in the source's order, and every staged block must be in the source. A block may
 references, counted one for each place changed: a pointer that named a place in the one rules file,
 "above", "below", "here" or "this file", replaced by at most 15 words that name the file the rule
 is now in, in backticks, as it will be installed; or a pointer that stays, such as "stage 2",
-gaining that file. `--expect-references` says how many there are. The topics map is left out of
-the comparison, and must be exactly as `topicsMap` writes it from the staged detail files: a line
+gaining that file. A count cannot tell an approved reference from an invented one, so a person
+rules each in `ruled-references.json` in the folder, as `[{ "before": "<the source's words>",
+"after": "<the staged words>", "ruling": "<who, when, what>" }]`: a changed block must be its source
+block with its rulings applied, word for word, each `before` must be in exactly one place in the
+source, and every ruling must be used. A word set beside a file name, a reference reverted, or one
+added that no ruling lists fails. `--expect-references` says how many there are. The topics map
+is left out of the comparison, and must be exactly as `topicsMap` writes it from the staged detail files: a line
 it would not write, a detail file it does not list, or a map in any other file fails, and every
 line outside the map is compared as the rest are. A block a person ruled removed is listed in `ruled-removed.json` in the folder, as
 `[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`, and must be in no staged file.
