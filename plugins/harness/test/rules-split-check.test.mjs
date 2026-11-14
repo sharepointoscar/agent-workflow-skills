@@ -32,6 +32,16 @@ const RULE_D = '- **FIXTURE RULE D — removed.** A made-up rule that a made-up 
 const RULE_E = '- **FIXTURE RULE E — docs folder.** A made-up rule for one folder only.'
 const IMPORT = '@OTHER.md'
 
+// The root file's one generated topics map: a line for each detail file, between fixed markers.
+const MAP_BEGIN = '<!-- harness:topics-map:begin -->'
+const MAP_END = '<!-- harness:topics-map:end -->'
+const MAP = {
+  commits: '- The `commits` rules are in `~/.claude/rules-detail/commits.md`, handed over by the harness on: git commit; prompts with commit*.',
+  pushingTwo: '- The `pushing-two` rules are in `~/.claude/rules-detail/pushing-two.md`, handed over by the harness on: prompts with push*.',
+  pushing: '- The `pushing` rules are in `~/.claude/rules-detail/pushing.md`, handed over by the harness on: git push.',
+}
+const MAP_BLOCK = [MAP_BEGIN, MAP.commits, MAP.pushingTwo, MAP.pushing, MAP_END].join('\n')
+
 const SOURCE = [QUILL, RULE_A('below'), '', [RULE_B, '', PART_ONE, '', PART_TWO].join('\n'), RULE_C('above'), RULE_D, RULE_E, IMPORT, ''].join('\n')
 
 const dedent = (block) => {
@@ -44,7 +54,7 @@ const front = (lines, body) => `---\n${lines.join('\n')}\n---\n${body}\n`
 
 /** The faithful split of SOURCE, as files under the staging folder. */
 const faithful = () => ({
-  'CLAUDE.md': [QUILL, RULE_C('in `~/.claude/rules-detail/commits.md`'), IMPORT, ''].join('\n'),
+  'CLAUDE.md': [MAP_BLOCK, '', QUILL, RULE_C('in `~/.claude/rules-detail/commits.md`'), IMPORT, ''].join('\n'),
   'rules-detail/commits.md': front(['topic: commits', 'title: Commits', 'commands: [git commit]', 'prompts: [commit*]'], RULE_A('in `~/.claude/rules-detail/pushing.md`')),
   'rules-detail/pushing.md': front(['topic: pushing', 'commands:', '  - git push'], `${RULE_B}\n\n${PART_ONE}`),
   'rules-detail/pushing-two.md': front(['topic: pushing-two', 'prompts: [push*]'], dedent(PART_TWO)),
@@ -120,7 +130,7 @@ test('a reference that drops a word, names a file the split does not have, or a 
   assert.match(lostWord.out, /- A/)
   assert.match(lostWord.out, /not a reference change/)
 
-  const nowhere = check(t, edited('CLAUDE.md', (text) => text.replace('rules-detail/commits.md', 'rules-detail/nowhere.md')))
+  const nowhere = check(t, edited('CLAUDE.md', (text) => text.replace('as rule A in `~/.claude/rules-detail/commits.md`', 'as rule A in `~/.claude/rules-detail/nowhere.md`')))
   assert.equal(nowhere.status, 1, nowhere.out)
   assert.match(nowhere.out, /`~\/\.claude\/rules-detail\/nowhere\.md` names no staged file/)
 
@@ -167,4 +177,41 @@ test('blocks out of their order, a detail file too long for one hook answer or o
   assert.equal(nameless.status, 1, nameless.out)
   assert.match(nameless.out, /rules-detail\/commits\.md: its frontmatter names no topic/)
   assert.ok(readFileSync(CHECK, 'utf8').includes("from '../lib/topics.mjs'"), 'the size and the frontmatter are read by the hook\'s own code, not a copy of it')
+})
+
+test('the root file holds one topics map, generated from the detail files: a faithful map passes, and one with extra text, a topic the split does not have or without a staged topic fails', (t) => {
+  const { status, out } = check(t, faithful())
+  assert.equal(status, 0, out)
+  assert.match(out, /Topics map in CLAUDE\.md: 3 lines, one for each of the 3 detail files/)
+  for (const line of Object.values(MAP)) assert.ok(out.includes(line), `the report shows the map line ${line}`)
+
+  const extraLine = check(t, edited('CLAUDE.md', (text) => text.replace(MAP_END, `- Read the docs folder first.\n${MAP_END}`)))
+  assert.equal(extraLine.status, 1, extraLine.out)
+  assert.match(extraLine.out, /A line of the topics map matches no staged detail file[^\n]*\n[^\n]*Read the docs folder first/)
+
+  const extraText = check(t, edited('CLAUDE.md', (text) => text.replace('handed over by the harness on: git push.', 'handed over by the harness on: git push, and before any release.')))
+  assert.equal(extraText.status, 1, extraText.out)
+  assert.match(extraText.out, /A line of the topics map matches no staged detail file[^\n]*\n[^\n]*before any release/)
+
+  const missingTopic = check(t, edited('CLAUDE.md', (text) => text.replace(MAP_END, `- The \`nowhere\` rules are in \`~/.claude/rules-detail/nowhere.md\`, handed over by the harness on: git tag.\n${MAP_END}`)))
+  assert.equal(missingTopic.status, 1, missingTopic.out)
+  assert.match(missingTopic.out, /A line of the topics map matches no staged detail file[^\n]*\n[^\n]*nowhere\.md/)
+
+  const unlisted = check(t, edited('CLAUDE.md', (text) => text.replace(`${MAP.pushingTwo}\n`, '')))
+  assert.equal(unlisted.status, 1, unlisted.out)
+  assert.match(unlisted.out, /The topics map does not list `~\/\.claude\/rules-detail\/pushing-two\.md`/)
+
+  const noMap = check(t, edited('CLAUDE.md', (text) => text.replace(`${MAP_BLOCK}\n\n`, '')))
+  assert.equal(noMap.status, 1, noMap.out)
+  assert.match(noMap.out, /CLAUDE\.md has no topics map/)
+})
+
+test('a line added just after the topics map, or a topics map anywhere but the root file, fails', (t) => {
+  const after = check(t, edited('CLAUDE.md', (text) => text.replace(MAP_END, `${MAP_END}\n- **FIXTURE RULE Y — after the map.** A rule no source holds.`)))
+  assert.equal(after.status, 1, after.out)
+  assert.match(after.out, /not in the source[^\n]*\n[^\n]*FIXTURE RULE Y/)
+
+  const elsewhere = check(t, edited('rules/docs.md', (text) => `${text}\n${MAP_BLOCK}\n`))
+  assert.equal(elsewhere.status, 1, elsewhere.out)
+  assert.match(elsewhere.out, /rules\/docs\.md holds a topics map, and only CLAUDE\.md may/)
 })
