@@ -12,9 +12,10 @@
  * person ruled removed: `[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`.
  *
  * The rules are compared block by block: a run of lines with no blank line
- * in it, where a line starting `- `, `## ` or `@` also starts a new block,
- * read without the indentation its lines share and, in a staged file,
- * without its frontmatter. It passes only when:
+ * in it, where a line starting `- `, `## ` or `@`, no deeper than the line
+ * the block before it started on, also starts a new block. Each is read
+ * without the indentation its lines share and, in a staged file, without its
+ * frontmatter. It passes only when:
  *
  * - every block of the source is in exactly one staged file, or is a block
  *   a ruling removed and in none;
@@ -62,26 +63,35 @@ function readArgs(argv) {
 
 /* ---- Blocks ---- */
 
-/** The blocks of `text`, each with the line it starts on (counting from 1, plus `offset`). */
+/**
+ * The blocks of `text`, each with the line it starts on (counting from 1,
+ * plus `offset`). A run of lines with no blank line in it is cut where a
+ * line starts `- `, `## ` or `@` no deeper than the line the block before it
+ * started on, so a sub-section's list is cut the same under its rule and
+ * moved out from under it, and a list nested deeper stays with its item.
+ */
 function blocksOf(text, offset = 0) {
   const blocks = []
-  let current = null
+  let block = null
   text.split('\n').forEach((line, index) => {
     if (line.trim() === '') {
-      current = null
+      block = null
       return
     }
-    if (current === null || /^(- |## |@)/.test(line)) {
-      current = { lines: [], line: index + 1 + offset }
-      blocks.push(current)
+    const indent = line.length - line.trimStart().length
+    if (block === null || (indent <= block.indent && /^(- |## |@)/.test(line.slice(indent)))) {
+      block = { lines: [], line: index + 1 + offset, indent }
+      blocks.push(block)
     }
-    current.lines.push(line)
+    block.lines.push(line)
   })
   return blocks.map(({ lines, line }) => ({ text: dedent(lines), line }))
 }
 
+const indentOf = (lines) => Math.min(...lines.filter((line) => line.trim() !== '').map((line) => line.length - line.trimStart().length))
+
 function dedent(lines) {
-  const indent = Math.min(...lines.filter((line) => line.trim() !== '').map((line) => line.length - line.trimStart().length))
+  const indent = indentOf(lines)
   return lines.map((line) => line.slice(indent)).join('\n')
 }
 
