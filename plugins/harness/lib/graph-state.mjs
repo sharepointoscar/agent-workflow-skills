@@ -9,11 +9,11 @@
 
 import { existsSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { inFiles } from './check.mjs'
+import { inFiles, quoted } from './check.mjs'
 import { changedSince } from './check-tree.mjs'
 import { git, repoContext, workTreeOf } from './git.mjs'
 import { personApproval } from './check-state.mjs'
-import { CLOSE_TOOL, REOPEN_TOOL, graphView, graphsOf, lastRun, recordedState, standingPass } from './graph.mjs'
+import { CLOSE_TOOL, REOPEN_TOOL, graphName, graphView, graphsOf, lastRun, recordedState, short, standingPass } from './graph.mjs'
 import { oneLine } from './state.mjs'
 import { pinnedTask, unreadableCheckout } from './checkout.mjs'
 import { taskFor } from './task.mjs'
@@ -150,11 +150,22 @@ export function approvedByPerson(stamp, tool, did) {
   return personApproval(transcripts, id, { tools: [tool], toolsSaid: `the ${tool} tool`, did, where: 'the transcript of the agent that made it' })
 }
 
+/** A commit as a transcript names it, shown only when it is one. */
+const COMMIT = /^[0-9a-f]{7,64}$/
+
+/** Text read off a transcript, on one line and cut short, to be quoted. */
+const shown = (text) => {
+  const line = oneLine(text)
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line
+}
+
 /**
  * Whether the reopen recorded on `node` counts: `approvedByPerson()`, and the
  * call the person approved is the reopen of this very node, with the reason
- * recorded with it. The stamp is only read off the graph file, so the
- * transcript says which task the person agreed to reopen, and why.
+ * recorded with it, of the pass that stands for it now. The stamp is only
+ * read off the graph file, so the transcript says which task the person
+ * agreed to reopen, why, and on which commit it had passed: a reopen
+ * approved for one pass, copied onto a later one, does not count.
  */
 function reopenApproval(reopen, node) {
   const approval = approvedByPerson(reopen, REOPEN_TOOL, 'reopened it')
@@ -163,16 +174,36 @@ function reopenApproval(reopen, node) {
   if (asked !== node.issue) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${Number.isInteger(asked) ? `#${asked}` : 'no task'}, not #${node.issue}` }
   const reason = typeof approval.input?.reason === 'string' ? oneLine(approval.input.reason) : null
   if (reason !== reopen.reason) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved gave another reason than the one recorded with this reopen` }
+  const commit = approval.input?.commit
+  const standing = standingPass(node).commit
+  if (commit !== standing) return { counts: false, why: `the tool call ${reopen.tool_use_id} a person approved reopened ${typeof commit === 'string' && COMMIT.test(commit) ? `its pass on commit ${short(commit)}` : 'no pass named by its commit'}, not the pass on commit ${short(standing)} that stands for it now` }
   return approval
 }
 
-/** Whether a person closed the graph `record`: its last close counts (`approvedByPerson()`). */
-export const isClosed = (record) => Boolean(record?.closed) && approvedByPerson(record.closed, CLOSE_TOOL, 'closed it').counts
+/**
+ * Whether the close recorded on `record` counts: `approvedByPerson()`, and
+ * the call the person approved is the close of this very graph, by the body
+ * of work it is filed under (`graphName()`). The stamp is only read off the
+ * graph file, so the transcript says which graph the person agreed to close:
+ * a close approved for one graph, copied onto another, does not count.
+ */
+function closeApproval(record) {
+  const close = record.closed
+  const approval = approvedByPerson(close, CLOSE_TOOL, 'closed it')
+  if (!approval.counts) return approval
+  const asked = approval.input?.graph
+  const name = graphName(record)
+  if (asked !== name) return { counts: false, why: `the tool call ${close.tool_use_id} a person approved closed ${typeof asked === 'string' && asked.trim() ? `the graph filed under ${quoted(shown(asked))}` : 'no graph named by what it is filed under'}, not the one filed under ${quoted(name)}` }
+  return approval
+}
+
+/** Whether a person closed the graph `record`: its last close counts (`closeApproval()`). */
+export const isClosed = (record) => Boolean(record?.closed) && closeApproval(record).counts
 
 /** A close recorded on `record` that does not count, as `{ at, why }`, or `null`. */
 function unclosedOf(record) {
   if (!record?.closed) return null
-  const approval = approvedByPerson(record.closed, CLOSE_TOOL, 'closed it')
+  const approval = closeApproval(record)
   return approval.counts ? null : { at: record.closed.at, why: approval.why }
 }
 
