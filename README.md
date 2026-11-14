@@ -2415,10 +2415,10 @@ a `source` that starts with `user` and is not `user_reject`, and `grantScope` `o
 counts for what the call named and nothing else: a reopen for that task, that reason and its pass
 on that commit, and a close for that graph. Copied by a script onto a later pass of the task on
 another commit, or onto a graph filed under another body of work, it does not count. It is read
-every time, never stored as approved. A closed
-graph refuses nothing, its record is kept, and the next `declare` starts a new one beside it. A
-`Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `graph` folder, and a Bash line that names
-it and could write, are held for a person the same way as the `check` folder.
+every time, never stored as approved. A closed graph refuses nothing, its record is kept, and the
+next `declare` starts a new one beside it. A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into
+the `graph` folder, and a Bash line that names it and could write, are held for a person the same
+way as the `check` folder.
 
 Approval of what cannot be undone (a merge, a close of an issue, a destroy, a pull request) is not
 part of the graph: see [Approval gates](#approval-gates).
