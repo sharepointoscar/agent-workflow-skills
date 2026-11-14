@@ -88,7 +88,7 @@ test('a person can always get on where nothing names a task: on a detached HEAD,
   }
 })
 
-test('a person can always get on when the harness home cannot be read: with a home that is locked, or that is a file, a turn that says done ends within two attempts, and the agent is told at most once that the check could not be read', (t) => {
+test('a person can always get on when the harness home cannot be read: with a home that is locked, or that is a file, a turn that says done ends within two attempts, and the agent is told at most once that the record of which task the checkout is filed under could not be read, so nothing is checked', (t) => {
   const box = sandbox(t)
   const repo = box.repo('shop', 'feat/14-proof')
   agreedCheck(box, repo)
@@ -103,11 +103,11 @@ test('a person can always get on when the harness home cannot be read: with a ho
     chmodSync(box.harnessHome, 0o700)
   }
   endsWithinTwo(locked, 'a harness home that is locked')
-  for (const attempt of locked.filter((each) => each.sentBack)) assert.match(attempt.reason, /The check file could not be read/)
+  for (const attempt of locked.filter((each) => each.sentBack)) assert.match(attempt.reason, /The record of which task the checkout .* is filed under cannot be read: .*so nothing is checked/s)
 
   const notAFolder = join(box.root, 'home-that-is-a-file')
   writeFileSync(notAFolder, 'not a folder\n')
   const file = stops(box, work, { HARNESS_HOME: notAFolder })
   endsWithinTwo(file, 'a harness home that is a file')
-  for (const attempt of file.filter((each) => each.sentBack)) assert.match(attempt.reason, /The check file could not be read/)
+  for (const attempt of file.filter((each) => each.sentBack)) assert.match(attempt.reason, /The record of which task the checkout .* is filed under cannot be read: .*so nothing is checked/s)
 })
