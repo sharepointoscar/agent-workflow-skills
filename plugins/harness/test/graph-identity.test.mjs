@@ -15,8 +15,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BUILDER, GRAPH_PREFIX, callGraph, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
+import { BUILDER, GRAPH_PREFIX, callGraph, graphFile, node, readGraphFile, tryEdit, verified, worktree } from './helpers/graph.mjs'
 import { sandbox } from './helpers/sandbox.mjs'
 
 const REASON = 'The total must round to whole cents'
@@ -78,4 +79,47 @@ test('a person is never asked to approve a reopen of another pass of the task on
   assert.equal(stale.isError, true, stale.text)
   assert.ok(stale.text.includes(`\`revision\` names 1, and this graph was declared at revision ${at}.`), stale.text)
   assert.equal(readGraphFile(box, 'shop', '6').closes.length, 0, 'the new graph records no close')
+})
+
+test('a person can trust that approving a reopen reopens the pass they saw alone, even when the task passes again on the same commit: the approved reopen of its first pass, copied by a script onto its second, leaves it passed and frozen, and show says why', (t) => {
+  const { box, repo, w13, commit } = passed(t)
+  const reopened = callGraph(box, repo, 'reopen', { node: 13, reason: REASON, commit, pass: 1 })
+  assert.equal(reopened.isError, false, reopened.text)
+  assert.match(reopened.held, /, its pass 1, so its files are frozen/)
+  assert.equal(callGraph(box, repo, 'start', { node: 13 }).isError, false, 'the reopened task runs again')
+  // Nothing changes, so its check is still verified on the commit it passed on, and it passes there again.
+  const again = callGraph(box, repo, 'pass', { node: 13 })
+  assert.equal(again.isError, false, again.text)
+  const record = readGraphFile(box, 'shop', '6')
+  const runs = record.nodes[0].runs
+  assert.equal(runs.length, 2, 'its second run is a run of its own')
+  assert.equal(runs[1].passes[0].commit, commit, 'it passed again on the same commit')
+  assert.equal(runs[0].reopens[0].pass, 1)
+  assert.match(callGraph(box, repo, 'show', {}).text, new RegExp(`#13 · "The total is shown": passed\\n  passed on commit ${commit}, [^\\n]+, as pass 2\\n`), 'show numbers the second pass, on the same commit, 2')
+  const editTotal = () => editIn(box, w13, 'total')
+  assert.ok(editTotal().denied, 'its second pass freezes it')
+
+  // The stamp as it was approved, then with the number of the second pass written on it, then the second pass moved into the run that holds it.
+  const stamp = runs[0].reopens[0]
+  const copies = [
+    (graph) => { graph.nodes[0].runs[1].reopens = [stamp] },
+    (graph) => { graph.nodes[0].runs[1].reopens = [{ ...stamp, pass: 2 }] },
+    (graph) => {
+      const [first, second] = graph.nodes[0].runs
+      first.passes.push(...second.passes)
+      graph.nodes[0].runs = [first]
+    },
+  ]
+  for (const copy of copies) {
+    const graph = structuredClone(record)
+    copy(graph)
+    writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(graph, null, 2))
+    const shown = callGraph(box, repo, 'show', {}).text
+    assert.match(shown, /#13 · "The total is shown": passed\n/, shown)
+    assert.ok(shown.includes(`a reopen was recorded at ${stamp.at}, and it does not count: the tool call ${reopened.toolUseId} a person approved reopened its pass 1 on commit ${commit.slice(0, 7)}, not its pass 2 on that commit, which stands for it now`), shown)
+    assert.ok(editTotal().denied, 'a reopen approved for its first pass does not reopen its second')
+    const start = callGraph(box, repo, 'start', { node: 13 })
+    assert.equal(start.isError, true, start.text)
+    assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
+  }
 })
