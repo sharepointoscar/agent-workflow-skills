@@ -2600,7 +2600,10 @@ record holding back is never held back, as it would be held back again each time
 **Splitting your own rules file.** `scripts/rules-split-check.mjs` proves that a split of
 `~/.claude/CLAUDE.md` lost nothing, before anything is installed. Stage the split in a folder laid
 out as it would be under `~/.claude/` (`CLAUDE.md`, `rules-detail/*.md`, `rules/*.md` for rules
-Claude Code loads by path, and any other `.md` bound elsewhere), and run:
+Claude Code loads by path, and `repos/<owner>/<repo>/CLAUDE.md` for a note about one repository),
+and run the check. A Markdown file anywhere else fails, as nothing would install it, and so does a
+detail file the hook would not read: one in a folder inside `rules-detail/`, or a second naming a
+topic another already names.
 
 ```bash
 node plugins/harness/scripts/rules-split-check.mjs --source ~/.claude/CLAUDE.md --staged <folder> --expect-references <count>
