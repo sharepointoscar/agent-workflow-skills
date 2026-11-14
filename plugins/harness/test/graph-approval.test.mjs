@@ -116,3 +116,41 @@ test('a person can trust that approving a reopen reopens the pass they saw alone
     assert.match(start.text, new RegExp(`passed on commit ${second.slice(0, 7)}, so it does not run again`))
   }
 })
+
+test('a person can trust that approving a close closes the graph they saw alone: the approved close of one body of work, copied by a script onto another graph, leaves that graph open, its passed task frozen, and show says why', (t) => {
+  const { box, repo } = passed(t)
+  const coupons = worktree(box, repo, 7, 'coupons')
+  assert.equal(callGraph(box, coupons, 'declare', { nodes: [node(23, 'coupon')] }).isError, false)
+  const w23 = worktree(box, repo, 23)
+  assert.equal(callGraph(box, coupons, 'start', { node: 23 }).isError, false)
+  verified(box, w23, 'coupon')
+  assert.equal(callGraph(box, coupons, 'pass', { node: 23 }).isError, false)
+  const editCoupon = () => tryEdit(box, { sessionId: BUILDER, cwd: w23, tool: 'Edit', path: join(w23, 'src/coupon/index.mjs') })
+  assert.ok(editCoupon().denied, 'the passed task of the second graph is frozen')
+  assert.match(callGraph(box, coupons, 'show', {}).text, /^Task graph of issue #7 in shop: 1 task, declared .+, filed under "shop#7"\./)
+
+  const closed = callGraph(box, repo, 'close', { graph: 'shop#6' })
+  assert.equal(closed.isError, false, closed.text)
+  assert.match(closed.held, /filed under "shop#6"/)
+  const stamp = readGraphFile(box, 'shop', '6').closed
+  assert.equal(stamp.graph, 'shop#6')
+
+  // The stamp as it was approved, then with the other graph's name written on it: the record is not what is trusted.
+  for (const copy of [stamp, { ...stamp, graph: 'shop#7' }]) {
+    scriptWrites(box, 'shop', '7', (graph) => {
+      graph.closed = copy
+      graph.closes = [copy]
+    })
+    const shown = callGraph(box, coupons, 'show', {}).text
+    assert.match(shown, /^Task graph of issue #7 in shop: 1 task/, `the graph is still open:\n${shown}`)
+    assert.match(shown, new RegExp(`Not closed: a close was recorded at ${stamp.at}, and it does not count: the tool call ${closed.toolUseId} a person approved closed the graph filed under "shop#6", not the one filed under "shop#7"\\.`))
+    assert.match(shown, /#23 · "The coupon is shown": passed/)
+    assert.ok(editCoupon().denied, 'a close approved for another graph does not end this one\'s freeze')
+  }
+
+  const redeclared = callGraph(box, coupons, 'declare', { nodes: [node(23, 'coupon')] })
+  assert.equal(redeclared.isError, false, redeclared.text)
+  const kept = readGraphFile(box, 'shop', '7')
+  assert.equal(kept.earlier.length, 0, 'no new graph replaces the open one')
+  assert.equal(kept.nodes[0].runs.length, 1, 'the pass of #23 stays in the graph that is open')
+})
