@@ -117,7 +117,7 @@ export const GRAPH_TOOLS = [
   },
   {
     name: 'reopen',
-    description: 'Ask a person to reopen a task of the task graph that passed, so that it runs again. The call names the task, the reason, the commit it passed on and the number of that pass, and is held for their approval at the prompt. The reopen counts only once the transcript shows a person approved that one call, for that task, that reason and that pass: its files are then no longer frozen, and it starts again, with the reason given. The pass it had is kept.',
+    description: 'Ask a person to reopen a task of the task graph that passed, so that it runs again. The call names the task, the reason, the commit it passed on, the number of that pass, and the graph it is in, by the body of work it is filed under and the revision it was declared at, and is held for their approval at the prompt. The reopen counts only once the transcript shows a person approved that one call, for that task, that reason and that pass, in that graph as declared then: its files are then no longer frozen, and it starts again, with the reason given. The pass it had is kept.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -125,8 +125,10 @@ export const GRAPH_TOOLS = [
         reason: text(`What the task is to do differently when it runs again, on one line of at most ${FEEDBACK_MAX} characters. The person reads it before they approve.`),
         commit: text('The commit of the pass to reopen: the one the task passed on, in full, as the show tool names it. The person reads it before they approve, and the reopen counts for that pass alone.'),
         pass: { type: 'integer', minimum: 1, description: 'The number of the pass to reopen, as the show tool names it ("as pass 2"): the task’s passes are counted over all its runs, from 1. The person reads it before they approve, and the reopen counts for that pass alone, so once the task passes again, on the same commit or another, only another approval reopens it.' },
+        graph: text('The body of work the task graph is filed under, as the first line of the show tool names it: <repository>#<issue>, such as github.com/acme/shop#6, or <repository>@<task> for work with no issue. The person reads it before they approve, and the reopen counts in that graph alone.'),
+        revision: { type: 'integer', minimum: 1, description: 'The revision the task graph was declared at, as the first line of the show tool names it ("at revision 3"). The person reads it before they approve, and the reopen counts in the graph as declared then alone: once the graph is declared again, and in a later graph of the same body of work, only another approval reopens the task.' },
       },
-      required: ['node', 'reason', 'commit', 'pass'],
+      required: ['node', 'reason', 'commit', 'pass', 'graph', 'revision'],
       additionalProperties: false,
     },
   },
@@ -535,16 +537,20 @@ function reopenFor(caller, args) {
   if (!hasPassed(at.state)) refuse(`has not passed, so there is nothing to reopen: it is ${at.state}`)
   const pass = standingPass(node)
   const number = passNumber(node)
-  // A reopen names the pass it reopens, by its commit and its number, so a person approves the reopen of that one pass; the hook does not hold one that names another.
+  const graph = graphName(where.record)
+  const revision = declaredRevision(where.record)
+  // A reopen names the graph its task is in, by its name and the revision it was declared at, and the pass it reopens, by its commit and its number, so a person approves the reopen of that one pass in that one graph; the hook does not hold one that names another.
+  if (args.graph !== graph) refuse(`was not reopened: \`graph\` names ${given(args.graph)}, and its task graph is filed under ${quoted(graph)}. A reopen names the body of work the graph of its task is filed under, as the first line of the ${SHOW_TOOL} tool names it`)
+  if (args.revision !== revision) refuse(`was not reopened: \`revision\` names ${Number.isInteger(args.revision) ? args.revision : given(args.revision)}, and its task graph was declared at revision ${revision}. A reopen names the revision the graph of its task was declared at, as the first line of the ${SHOW_TOOL} tool names it`)
   if (args.commit !== pass.commit) refuse(`was not reopened: \`commit\` names ${given(args.commit)}, and it passed on commit ${pass.commit}. A reopen names the commit of the pass it reopens, in full, as the ${SHOW_TOOL} tool names it`)
   if (args.pass !== number) refuse(`was not reopened: \`pass\` names ${Number.isInteger(args.pass) ? args.pass : given(args.pass)}, and the pass that stands for it, on commit ${short(pass.commit)}, is pass ${number}. A reopen names the number of the pass it reopens, as the ${SHOW_TOOL} tool names it`)
-  // Only the call the hook held at the prompt for this very task, reason and pass reopens it; a person approved what they read there.
-  if (caller.held !== 'reopen' || caller.node !== node.issue || caller.reason !== reason || caller.commit !== pass.commit || caller.pass !== number) {
-    refuse(`was not reopened: a reopen is held for a person's approval at the prompt, and this call was not held there for this task, this reason and its pass ${number}, on commit ${short(pass.commit)}. Call it again`)
+  // Only the call the hook held at the prompt for this very task, reason and pass, in this graph as declared at this revision, reopens it; a person approved what they read there.
+  if (caller.held !== 'reopen' || caller.file !== where.file || caller.revision !== revision || caller.node !== node.issue || caller.reason !== reason || caller.commit !== pass.commit || caller.pass !== number) {
+    refuse(`was not reopened: a reopen is held for a person's approval at the prompt, and this call was not held there for this task, this reason and its pass ${number}, on commit ${short(pass.commit)}, in this graph as declared at revision ${revision}. Call it again`)
   }
   write(where, 'reopen', (record, now) => {
     const run = lastRun(nodeIn(record, node.issue))
-    run.reopens = [...(run.reopens ?? []), { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null, reason, commit: pass.commit, pass: number }]
+    run.reopens = [...(run.reopens ?? []), { ...stampOf(caller, now), tool_use_id: caller.tool_use_id, transcript_path: caller.transcript_path ?? null, reason, commit: pass.commit, pass: number, graph, revision }]
   })
   return { text: `${name} is reopened, once the transcript shows a person approved this call at the prompt: its files are no longer frozen, and it starts again with the ${START_TOOL} tool, with the reason ${quoted(reason)}. Its pass on commit ${short(pass.commit)} is kept. ${DECLARED_IS_DATA}`, isError: false }
 }

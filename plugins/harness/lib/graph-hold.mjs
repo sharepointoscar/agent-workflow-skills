@@ -17,20 +17,24 @@ import { harnessHome, tildify } from './home.mjs'
 
 /**
  * What a person reads at the prompt of a call that reopens `node` of the
- * graph `label` in `repo`, which stands at `at` (`liveStatus()`), with the
- * reason `reason`. The call names the commit of its standing pass, which is
- * shown in full, and the number of that pass (`passNumber()`): the hook
+ * graph `record`, named `label`, in `repo`, which stands at `at`
+ * (`liveStatus()`), with the reason `reason`. The call names the graph, by
+ * the body of work it is filed under (`graphName()`) and the revision it was
+ * declared at (`declaredRevision()`), the commit of its standing pass, which
+ * is shown in full, and the number of that pass (`passNumber()`): the hook
  * holds no reopen that names another.
  */
-export function heldReopen(node, at, reason, label, repo) {
+export function heldReopen(record, node, at, reason, label, repo) {
   const pass = standingPass(node)
   const number = passNumber(node)
+  const name = quoted(graphName(record))
+  const revision = declaredRevision(record)
   const since = at.state === 'needs_review' ? ` Since then, ${afterPass(pass, at)}.` : ''
   return [
     HELD,
-    `An agent asks you to reopen ${nodeLabel(node)} of the task graph of ${label} in ${repo}. It passed its check on commit ${pass.commit} (${pass.at}), its pass ${number}, so its files are frozen and it does not run again.${since}`,
+    `An agent asks you to reopen ${nodeLabel(node)} of the task graph of ${label} in ${repo}, filed under ${name} as declared at revision ${revision}. It passed its check on commit ${pass.commit} (${pass.at}), its pass ${number}, so its files are frozen and it does not run again.${since}`,
     [DECLARED_IS_DATA, `The reason it is to run again with: ${quoted(reason)}`].join('\n'),
-    `Approve and it is reopened: its files are no longer frozen, and it can start again, with that reason. Its pass on ${short(pass.commit)} is kept in the file. Your approval counts for its pass on commit ${short(pass.commit)} alone, as pass ${number}: once it passes again, on that commit or any other, only another approval reopens it. Decline, or leave it unanswered in a run with nobody there, and it stays passed.`,
+    `Approve and it is reopened: its files are no longer frozen, and it can start again, with that reason. Its pass on ${short(pass.commit)} is kept in the file. Your approval counts for its pass on commit ${short(pass.commit)} alone, as pass ${number}: once it passes again, on that commit or any other, only another approval reopens it. It counts in the graph filed under ${name} as declared at revision ${revision} alone: in another graph, in a graph declared later for this body of work, or in this one once it is declared again, it reopens nothing. Decline, or leave it unanswered in a run with nobody there, and it stays passed.`,
     TO_AN_AGENT,
   ].join('\n\n')
 }

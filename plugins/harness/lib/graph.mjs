@@ -29,13 +29,14 @@
  *
  * A person closes a graph when its body of work is done, held the same way:
  * its tasks then refuse nothing, and a new graph can be declared for the
- * task. Every close is kept, under `closes`; `closed` is the last. A reopen
- * names the commit of the pass it reopens and the number of that pass
- * (`passNumber()`), and a close the body of work the graph is filed under
- * (`graphName()`) and the revision it was declared at (`declaredRevision()`):
- * a task can pass again on the same commit, and a body of work can have a
- * second graph under the same name, so a commit or a name alone is not one
- * pass or one graph.
+ * task. Every close is kept, under `closes`; `closed` is the last. A close
+ * names the body of work the graph is filed under (`graphName()`) and the
+ * revision it was declared at (`declaredRevision()`), and a reopen names
+ * both as well, with the commit of the pass it reopens and the number of
+ * that pass (`passNumber()`): a task can pass again on the same commit, the
+ * passes of a task in a later graph, or in another graph, are counted from 1
+ * again, and a body of work can have a second graph under the same name, so
+ * a commit, a number or a name alone is not one pass or one graph.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'

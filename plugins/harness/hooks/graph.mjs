@@ -99,11 +99,12 @@ function holdOf(input, caller) {
   }
   const at = standingOf(where, node)
   if (!hasPassed(at.state)) return null
-  // A reopen that names another pass than the one that stands for it, by its commit or its number, is not put to a person: the server refuses it.
+  // A reopen that names another graph than this one, another declaration of it, or another pass than the one that stands for it, by its commit or its number, is not put to a person: the server refuses it.
   const { commit } = standingPass(node)
   const pass = passNumber(node)
-  if (args.commit !== commit || args.pass !== pass) return null
-  return { ticket: { held: 'reopen', node: node.issue, reason, commit, pass }, text: heldReopen(node, at, reason, where.label, where.ctx.name) }
+  const revision = declaredRevision(where.record)
+  if (args.graph !== graphName(where.record) || args.revision !== revision || args.commit !== commit || args.pass !== pass) return null
+  return { ticket: { held: 'reopen', file: where.file, node: node.issue, reason, commit, pass, revision }, text: heldReopen(where.record, node, at, reason, where.label, where.ctx.name) }
 }
 
 /**
