@@ -59,12 +59,15 @@ class Conversation {
     appendFileSync(this.path, `${JSON.stringify(line)}\n`)
   }
 
-  /** One message of the model, with the calls in `payloads`: one line for each, all with the message's id. */
-  message(payloads) {
-    const id = `msg_topics_parallel_${++serial}`
+  /**
+   * One message of the model, with the calls in `payloads`: one line for each, all with the message's id.
+   * `id` writes more calls of a message already begun. Returns the message's id.
+   */
+  message(payloads, id = `msg_topics_parallel_${++serial}`) {
     for (const payload of payloads) {
       this.line({ type: 'assistant', message: { id, type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: payload.tool_use_id, name: payload.tool_name, input: payload.tool_input, caller: { type: 'direct' } }], stop_reason: 'tool_use' } })
     }
+    return id
   }
 
   /** The result Claude Code writes for a call a `PreToolUse` hook denied with `reason`. */
@@ -167,6 +170,37 @@ test('a call made at the same time as the call held back with the rules is held 
   const next = bashPayload(repo, 'git commit -am "fix the total"')
   conversation.message([next])
   assert.equal(runTopicsHook(box, next).answer, null, 'a call of the next message runs: the refusal is before it')
+  assert.deepEqual(topicsErrors(box), [])
+})
+
+test('a call of the same message as the call held back with the rules is held back even when that refusal is written before it, as the model wrote both calls before it read the refusal', (t) => {
+  // Claude Code 2.1.311 starts the first call of a message while the model is still writing the next
+  // (its streaming tool executor runs a call as soon as its block arrives), and records the call's
+  // result as soon as it is done, before the rest of the message. So a fast refusal can be written
+  // between two calls of one message. The calls of one message share the message's id.
+  const box = sandbox(t)
+  writeDetail(box, COMMITS)
+  for (const agentId of [null, AGENT]) {
+    const what = agentId ? 'a subagent' : 'the main session'
+    const repo = box.repo(agentId ? 'shop-agent' : 'shop', 'feat/12-topics')
+    const session = new Conversation(repo)
+    const conversation = agentId ? new Conversation(repo, { agentId }) : session
+    const [held, beside] = threeCalls(repo, agentId ? { agentId } : {})
+
+    const message = conversation.message([held])
+    const refusal = runTopicsHook(box, held).denied
+    assert.ok(refusal?.includes(COMMITS.body), `${what}: the first call is held back with the rules`)
+    conversation.refused(held, refusal)
+    // The model is still writing the same message when the refusal is recorded.
+    conversation.message([beside], message)
+    const denied = runTopicsHook(box, beside).denied
+    assertPointsToTheOther(denied, `${what}: the call of the same message, written after the refusal`)
+    conversation.refused(beside, denied)
+
+    const next = bashPayload(repo, 'git commit -am "fix the total"', agentId ? { agentId } : {})
+    conversation.message([next])
+    assert.equal(runTopicsHook(box, next).answer, null, `${what}: a call of the next message runs, as the model read the refusal before it`)
+  }
   assert.deepEqual(topicsErrors(box), [])
 })
 
