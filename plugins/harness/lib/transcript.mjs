@@ -82,6 +82,17 @@ export function subagentsDir(transcriptPath) {
   return join(transcriptPath.replace(/\.jsonl$/, ''), 'subagents')
 }
 
+/**
+ * The transcript of the subagent `agentId` of a session, given the session's
+ * transcript path: Claude Code sends a subagent's hooks the session's path,
+ * and keeps the subagent's own beside it. `null` for an id that is not a
+ * plain file name, as no transcript of Claude Code's is named by one.
+ */
+export function subagentTranscript(transcriptPath, agentId) {
+  if (typeof agentId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(agentId)) return null
+  return join(subagentsDir(transcriptPath), `agent-${agentId}.jsonl`)
+}
+
 /** Every subagent transcript of a session, as `{ agentId, path, agentType }`, in a stable order. */
 export function listSubagents(transcriptPath) {
   const dir = subagentsDir(transcriptPath)

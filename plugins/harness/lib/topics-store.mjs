@@ -5,9 +5,10 @@
  * `<harness home>/topics/<session id>/main.json` for the session's own
  * conversation, and `agent-<agent id>.json` beside it for each subagent:
  * a subagent does not see what the session's hooks added, so it is tracked
- * apart. Each file is `{ version, added, reported, updated_at }`: the topics
- * handed over, and the problems with the detail files already written to the
- * error log, so each is written once.
+ * apart. Each file is `{ version, added, held, unfound, reported, updated_at }`:
+ * the topics handed over, those whose rules went out in a refusal not yet
+ * seen in the agent's transcript (see `readRecord`), and the problems with
+ * the detail files already written to the error log, so each is written once.
  *
  * The records of every agent of a session are removed when a conversation of
  * that session is compacted or cleared, as no event says which agent's it
@@ -35,14 +36,24 @@ export function recordFile(home, sessionId, agentId) {
   return join(topicsFolder(home), fileName(recordSession(sessionId)), agent)
 }
 
-const empty = () => ({ version: 1, added: [], reported: [] })
+const empty = () => ({ version: 1, added: [], reported: [], held: [], unfound: [] })
 
 const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string')
+
+const holds = (value) => Array.isArray(value) && value.every((item) => item !== null && typeof item === 'object' && typeof item.topic === 'string' && typeof item.id === 'string')
 
 /**
  * The record at `file`, or an empty one when there is none. A record that is
  * not one the hook wrote is read as empty, so it is written over rather than
  * stopping every call that reads it. Throws when the file cannot be read.
+ *
+ * - `added`: the topics in the agent's conversation.
+ * - `held`: `{ topic, id }` for each topic whose rules went out in the
+ *   refusal of the call `id`, and that counts as added once that refusal is
+ *   seen in the agent's transcript before one of its calls.
+ * - `unfound`: the topics for which a call was held back once because it was
+ *   not found in the agent's transcript in time.
+ * - `reported`: the problems with the detail files already in the error log.
  */
 export function readRecord(file) {
   let record
@@ -52,18 +63,21 @@ export function readRecord(file) {
     if (error instanceof SyntaxError) return empty()
     throw error
   }
-  if (record === null || typeof record !== 'object' || !strings(record.added) || !strings(record.reported ?? [])) return empty()
-  return { version: 1, added: record.added, reported: record.reported ?? [] }
+  if (record === null || typeof record !== 'object' || !strings(record.added) || !strings(record.reported ?? []) || !holds(record.held ?? []) || !strings(record.unfound ?? [])) return empty()
+  return { version: 1, added: record.added, reported: record.reported ?? [], held: (record.held ?? []).map(({ topic, id }) => ({ topic, id })), unfound: record.unfound ?? [] }
 }
 
-/** Change the record at `file` under its lock, and return what `change` returns. */
-export function updateRecord(file, change) {
+/**
+ * Change the record at `file` under its lock, and return what `change`
+ * returns. `lock` is passed to `withLock`, for a caller with a time limit.
+ */
+export function updateRecord(file, change, lock = {}) {
   return withLock(file, () => {
     const record = readRecord(file)
     const result = change(record)
     writeJsonAtomic(file, { ...record, updated_at: new Date().toISOString() })
     return result
-  })
+  }, lock)
 }
 
 /** Remove the record at `file`, under its lock, so its agent is handed every topic again. */

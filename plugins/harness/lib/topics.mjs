@@ -402,6 +402,15 @@ export const PROMPT_LEAD = `The harness added the rules below because this promp
 /** What the backstop's refusal starts with. */
 export const HOLD_LEAD = `The harness held this call back once, so that you read the rules it needs first. Nothing was run. Read the rules below, then make the same call again: it is not held back for these rules again in this conversation. This is not a failure and not a refusal to work around. ${OWN_RULES}`
 
+/** What a call made at the same time as the one held back with its rules is answered: those rules are in that call's answer. */
+export const SAME_TIME_LEAD = 'The harness held this call back, so that the rules it needs are read before it runs. Nothing was run. You made it at the same time as another call that was held back with those rules: read them in that call\'s answer, then make this call again.'
+
+/** What a call is answered, once, when the hook cannot find it in the agent's transcript in time. */
+export const NOT_FOUND_LEAD = 'The harness held this call back once more: it could not find this call in the conversation yet, so it cannot tell whether the rules it needs were read before it. Nothing was run. They are in the answer to an earlier call that was held back with them. Make this call again: it is not held back for this reason again in this conversation.'
+
+/** A refusal that points to the rules handed over elsewhere: `lead`, then the topics, named. */
+export const pointTo = (lead, topics) => `${lead}\n\nThe rules it needs: ${topics.map((topic) => `${topic.title} (${topic.file})`).join('; ')}.`
+
 const LONGEST_LEAD = [PROMPT_LEAD, HOLD_LEAD].reduce((a, b) => (a.length >= b.length ? a : b))
 
 const count = (n) => n.toLocaleString('en-US')
