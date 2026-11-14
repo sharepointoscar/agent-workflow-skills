@@ -1,7 +1,7 @@
 {
   "name": "harness",
   "displayName": "Harness",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Standing rules enforced by the system around the model, not by the model remembering them. First piece: every finished task leaves a change receipt that says how its result was produced.",
   "author": {
     "name": "DevOpsOscar",
