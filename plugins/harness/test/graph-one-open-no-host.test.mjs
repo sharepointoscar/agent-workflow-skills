@@ -9,7 +9,10 @@
  * whose `HARNESS-TASK` line names no host, `acme/shop#7`, means the
  * repository whose checkout files its graph under `github.com/acme/shop`:
  * declaring a task that graph has open is refused, and so is the checkout
- * declaring a task the host-less graph has open.
+ * declaring a task the host-less graph has open. When the harness home files
+ * that owner and name under more than one host, which one the line means
+ * cannot be told, and declaring is refused until the line names the host
+ * (Bear, 2026-11-14).
  */
 
 import { test } from 'node:test'
@@ -22,6 +25,8 @@ import { sandbox } from './helpers/sandbox.mjs'
 
 /** The session of an orchestrator that works in no checkout. */
 const ELSEWHERE = 'eeeeeeee-1111-4222-8333-444444444444'
+/** The session of an orchestrator that works in no checkout and names the host. */
+const NAMED = 'eeeeeeee-1111-4222-8333-555555555555'
 
 /** Every graph file under the harness home, as paths relative to its graph folder. */
 function graphFiles(box) {
@@ -84,4 +89,30 @@ test('a person can trust that a task a host-less graph has open is not declared 
   assert.ok(declared.text.includes('#13 · "The total is shown" is a task of the task graph of issue #7'), declared.text)
   assert.ok(declared.text.includes('filed under "acme/shop#7", which is open.'), declared.text)
   assert.deepEqual(graphFiles(box), before, 'no second graph was written')
+})
+
+test('a person whose repository is filed under two hosts is asked to name the host when a line outside any checkout names none: declaring is refused, names both hosts, and nothing is written, and a line that names the host declares', (t) => {
+  const { box, repo } = shop(t)
+  assert.equal(callGraph(box, repo, 'declare', { nodes: [node(13, 'total')] }).isError, false)
+  const enterprise = box.repo('shop-enterprise', 'feat/9-shop')
+  box.git(enterprise, 'remote', 'add', 'origin', 'https://ghe.example.com/acme/shop.git')
+  assert.equal(callGraph(box, enterprise, 'declare', { nodes: [node(14, 'basket')] }).isError, false)
+  const before = graphFiles(box)
+  assert.deepEqual(before, ['ghe.example.com/acme/shop/9.json', 'github.com/acme/shop/6.json'])
+
+  const dir = elsewhere(box)
+  const declared = callGraph(box, dir, 'declare', { nodes: [node(21, 'refund')] }, { sessionId: ELSEWHERE })
+  assert.equal(declared.isError, true, declared.text)
+  assert.match(declared.text, /must name the host/, declared.text)
+  assert.ok(declared.text.includes('ghe.example.com and github.com'), declared.text)
+  assert.ok(declared.text.includes('"HARNESS-TASK github.com/acme/shop#7"'), declared.text)
+  assert.match(declared.text, /Nothing was declared\./)
+  assert.deepEqual(graphFiles(box), before, 'no graph was written')
+
+  // The line names the host: the repository is that one, and its graph is filed under it.
+  const named = box.folder('named')
+  new Work(box, named, { sessionId: NAMED, branch: null, prompt: 'HARNESS-TASK github.com/acme/shop#7' })
+  const declaredThere = callGraph(box, named, 'declare', { nodes: [node(21, 'refund')] }, { sessionId: NAMED })
+  assert.equal(declaredThere.isError, false, declaredThere.text)
+  assert.deepEqual(graphFiles(box), [...before, 'github.com/acme/shop/7.json'].sort())
 })
