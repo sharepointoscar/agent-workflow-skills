@@ -86,3 +86,8 @@ test('a person can trust that a folder name printed by a command substitution is
   const { box, repo } = atHome(t)
   stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/$(echo ${name})/shop/6.json`)
 })
+
+test('a person can trust that the backtick form of the substitution is stopped the same: ``chmod 000 ~/.claude/harness/`echo graph`/shop/6.json``', (t) => {
+  const { box, repo } = atHome(t)
+  stopped(box, repo, (name) => `chmod 000 ~/.claude/harness/\`echo ${name}\`/shop/6.json`)
+})
