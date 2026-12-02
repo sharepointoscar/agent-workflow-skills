@@ -2859,8 +2859,13 @@ you add one, or installed copies stay on the old version.
 ### Running the harness tests
 
 ```bash
-node --test plugins/harness/test/*.test.mjs
+node scripts/test-harness.mjs --tier fast --validate-claude   # ~16s local gate + manifest check
+node scripts/test-harness.mjs --tier parity                    # Claude Code vs Antigravity contract suite
+node scripts/test-harness.mjs --tier full --concurrency 4      # full 120+ file regression suite
+node --test plugins/harness/test/*.test.mjs                    # run all harness tests directly
 ```
+
+See [docs/testing.md](docs/testing.md) for layer targeting (`--tier layer <name>`), sharding (`--shard 1/4`), and GitHub Actions CI details.
 
 They need only `node`, `git` and `ps`. Nothing is mocked, but for the one test-only fault injector
 below: each test makes real repositories in a temporary
