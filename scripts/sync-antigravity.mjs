@@ -241,12 +241,14 @@ function buildAntigravityHarnessPlugin(repoDir) {
       ],
       PostToolUse: [
         { matcher: 'run_command', hooks: [{ type: 'command', command: hookCmd('retry.mjs'), timeout: 30 }] },
+        { matcher: '*', hooks: [{ type: 'command', command: hookCmd('context.mjs'), timeout: 15 }] },
       ],
       Stop: [
         { type: 'command', command: hookCmd('receipt.mjs'), timeout: 30 },
         { type: 'command', command: hookCmd('rules-stop.mjs'), timeout: 30 },
         { type: 'command', command: hookCmd('check.mjs'), timeout: 30 },
         { type: 'command', command: hookCmd('rounds.mjs'), timeout: 30 },
+        { type: 'command', command: hookCmd('context.mjs'), timeout: 15 },
       ],
     },
   }
@@ -280,6 +282,11 @@ function buildAntigravityHarnessPlugin(repoDir) {
       name: 'harness-graph',
       script: 'graph.mjs',
       description: 'Show the harness task graph for the current branch.',
+    },
+    {
+      name: 'harness-context',
+      script: 'context-report.mjs',
+      description: 'Measure per-call context window usage and top tool-output consumers for a transcript.',
     },
   ].map((item) => ({
     name: item.name,

@@ -18,7 +18,11 @@
       { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/topics.mjs"], "timeout": 30 }] }
     ],
     "PostToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/retry.mjs"], "timeout": 30 }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/retry.mjs"], "timeout": 30 }] },
+      { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/context.mjs"], "timeout": 15 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/context.mjs"], "timeout": 15 }] }
     ],
     "PostToolUseFailure": [
       { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/retry.mjs"], "timeout": 30 }] }
@@ -34,7 +38,8 @@
       { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/receipt.mjs"], "timeout": 30 }] },
       { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/rules-stop.mjs"], "timeout": 30 }] },
       { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/check.mjs"], "timeout": 30 }] },
-      { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/rounds.mjs"], "timeout": 30 }] }
+      { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/rounds.mjs"], "timeout": 30 }] },
+      { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/context.mjs"], "timeout": 15 }] }
     ],
     "SubagentStop": [
       { "hooks": [{ "type": "command", "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/hooks/receipt.mjs"], "timeout": 30 }] },
