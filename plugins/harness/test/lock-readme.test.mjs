@@ -20,7 +20,7 @@ import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
 
 const { DROP_IN_NAME, PLUGIN_ID, dropInFile } = await import('../lib/lock.mjs')
 
-const README = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+const README = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
 
 /** The text of the README section headed `heading`, up to the next heading of its level or above. */
 function section(heading) {

@@ -723,7 +723,7 @@ test('a person who wrote a number too large for JSON to hold as a retry limit or
 
 test('the README tells a person what the backstop is, how to set it and what its refusal says, that a command which runs out of time is a failure while one started in the background is not, what they are told when the harness home cannot be written in, that an id made up for each run is set aside when two errors are compared, and that a background command reporting back is not a reply', async () => {
   const { DEFAULT_BACKSTOP, attemptRefused } = await import('../lib/retry.mjs')
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### The retry limit\n')
   assert.notEqual(start, -1, 'the harness section has a part for the retry limit')

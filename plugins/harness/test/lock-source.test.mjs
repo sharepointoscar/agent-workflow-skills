@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
-const README = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+const README = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
 
 /** The text of the README section headed `heading`, up to the next heading of its level or above. */
 function section(heading) {

@@ -162,7 +162,7 @@ test('Claude Code runs the check hook when a session stops and when a subagent s
 
 test('the README tells a person which sentences count as a report of done, which words keep a sentence from counting, and what the proof cannot see', async () => {
   const { HEDGES } = await import('../lib/check-stop.mjs')
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
   assert.ok(part.length > 1000, 'the README has a part called Proof of done')
   const hedged = part.split('\n').find((line) => line.startsWith('| nothing (hedged) |'))
@@ -172,7 +172,7 @@ test('the README tells a person which sentences count as a report of done, which
 })
 
 test('the README tells a person that the plugin ships four tool servers, how a wrapped command and a shell write are read, how a blocked task is recovered, what the receipt keeps of the check, and what has not been seen live yet', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   assert.match(readme, /The plugin ships four tool servers/)
   assert.doesNotMatch(readme, /\btwo tool servers\b/, 'and nowhere still says two')
   const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))

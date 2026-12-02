@@ -428,7 +428,7 @@ test('when the comments on the issue cannot be read, or the earlier comment cann
 })
 
 test('the README tells a person where a receipt is kept, the line that names a task, the mark on a posted receipt and how to compare two runs', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   const start = readme.indexOf('## The harness plugin')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1))
   for (const needle of [
@@ -466,7 +466,7 @@ test('the README tells a person where a receipt is kept, the line that names a t
 
 test('the README tells a person that a tool call they refused is still a tool call and a correction, but is no file read and no sign of where the agent worked', () => {
   // Ruling of 2026-11-11 on a tool call the permission prompt refused.
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   const start = readme.indexOf('## The harness plugin')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
   for (const needle of [
@@ -524,7 +524,7 @@ test('a person who asks for a task\'s receipt from its checkout is told where wo
 })
 
 test('the README tells a person which branch a task line may name, what "no receipt" says of work filed without a host, that a file holding no receipt is called damaged, what a lock that cannot be removed says, and what a refused test command counts as', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, '..', '..', 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
   const start = readme.indexOf('## The harness plugin')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1)).replace(/\s+/g, ' ')
   for (const needle of [
