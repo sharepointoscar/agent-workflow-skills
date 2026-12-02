@@ -84,15 +84,21 @@ export function lineText(line) {
   return `HARNESS-TASK ${line.host ? `${line.host}/` : ''}${line.repo}${line.issue !== undefined ? `#${line.issue}` : `@${line.branch}`}`
 }
 
+/** What the harness home is looked through for the host of a line that names none: the state and the task graph of the owner and name. */
+export const HOST_LOOKED_IN = ['state', 'graph']
+
 /**
- * Where the state of the work a `HARNESS-TASK` line names is filed: as its
- * receipt is (`byLine()` in `receipt-place.mjs`). A line that names no host,
- * for a repository of which no checkout was found, is filed under the one
- * host the harness home already holds that owner and name's state under,
- * when exactly one does: one task is then one state file.
+ * Where the state, the check and the task graph of the work a `HARNESS-TASK`
+ * line names are filed: as its receipt is (`byLine()` in
+ * `receipt-place.mjs`). A line that names no host, for a repository of which
+ * no checkout was found, is filed under the one host the harness home already
+ * holds that owner and name's state or task graph under, when exactly one
+ * does: one task is then one state file and one task graph. When more than
+ * one does, none is guessed, and the declare tool of the graph asks for a
+ * line that names the host.
  */
 export function byLine(line, dirs) {
-  return withHost(filedByLine(line, dirs), [], 'state')
+  return withHost(filedByLine(line, dirs), [], HOST_LOOKED_IN)
 }
 
 /**

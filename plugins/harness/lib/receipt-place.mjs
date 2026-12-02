@@ -1,8 +1,10 @@
 /**
  * Where work is filed: the folder of a repository's tasks, and the task a
- * `HARNESS-TASK` line names. The receipt and the state of a task are filed
- * the same way, so both ask here: the receipt (`receipt.mjs`,
- * `hooks/receipt.mjs`) and the state (`state.mjs`, `state-place.mjs`).
+ * `HARNESS-TASK` line names. The receipt, the state, the check, the rounds
+ * and the task graph of a task are filed the same way, so all of them ask
+ * here: the receipt (`receipt.mjs`, `hooks/receipt.mjs`), the state
+ * (`state.mjs`, `state-place.mjs`), the check (`check.mjs`), the rounds
+ * (`rounds.mjs`) and the task graph (`graph.mjs`).
  */
 
 import { readdirSync, statSync } from 'node:fs'
@@ -11,13 +13,26 @@ import { branchTip, repoContext, workTreeOf } from './git.mjs'
 import { foldersHolding, harnessHome } from './home.mjs'
 import { issueFromBranch, repoFolders, taskFor } from './task.mjs'
 
-/** The disk as it is: the names of the folders in a folder, as they were made, and whether a path is a file. */
+/**
+ * The disk as it is: the names of the folders in a folder, as they were made,
+ * the names of everything in a folder, and whether a path is a file. A folder
+ * that is not there holds nothing; one that is there and cannot be read is
+ * said to be, by the error it gave.
+ */
 const DISK = {
   foldersIn(dir) {
     try {
       return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
     } catch {
       return []
+    }
+  },
+  namesIn(dir) {
+    try {
+      return readdirSync(dir)
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
+      throw error
     }
   },
   isFile(path) {
@@ -42,11 +57,15 @@ function heldUnder(dir, folders, disk) {
   return spelledAs(dir, folders[0], disk).flatMap((name) => heldUnder(join(dir, name), folders.slice(1), disk))
 }
 
+/** Whether a repository's name has an owner, and so is filed in lower case. */
+const hasOwner = (name) => name.split('/').filter(Boolean).length > 1
+
 /**
  * The folder the files of a repository's tasks are kept in under
- * `<home>/<kind>/`, `kind` being `receipts` or `state`, given the
- * repository's name from `repoContext()` or as a `HARNESS-TASK` line spells
- * it. `file` is the name of the task's file, when one task is asked about.
+ * `<home>/<kind>/`, `kind` being `receipts`, `state`, `check`, `rounds` or
+ * `graph`, given the repository's name from `repoContext()` or as a
+ * `HARNESS-TASK` line spells it. `file` is the name of the task's file, when
+ * one task is asked about.
  *
  * A repository with an owner is filed in lower case, host, owner and name:
  * GitHub treats `Acme/Shop` and `acme/shop` as one repository, so they are
@@ -74,13 +93,37 @@ function heldUnder(dir, folders, disk) {
  */
 export function taskFolder(home, kind, repoName, file = null, disk = DISK) {
   const name = String(repoName)
-  const hasOwner = name.split('/').filter(Boolean).length > 1
-  if (!hasOwner) return join(home, kind, ...repoFolders(name))
+  if (!hasOwner(name)) return join(home, kind, ...repoFolders(name))
   const base = join(home, kind)
   const folders = repoFolders(name.toLowerCase())
   const held = heldUnder(base, folders, disk)
   const holding = file === null ? undefined : held.find((dir) => disk.isFile(join(dir, file)))
   return holding ?? held[0] ?? folders.reduce((dir, folder) => join(dir, spelledAs(dir, folder, disk)[0] ?? folder), base)
+}
+
+/**
+ * Every file of a task of a repository under `<home>/<kind>/`, as paths:
+ * those in each folder `taskFolder()` looks at, the lower-case folder first,
+ * and in each folder by name. A folder made in mixed case before names were
+ * folded is read with the lower-case one beside it, so no task filed before
+ * is passed over. A folder that cannot be read throws, by the error it gave.
+ */
+export function taskFiles(home, kind, repoName, disk = DISK) {
+  const name = String(repoName)
+  const folders = hasOwner(name) ? heldUnder(join(home, kind), repoFolders(name.toLowerCase()), disk) : [join(home, kind, ...repoFolders(name))]
+  return folders.flatMap((dir) => disk.namesIn(dir).filter((each) => each.endsWith('.json')).sort().map((each) => join(dir, each)))
+}
+
+/**
+ * The hosts the harness home holds the owner and name `remote` under, in any
+ * of `kinds` (one kind, or a list of them), by name and once each: the host
+ * of every folder `foldersHolding()` finds, the folder with no host left out.
+ */
+export function hostsHolding(home, kinds, remote) {
+  const folders = [].concat(kinds).flatMap((kind) => foldersHolding(home, kind, remote)).filter((folder) => folder.host !== null)
+  const hosts = new Map()
+  for (const folder of folders) if (!hosts.has(folder.host.toLowerCase())) hosts.set(folder.host.toLowerCase(), folder)
+  return [...hosts.values()].sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0))
 }
 
 /** How many checkouts are looked at to find the repository a line names. */
@@ -153,8 +196,9 @@ export const isSameTask = (a, b) => a.ctx.remote !== null && b.ctx.remote !== nu
  *    same. A session started elsewhere is then filed with the subagent it
  *    sent into a checkout.
  * 2. In the harness home: the one host that already holds that owner and
- *    name under `kind` (`receipts` or `state`), when exactly one does. The
- *    filing then says the host was `lookedUp`.
+ *    name under `kind`, one kind or a list of them (`receipts`, `state`,
+ *    `graph`), when exactly one does (`hostsHolding()`). The filing then
+ *    says the host was `lookedUp`.
  *
  * With neither, or when more than one host is found, the filing is returned
  * as it is: none is guessed, and the work is filed by owner and name alone.
@@ -166,7 +210,7 @@ export function withHost(filing, others, kind) {
   if (hosts.size > 1) return filing
   if (hosts.size === 1) return { ...filing, ctx: (found.find((other) => other.ctx.root !== null && !other.ctx.left) ?? found[0]).ctx }
 
-  const held = foldersHolding(harnessHome(), kind, filing.ctx.remote).filter((folder) => folder.host !== null)
+  const held = hostsHolding(harnessHome(), kind, filing.ctx.remote)
   if (held.length !== 1) return filing
   return { ...filing, ctx: { ...filing.ctx, name: held[0].name, host: held[0].host, remote: held[0].remote, lookedUp: true } }
 }
