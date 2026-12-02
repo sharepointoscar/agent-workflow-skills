@@ -1,0 +1,84 @@
+{
+  "title": "Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle",
+  "footer": "agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)",
+  "baseColor": "#3b82f6",
+  "trailOpacity": 0.2,
+  "alwaysVisible": ["g-bg", "g-title"],
+  "timing": {
+    "draw": 900,
+    "hold": 2600,
+    "pulseCycle": 1200,
+    "outro": 1000
+  },
+  "overview": {
+    "title": "Full Architecture — 6-Step Governance Flow",
+    "html": "Press <b>Play</b> or click any numbered step to see how every tool call, subagent brief, context window snapshot, and autonomous loop pass is governed outside the model."
+  },
+  "complete": {
+    "color": "#22c55e",
+    "title": "Complete — Deterministic Governance Across Both Harnesses",
+    "html": "Every rule runs outside the model's memory, writes a local audit trail under <code>~/.claude/harness/</code>, and is continuously verified by the dual-harness parity test suite in GitHub Actions."
+  },
+  "steps": [
+    {
+      "n": 1,
+      "path": "p1",
+      "flow": "f1",
+      "color": "#3b82f6",
+      "tag": "normalize",
+      "focus": ["g-agents-shell", "g-claude", "g-antigravity", "g-adapter"],
+      "title": "Intercept tool call & normalize host payload",
+      "html": "Both <b>Claude Code</b> (<code>snake_case</code>) and <b>Google Antigravity</b> (<code>camelCase</code> protojson) invoke the same Node.js hooks over stdin. <code>lib/antigravity.mjs</code> translates tool names, MCP prefixes, and errors into one canonical contract."
+    },
+    {
+      "n": 2,
+      "path": "p2",
+      "flow": "f2",
+      "color": "#ef4444",
+      "tag": "layer 1",
+      "focus": ["g-adapter", "g-engine-shell", "g-pretool"],
+      "title": "Enforce mechanical rules, gates & 3-strike retry limits",
+      "html": "Before any shell command or file edit executes, <b>Layer 1 PreToolUse hooks</b> run synchronously: <code>rules-tool.mjs</code> bans <code>git add .</code> and <code>--squash</code>, <code>gates.mjs</code> blocks pushes to <code>main</code>, and <code>retry.mjs</code> stops the 4th identical failing retry."
+    },
+    {
+      "n": 3,
+      "path": "p3",
+      "flow": "f3",
+      "color": "#ec4899",
+      "tag": "layer 2",
+      "focus": ["g-adapter", "g-engine-shell", "g-prompt"],
+      "title": "Gate subagent briefs & run plain-English A/B evals",
+      "html": "Before launching a subagent (<code>Agent</code> or <code>invoke_subagent</code>), <code>brief.mjs</code> verifies <b>Mission, Files, Tests, and Escalation</b> are present. Offline, <code>prompt-eval.mjs</code> captures failing transcripts and scores prompt edits as <b>KEEP</b> or <b>REVERT</b>."
+    },
+    {
+      "n": 4,
+      "path": "p4",
+      "flow": "f4",
+      "color": "#22c55e",
+      "tag": "verdict",
+      "focus": ["g-engine-shell", "g-pretool", "g-verdicts"],
+      "title": "Return deterministic verdict to the host",
+      "html": "The adapter translates the canonical decision back to each host: <b>ALLOW</b> (<code>null</code> / <code>allow</code>) lets safe calls run, <b>HOLD</b> (<code>ask</code> / <code>force_ask</code>) pauses for human confirmation, and <b>DENY</b> hard-blocks the tool while quoting the exact rule."
+    },
+    {
+      "n": 5,
+      "path": "p5",
+      "flow": "f5",
+      "color": "#14b8a6",
+      "tag": "layer 3",
+      "focus": ["g-engine-shell", "g-context", "g-ledger", "g-ci"],
+      "title": "Track context budget, write receipts & verify in CI",
+      "html": "On <code>PostToolUse</code>, <code>PreCompact</code>, and <code>Stop</code>, <b>Layer 3</b> measures peak context ratio, trims oversized tool output, and persists receipts and ledgers under <code>~/.claude/harness/</code>. All 4 layers are continuously verified by <code>scripts/test-harness.mjs</code>."
+    },
+    {
+      "n": 6,
+      "path": "p6",
+      "flow": "f6",
+      "color": "#f59e0b",
+      "tag": "layer 4",
+      "focus": ["g-loop", "g-agents-shell", "g-claude", "g-antigravity"],
+      "title": "Bound autonomous runs with fresh-pass circuit breakers",
+      "html": "For multi-pass work, <code>scripts/loop.mjs</code> launches fresh Claude or Antigravity passes bounded by <b>6 hard breakers</b> (passes, wall clock, turns, tool calls, tokens, and no-progress). Any approval gate immediately escalates to <code>waiting_for_person</code>."
+    }
+  ]
+}

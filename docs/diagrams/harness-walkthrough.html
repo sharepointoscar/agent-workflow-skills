@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle</title>
+<style>
+/* diagram-animator — chrome + animation states.
+ * Everything themable is a CSS custom property on :root, so a light theme or a
+ * brand palette is a variable swap rather than a rewrite. See
+ * references/theming.md for the ready-made variable blocks. */
+:root{
+  --bg:#0d1117;
+  --panel:#161b22;
+  --edge:#30363d;
+  --fg:#e6edf3;
+  --muted:#8b949e;
+  --kbd:#1c2430;
+  --btn:#1c2430;
+  --btn-hover:#26313f;
+  --btn-primary:#1d4ed8;
+  --btn-primary-hover:#2563eb;
+  --btn-primary-edge:#3b82f6;
+  --glow:#3b82f6;            /* set per step by the engine */
+  --dim-opacity:.10;         /* how far unfocused layers fall back */
+  --focus-blur-1:7px;
+  --focus-blur-2:16px;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);
+  font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif;}
+.wrap{max-width:1720px;margin:0 auto;padding:18px 20px 40px}
+
+/* ------------------------------------------------------------- caption bar */
+.caption{
+  display:flex;gap:16px;align-items:flex-start;background:var(--panel);
+  border:1px solid var(--edge);border-left:4px solid var(--glow);
+  border-radius:10px;padding:14px 18px;margin-bottom:14px;min-height:86px;
+  transition:border-color .35s ease;
+}
+.cap-num{
+  flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  font-size:19px;font-weight:700;color:#fff;background:var(--glow);
+  box-shadow:0 0 18px -2px var(--glow);
+  transition:background .35s ease,box-shadow .35s ease;
+}
+.cap-body{flex:1;min-width:0}
+.cap-title{font-size:15px;font-weight:700;margin:2px 0 5px;letter-spacing:.2px}
+.cap-text{font-size:13px;line-height:1.55;color:var(--muted)}
+.cap-text b{color:var(--fg);font-weight:600}
+.cap-tag{
+  display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;
+  font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
+  border:1px solid var(--glow);color:var(--glow);vertical-align:2px;
+}
+
+/* --------------------------------------------------------------- controls */
+.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+button{
+  background:var(--btn);color:var(--fg);border:1px solid var(--edge);border-radius:8px;
+  padding:8px 13px;font-size:13px;cursor:pointer;font-family:inherit;line-height:1;
+  transition:background .15s,border-color .15s,color .15s;
+}
+button:hover{background:var(--btn-hover);border-color:#4b5563}
+button:active{transform:translateY(1px)}
+button.primary{background:var(--btn-primary);border-color:var(--btn-primary-edge);
+  font-weight:600;min-width:104px}
+button.primary:hover{background:var(--btn-primary-hover)}
+.chips{display:flex;gap:6px;margin-left:4px}
+.chip{
+  width:31px;height:31px;border-radius:50%;display:grid;place-items:center;
+  font-size:12px;font-weight:700;cursor:pointer;user-select:none;
+  background:var(--btn);border:1px solid var(--edge);color:var(--muted);
+  transition:all .2s ease;
+}
+.chip:hover{border-color:#6b7280;color:var(--fg)}
+.chip.done{color:#fff;opacity:.72}
+.chip.active{color:#fff;transform:scale(1.16);opacity:1}
+.spacer{flex:1}
+.hint{font-size:11px;color:#6b7280}
+kbd{background:var(--kbd);border:1px solid var(--edge);border-bottom-width:2px;
+  border-radius:4px;padding:1px 5px;font-size:10px;font-family:inherit;color:var(--muted)}
+input[type=range]{accent-color:var(--glow);width:190px}
+
+/* ------------------------------------------------------------------ stage */
+.stage{border:1px solid var(--edge);border-radius:12px;overflow:hidden;
+  background:var(--bg);box-shadow:0 12px 40px -18px #000}
+svg#diagram{display:block;width:100%;height:auto}
+.foot{margin-top:14px;font-size:11px;color:#6b7280;line-height:1.7}
+
+/* -------------------------------------------------------- animation states
+ * Dimmable units are FLAT SIBLINGS (see references/grouping.md). Nesting them
+ * would multiply opacities and make a highlighted child inside a dimmed parent
+ * impossible to reach full brightness. */
+.layer{transition:opacity .5s cubic-bezier(.4,0,.2,1), filter .5s ease}
+.layer.dim{opacity:var(--dim-opacity)}
+.layer.trail{opacity:.42}
+.layer.hot{opacity:1}
+.hot-glow{filter:drop-shadow(0 0 var(--focus-blur-1) var(--glow))
+                drop-shadow(0 0 var(--focus-blur-2) var(--glow))}
+
+.flowline{transition:opacity .4s ease}
+.draw{fill:none;stroke-linecap:round;pointer-events:none}
+.pulse{pointer-events:none}
+.badge{transform-box:fill-box;transform-origin:center;
+  transition:transform .06s linear,opacity .12s linear}
+
+/* ambient dash drift once the run reaches the end (and in overview) */
+#diagram.ambient .flowline{animation:drift 1.4s linear infinite}
+@keyframes drift{to{stroke-dashoffset:-18}}
+
+/* Frame export disables every non-seekable animation so screenshots are
+ * reproducible. export_frames.js sets this class before capturing. */
+body.exporting *,
+body.exporting *::before,
+body.exporting *::after{
+  animation:none !important;
+  transition:none !important;
+}
+body.exporting .chrome{display:none}
+
+@media (prefers-reduced-motion: reduce){
+  .layer{transition:none}
+  #diagram.ambient .flowline{animation:none}
+}
+
+
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="capture">
+
+    <div class="caption" id="caption">
+      <div class="cap-num" id="capNum">—</div>
+      <div class="cap-body">
+        <div class="cap-title" id="capTitle">Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle</div>
+        <div class="cap-text" id="capText">Press <b>Play</b> to walk through the flow.</div>
+      </div>
+    </div>
+
+    <div class="controls chrome">
+      <button class="primary" id="btnPlay">▶ Play</button>
+      <button id="btnPrev">◀ Prev</button>
+      <button id="btnNext">Next ▶</button>
+      <button id="btnRestart">↺ Restart</button>
+      <button id="btnSpeed">1×</button>
+      <div class="chips" id="chips"></div>
+      <input type="range" id="scrub" min="0" value="0" step="10"/><div class="spacer"></div>
+      <div class="hint"><kbd>space</kbd> play/pause &nbsp; <kbd>←</kbd><kbd>→</kbd> step &nbsp; <kbd>0</kbd> overview</div>
+    </div>
+
+    <div class="stage">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" id="diagram">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a0f1e"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+    </marker>
+    <marker id="arr-pink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ec4899"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#14b8a6"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <g id="g-bg" class="layer">
+    <rect x="0" y="0" width="1200" height="680" fill="url(#bg-grad)"/>
+  </g>
+
+  <g id="g-title" class="layer">
+    <text x="32" y="42" fill="#f8fafc" font-size="22" font-weight="700" letter-spacing="-0.3">Deterministic Governance Harness — Dual-Harness 4-Layer Architecture</text>
+    <text x="32" y="66" fill="#94a3b8" font-size="13">Runs outside the model in both Claude Code &amp; Google Antigravity (agy) · Zero-dependency Node.js hooks + MCP servers</text>
+    <line x1="32" y1="80" x2="1168" y2="80" stroke="#1e293b" stroke-width="1"/>
+  </g>
+
+  <g id="g-agents-shell" class="layer">
+    <rect x="24" y="96" width="218" height="292" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+    <text x="40" y="120" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1.1">AI CODING AGENTS</text>
+  </g>
+
+  <g id="g-claude" class="layer">
+    <rect x="38" y="136" width="190" height="108" rx="10" fill="#111c33" stroke="#38bdf8" stroke-width="1.5"/>
+    <circle cx="56" cy="158" r="5" fill="#38bdf8"/>
+    <text x="68" y="162" fill="#f8fafc" font-size="14" font-weight="700">Claude Code</text>
+    <text x="52" y="184" fill="#cbd5e1" font-size="11">hooks/hooks.json (9 events)</text>
+    <text x="52" y="203" fill="#94a3b8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">snake_case stdin</text>
+    <text x="52" y="222" fill="#7dd3fc" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Bash · Write · Edit · Agent</text>
+  </g>
+
+  <g id="g-antigravity" class="layer">
+    <rect x="38" y="262" width="190" height="108" rx="10" fill="#171430" stroke="#a78bfa" stroke-width="1.5"/>
+    <circle cx="56" cy="284" r="5" fill="#a78bfa"/>
+    <text x="68" y="288" fill="#f8fafc" font-size="14" font-weight="700">Antigravity (agy)</text>
+    <text x="52" y="310" fill="#cbd5e1" font-size="11">synced hooks.json + 4 MCPs</text>
+    <text x="52" y="329" fill="#94a3b8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">camelCase protojson</text>
+    <text x="52" y="348" fill="#c4b5fd" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">run_command · invoke</text>
+  </g>
+
+  <g id="g-loop" class="layer">
+    <rect x="24" y="438" width="218" height="214" rx="12" fill="#1c160c" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="40" y="462" fill="#fbbf24" font-size="11" font-weight="700" letter-spacing="1.0">LAYER 4 · LOOP RUNNER</text>
+    <text x="40" y="484" fill="#f8fafc" font-size="14" font-weight="700">Fresh-Pass Execution</text>
+    <text x="40" y="504" fill="#cbd5e1" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">scripts/loop.mjs</text>
+    <text x="40" y="528" fill="#fde68a" font-size="11" font-weight="600">6 Hard Circuit Breakers:</text>
+    <text x="40" y="548" fill="#cbd5e1" font-size="11">• maxPasses · maxWallMs</text>
+    <text x="40" y="566" fill="#cbd5e1" font-size="11">• maxTurns · maxToolCalls</text>
+    <text x="40" y="584" fill="#cbd5e1" font-size="11">• maxTokens · no_progress</text>
+    <rect x="38" y="602" width="190" height="32" rx="6" fill="#2e210a" stroke="#d97706" stroke-width="1"/>
+    <text x="133" y="622" fill="#fcd34d" font-size="11" font-weight="600" text-anchor="middle">HELD → waiting_for_person</text>
+  </g>
+
+  <g id="g-adapter" class="layer">
+    <rect x="292" y="136" width="176" height="234" rx="12" fill="#0f1d36" stroke="#3b82f6" stroke-width="1.75"/>
+    <text x="308" y="160" fill="#60a5fa" font-size="11" font-weight="700" letter-spacing="1.0">ADAPTER</text>
+    <text x="308" y="184" fill="#f8fafc" font-size="15" font-weight="700">Dual-Harness</text>
+    <text x="308" y="203" fill="#f8fafc" font-size="15" font-weight="700">Translator</text>
+    <text x="308" y="226" fill="#93c5fd" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">lib/antigravity.mjs</text>
+    <line x1="308" y1="240" x2="452" y2="240" stroke="#1e3a5f" stroke-width="1"/>
+    <text x="308" y="262" fill="#e2e8f0" font-size="11" font-weight="600">Inbound:</text>
+    <text x="308" y="279" fill="#94a3b8" font-size="10.5">Normalizes tool names,</text>
+    <text x="308" y="294" fill="#94a3b8" font-size="10.5">MCP prefixes &amp; errors</text>
+    <text x="308" y="318" fill="#e2e8f0" font-size="11" font-weight="600">Outbound:</text>
+    <text x="308" y="335" fill="#94a3b8" font-size="10.5">Claude: null / ask / deny</text>
+    <text x="308" y="350" fill="#94a3b8" font-size="10.5">agy: allow / force_ask / deny</text>
+  </g>
+
+  <g id="g-engine-shell" class="layer">
+    <rect x="518" y="96" width="356" height="556" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+    <text x="534" y="120" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1.1">HARNESS GOVERNANCE ENGINE · plugins/harness</text>
+  </g>
+
+  <g id="g-pretool" class="layer">
+    <rect x="534" y="136" width="324" height="154" rx="10" fill="#231218" stroke="#ef4444" stroke-width="1.5"/>
+    <text x="550" y="158" fill="#f87171" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 1 · PRETOOLUSE GUARDRAILS</text>
+    <text x="550" y="182" fill="#f8fafc" font-size="12" font-weight="600">rules-tool.mjs</text>
+    <text x="640" y="182" fill="#cbd5e1" font-size="10.5">blocks git add ., main commit, --squash</text>
+    <text x="550" y="206" fill="#f8fafc" font-size="12" font-weight="600">gates.mjs</text>
+    <text x="640" y="206" fill="#cbd5e1" font-size="10.5">denies push main · holds gh pr merge</text>
+    <text x="550" y="230" fill="#f8fafc" font-size="12" font-weight="600">retry.mjs</text>
+    <text x="640" y="230" fill="#cbd5e1" font-size="10.5">stops 4th identical failing retry</text>
+    <text x="550" y="254" fill="#f8fafc" font-size="12" font-weight="600">graph · check</text>
+    <text x="640" y="254" fill="#cbd5e1" font-size="10.5">file freezes, proof-of-done &amp; rounds</text>
+    <text x="550" y="276" fill="#fca5a5" font-size="10.5">Runs synchronously before every shell/write tool call</text>
+  </g>
+
+  <g id="g-prompt" class="layer">
+    <rect x="534" y="310" width="324" height="134" rx="10" fill="#241222" stroke="#ec4899" stroke-width="1.5"/>
+    <text x="550" y="332" fill="#f472b6" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 2 · PROMPT HYGIENE &amp; EVALS</text>
+    <text x="550" y="356" fill="#f8fafc" font-size="12" font-weight="600">brief.mjs</text>
+    <text x="646" y="356" fill="#cbd5e1" font-size="11">gates Agent / invoke_subagent briefs</text>
+    <text x="550" y="378" fill="#fbcfe8" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Required: Mission · Files · Tests · Escalation</text>
+    <text x="550" y="404" fill="#f8fafc" font-size="12" font-weight="600">prompt-eval</text>
+    <text x="646" y="404" fill="#cbd5e1" font-size="11">captures failing transcripts for A/B</text>
+    <text x="550" y="426" fill="#f9a8d4" font-size="10.5">Plain-English assertions → deterministic KEEP or REVERT</text>
+  </g>
+
+  <g id="g-context" class="layer">
+    <rect x="534" y="464" width="324" height="168" rx="10" fill="#0d2224" stroke="#14b8a6" stroke-width="1.5"/>
+    <text x="550" y="486" fill="#2dd4bf" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 3 · CONTEXT WINDOW BUDGET</text>
+    <text x="550" y="510" fill="#f8fafc" font-size="12" font-weight="600">context.mjs</text>
+    <text x="646" y="510" fill="#cbd5e1" font-size="11">PostToolUse · PreCompact · Stop</text>
+    <text x="550" y="534" fill="#f8fafc" font-size="12" font-weight="600">measure</text>
+    <text x="646" y="534" fill="#cbd5e1" font-size="11">per-call peak ratio &amp; top tool bloat</text>
+    <text x="550" y="558" fill="#f8fafc" font-size="12" font-weight="600">trim &amp; pack</text>
+    <text x="646" y="558" fill="#cbd5e1" font-size="11">head+tail output trim &amp; relevance pack</text>
+    <text x="550" y="582" fill="#f8fafc" font-size="12" font-weight="600">receipt.mjs</text>
+    <text x="646" y="582" fill="#cbd5e1" font-size="11">auto change receipt on Stop</text>
+    <text x="550" y="610" fill="#5eead4" font-size="10.5">Warns at 70% window · snapshots before compaction</text>
+  </g>
+
+  <g id="g-verdicts" class="layer">
+    <rect x="932" y="136" width="244" height="166" rx="12" fill="#0d2119" stroke="#22c55e" stroke-width="1.5"/>
+    <text x="948" y="160" fill="#4ade80" font-size="11" font-weight="700" letter-spacing="1.0">DETERMINISTIC VERDICTS</text>
+    <rect x="948" y="174" width="212" height="32" rx="6" fill="#14532d" stroke="#22c55e" stroke-width="1"/>
+    <text x="960" y="195" fill="#dcfce7" font-size="11.5" font-weight="700">ALLOW</text>
+    <text x="1020" y="195" fill="#bbf7d0" font-size="11">tool executes normally</text>
+    <rect x="948" y="216" width="212" height="32" rx="6" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
+    <text x="960" y="237" fill="#fef3c7" font-size="11.5" font-weight="700">HOLD</text>
+    <text x="1020" y="237" fill="#fde68a" font-size="11">ask / force_ask human</text>
+    <rect x="948" y="258" width="212" height="32" rx="6" fill="#450a0a" stroke="#ef4444" stroke-width="1"/>
+    <text x="960" y="279" fill="#fee2e2" font-size="11.5" font-weight="700">DENY</text>
+    <text x="1020" y="279" fill="#fecaca" font-size="11">blocked + rule quoted</text>
+  </g>
+
+  <g id="g-ledger" class="layer">
+    <rect x="932" y="326" width="244" height="156" rx="12" fill="#0d1e2b" stroke="#06b6d4" stroke-width="1.5"/>
+    <text x="948" y="350" fill="#22d3ee" font-size="11" font-weight="700" letter-spacing="1.0">AUDIT &amp; TASK STATE</text>
+    <text x="948" y="372" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">~/.claude/harness/</text>
+    <text x="948" y="396" fill="#cbd5e1" font-size="11">• receipts/  (per branch / issue)</text>
+    <text x="948" y="416" fill="#cbd5e1" font-size="11">• state/ · check/ · graph/ (MCP)</text>
+    <text x="948" y="436" fill="#cbd5e1" font-size="11">• context/   (window ledgers)</text>
+    <text x="948" y="460" fill="#67e8f9" font-size="10.5">Optional root lock: immutable via sudo</text>
+  </g>
+
+  <g id="g-ci" class="layer">
+    <rect x="932" y="506" width="244" height="146" rx="12" fill="#18132d" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="948" y="530" fill="#a78bfa" font-size="11" font-weight="700" letter-spacing="1.0">AUTOMATED CI &amp; PARITY</text>
+    <text x="948" y="554" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">scripts/test-harness.mjs</text>
+    <text x="948" y="578" fill="#cbd5e1" font-size="11">• --tier fast (~16s) · --tier parity (~5s)</text>
+    <text x="948" y="598" fill="#cbd5e1" font-size="11">• Claude vs Antigravity contract tests</text>
+    <text x="948" y="618" fill="#cbd5e1" font-size="11">• GitHub Actions: 4-shard full matrix</text>
+    <text x="948" y="638" fill="#c4b5fd" font-size="10.5">123+ sandboxed suites · zero mocks</text>
+  </g>
+
+  <!-- Flows (drawn after structural layers) -->
+  <g id="f1" class="layer flow">
+    <path id="p1" class="flowline" d="M 242 252 L 290 252" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-blue)"/>
+    <g class="badge">
+      <circle cx="266" cy="230" r="12" fill="#3b82f6"/>
+      <text x="266" y="234" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">1</text>
+    </g>
+    <text x="266" y="274" fill="#93c5fd" font-size="10" font-weight="600" text-anchor="middle">stdin</text>
+  </g>
+
+  <g id="f2" class="layer flow">
+    <path id="p2" class="flowline" d="M 468 212 L 532 212" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-red)"/>
+    <g class="badge">
+      <circle cx="496" cy="190" r="12" fill="#ef4444"/>
+      <text x="496" y="194" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">2</text>
+    </g>
+    <text x="496" y="232" fill="#fca5a5" font-size="10" font-weight="600" text-anchor="middle">PreTool</text>
+  </g>
+
+  <g id="f3" class="layer flow">
+    <path id="p3" class="flowline" d="M 468 292 L 494 292 L 494 376 L 532 376" fill="none" stroke="#ec4899" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-pink)"/>
+    <g class="badge">
+      <circle cx="494" cy="336" r="12" fill="#ec4899"/>
+      <text x="494" y="340" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">3</text>
+    </g>
+    <text x="480" y="398" fill="#f9a8d4" font-size="10" font-weight="600" text-anchor="end">brief</text>
+  </g>
+
+  <g id="f4" class="layer flow">
+    <path id="p4" class="flowline" d="M 858 212 L 930 212" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-green)"/>
+    <g class="badge">
+      <circle cx="894" cy="190" r="12" fill="#22c55e"/>
+      <text x="894" y="194" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">4</text>
+    </g>
+    <text x="894" y="232" fill="#86efac" font-size="10" font-weight="600" text-anchor="middle">verdict</text>
+  </g>
+
+  <g id="f5" class="layer flow">
+    <path id="p5" class="flowline" d="M 858 536 L 898 536 L 898 404 L 930 404" fill="none" stroke="#14b8a6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-teal)"/>
+    <g class="badge">
+      <circle cx="898" cy="472" r="12" fill="#14b8a6"/>
+      <text x="898" y="476" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">5</text>
+    </g>
+    <text x="898" y="556" fill="#5eead4" font-size="10" font-weight="600" text-anchor="middle">ledger</text>
+  </g>
+
+  <g id="f6" class="layer flow">
+    <path id="p6" class="flowline" d="M 133 438 L 133 390" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-amber)"/>
+    <g class="badge">
+      <circle cx="156" cy="414" r="12" fill="#f59e0b"/>
+      <text x="156" y="418" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">6</text>
+    </g>
+    <text x="108" y="418" fill="#fcd34d" font-size="10" font-weight="600" text-anchor="end">fresh pass</text>
+  </g>
+
+  <g id="overlays"></g>
+</svg>
+    </div>
+
+  </div>
+  <div class="foot">agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)</div>
+</div>
+
+<script>window.DIAGRAM_CONFIG = {"title": "Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle", "footer": "agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)", "baseColor": "#3b82f6", "trailOpacity": 0.2, "alwaysVisible": ["g-bg", "g-title"], "timing": {"draw": 900, "hold": 2600, "pulseCycle": 1200, "outro": 1000}, "overview": {"title": "Full Architecture — 6-Step Governance Flow", "html": "Press <b>Play</b> or click any numbered step to see how every tool call, subagent brief, context window snapshot, and autonomous loop pass is governed outside the model."}, "complete": {"color": "#22c55e", "title": "Complete — Deterministic Governance Across Both Harnesses", "html": "Every rule runs outside the model's memory, writes a local audit trail under <code>~/.claude/harness/</code>, and is continuously verified by the dual-harness parity test suite in GitHub Actions."}, "steps": [{"n": 1, "path": "p1", "flow": "f1", "color": "#3b82f6", "tag": "normalize", "focus": ["g-agents-shell", "g-claude", "g-antigravity", "g-adapter"], "title": "Intercept tool call & normalize host payload", "html": "Both <b>Claude Code</b> (<code>snake_case</code>) and <b>Google Antigravity</b> (<code>camelCase</code> protojson) invoke the same Node.js hooks over stdin. <code>lib/antigravity.mjs</code> translates tool names, MCP prefixes, and errors into one canonical contract."}, {"n": 2, "path": "p2", "flow": "f2", "color": "#ef4444", "tag": "layer 1", "focus": ["g-adapter", "g-engine-shell", "g-pretool"], "title": "Enforce mechanical rules, gates & 3-strike retry limits", "html": "Before any shell command or file edit executes, <b>Layer 1 PreToolUse hooks</b> run synchronously: <code>rules-tool.mjs</code> bans <code>git add .</code> and <code>--squash</code>, <code>gates.mjs</code> blocks pushes to <code>main</code>, and <code>retry.mjs</code> stops the 4th identical failing retry."}, {"n": 3, "path": "p3", "flow": "f3", "color": "#ec4899", "tag": "layer 2", "focus": ["g-adapter", "g-engine-shell", "g-prompt"], "title": "Gate subagent briefs & run plain-English A/B evals", "html": "Before launching a subagent (<code>Agent</code> or <code>invoke_subagent</code>), <code>brief.mjs</code> verifies <b>Mission, Files, Tests, and Escalation</b> are present. Offline, <code>prompt-eval.mjs</code> captures failing transcripts and scores prompt edits as <b>KEEP</b> or <b>REVERT</b>."}, {"n": 4, "path": "p4", "flow": "f4", "color": "#22c55e", "tag": "verdict", "focus": ["g-engine-shell", "g-pretool", "g-verdicts"], "title": "Return deterministic verdict to the host", "html": "The adapter translates the canonical decision back to each host: <b>ALLOW</b> (<code>null</code> / <code>allow</code>) lets safe calls run, <b>HOLD</b> (<code>ask</code> / <code>force_ask</code>) pauses for human confirmation, and <b>DENY</b> hard-blocks the tool while quoting the exact rule."}, {"n": 5, "path": "p5", "flow": "f5", "color": "#14b8a6", "tag": "layer 3", "focus": ["g-engine-shell", "g-context", "g-ledger", "g-ci"], "title": "Track context budget, write receipts & verify in CI", "html": "On <code>PostToolUse</code>, <code>PreCompact</code>, and <code>Stop</code>, <b>Layer 3</b> measures peak context ratio, trims oversized tool output, and persists receipts and ledgers under <code>~/.claude/harness/</code>. All 4 layers are continuously verified by <code>scripts/test-harness.mjs</code>."}, {"n": 6, "path": "p6", "flow": "f6", "color": "#f59e0b", "tag": "layer 4", "focus": ["g-loop", "g-agents-shell", "g-claude", "g-antigravity"], "title": "Bound autonomous runs with fresh-pass circuit breakers", "html": "For multi-pass work, <code>scripts/loop.mjs</code> launches fresh Claude or Antigravity passes bounded by <b>6 hard breakers</b> (passes, wall clock, turns, tool calls, tokens, and no-progress). Any approval gate immediately escalates to <code>waiting_for_person</code>."}]};</script>
+<script>
+/* diagram-animator engine
+ * ---------------------------------------------------------------------------
+ * Timeline-as-pure-function design: every visual state is derived from a single
+ * scalar `t` (milliseconds). Playback just advances `t` via rAF. That is what
+ * makes deterministic frame export possible — the exporter calls seek(t) and
+ * screenshots, with no dependence on wall-clock or CSS animation phase.
+ *
+ * Expects a global DIAGRAM_CONFIG (injected by scripts/build.py):
+ *   {
+ *     steps: [ { n, path, flow, color, tag, focus:[ids], title, html,
+ *                halo?:[{x,y}], dash?:true } ],
+ *     timing: { draw, hold, pulseCycle, outro },
+ *     overview: { title, html },
+ *     complete: { title, html },
+ *     trailOpacity: 0.16,
+ *     dimOpacity: 0.10
+ *   }
+ * ------------------------------------------------------------------------- */
+(function () {
+  "use strict";
+
+  var CFG = window.DIAGRAM_CONFIG || {};
+  var STEPS = CFG.steps || [];
+  var T = Object.assign(
+    { draw: 950, hold: 2150, pulseCycle: 1250, outro: 900 },
+    CFG.timing || {}
+  );
+  var TRAIL = CFG.trailOpacity != null ? CFG.trailOpacity : 0.16;
+
+  var svg = document.getElementById("diagram");
+  var overlays = document.getElementById("overlays");
+  var NS = "http://www.w3.org/2000/svg";
+  if (!svg || !STEPS.length) return;
+
+  var LAYERS = Array.prototype.slice.call(svg.querySelectorAll(".layer"));
+  var STEP_MS = T.draw + T.hold;
+  var STEPS_END = STEPS.length * STEP_MS;
+  var TOTAL = STEPS_END + T.outro;
+
+  /* ---------------------------------------------------------------- geometry
+   * Flow geometry is rebuilt as a <path> clone so getPointAtLength and
+   * stroke-dashoffset behave identically for line / polyline / path sources.
+   * The clone is drawn into #overlays (last child) so it always sits on top,
+   * and carries no marker — during a partial draw a marker would render at the
+   * final vertex regardless of the dash, which reads as a bug. */
+  function toPathData(el) {
+    var tag = el.tagName.toLowerCase();
+    if (tag === "path") return el.getAttribute("d");
+    if (tag === "line") {
+      return (
+        "M" + el.getAttribute("x1") + "," + el.getAttribute("y1") +
+        " L" + el.getAttribute("x2") + "," + el.getAttribute("y2")
+      );
+    }
+    if (tag === "polyline" || tag === "polygon") {
+      var pts = el.getAttribute("points").trim().split(/\s+/);
+      var d = "M" + pts[0] + " L" + pts.slice(1).join(" L");
+      return tag === "polygon" ? d + " Z" : d;
+    }
+    console.warn("[diagram-animator] unsupported flow geometry:", tag);
+    return null;
+  }
+
+  var geo = {};
+  STEPS.forEach(function (s) {
+    var src = document.getElementById(s.path);
+    if (!src) { console.warn("[diagram-animator] missing path #" + s.path); return; }
+    var d = toPathData(src);
+    if (!d) return;
+
+    var draw = document.createElementNS(NS, "path");
+    draw.setAttribute("d", d);
+    draw.setAttribute("class", "draw");
+    draw.setAttribute("stroke", s.color);
+    draw.setAttribute("stroke-width", s.width || 3.2);
+    draw.style.filter = "drop-shadow(0 0 5px " + s.color + ")";
+    overlays.appendChild(draw);
+    var len = draw.getTotalLength();
+    draw.style.strokeDasharray = len;
+    draw.style.strokeDashoffset = len;
+    draw.style.opacity = 0;
+
+    var dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("r", s.dotR || 5);
+    dot.setAttribute("fill", s.dotFill || "#fff");
+    dot.setAttribute("class", "pulse");
+    dot.style.filter = "drop-shadow(0 0 7px " + s.color + ")";
+    dot.style.opacity = 0;
+    overlays.appendChild(dot);
+
+    geo[s.n] = { src: src, draw: draw, dot: dot, len: len };
+  });
+
+  /* halo rings — optional per-step attention pulses on a coordinate */
+  var halos = [];
+  for (var h = 0; h < 3; h++) {
+    var c = document.createElementNS(NS, "circle");
+    c.setAttribute("fill", "none");
+    c.setAttribute("stroke-width", "2");
+    c.style.opacity = 0;
+    overlays.appendChild(c);
+    halos.push(c);
+  }
+
+  /* ------------------------------------------------------------------- DOM */
+  var el = {
+    cap: document.getElementById("caption"),
+    num: document.getElementById("capNum"),
+    title: document.getElementById("capTitle"),
+    text: document.getElementById("capText"),
+    play: document.getElementById("btnPlay"),
+    speed: document.getElementById("btnSpeed"),
+    chips: document.getElementById("chips"),
+    scrub: document.getElementById("scrub")
+  };
+
+  var chips = [];
+  if (el.chips) {
+    STEPS.forEach(function (s) {
+      var c = document.createElement("div");
+      c.className = "chip";
+      c.textContent = s.n;
+      c.dataset.n = s.n;
+      c.title = s.title || "";
+      c.addEventListener("click", function () { pause(); goTo(s.n, true); });
+      el.chips.appendChild(c);
+      chips.push(c);
+    });
+  }
+
+  /* ----------------------------------------------------------------- render */
+  function ease(t) { return 1 - Math.pow(1 - t, 3); }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+  function resetOverlays() {
+    STEPS.forEach(function (s) {
+      var g = geo[s.n]; if (!g) return;
+      g.draw.style.opacity = 0;
+      g.draw.style.strokeDashoffset = g.len;
+      g.dot.style.opacity = 0;
+    });
+    halos.forEach(function (c) { c.style.opacity = 0; });
+    setBadgeScale(null, 1);
+  }
+
+  function setBadgeScale(flowId, k) {
+    Array.prototype.forEach.call(svg.querySelectorAll(".badge"), function (b) {
+      b.style.transform = "";
+      b.style.opacity = "";
+    });
+    if (!flowId) return;
+    var b = svg.querySelector("#" + flowId + " .badge");
+    if (!b) return;
+    b.style.transform = "scale(" + k + ")";
+    b.style.opacity = k < 0.35 ? 0 : 1;
+  }
+
+  function clearLayerState() {
+    LAYERS.forEach(function (l) {
+      l.classList.remove("dim", "trail", "hot", "hot-glow");
+    });
+  }
+
+  function setCaption(color, num, title, html) {
+    document.documentElement.style.setProperty("--glow", color);
+    if (el.cap) el.cap.style.borderLeftColor = color;
+    if (el.num) {
+      el.num.textContent = num;
+      el.num.style.background = color;
+      el.num.style.boxShadow = "0 0 18px -2px " + color;
+    }
+    if (el.title) el.title.innerHTML = title;
+    if (el.text) el.text.innerHTML = html;
+  }
+
+  function paintChips(activeN, allDone) {
+    chips.forEach(function (c) {
+      var n = parseInt(c.dataset.n, 10);
+      var col = STEPS[n - 1].color;
+      c.classList.toggle("active", !allDone && n === activeN);
+      c.classList.toggle("done", allDone || n < activeN);
+      if (allDone || n <= activeN) { c.style.background = col; c.style.borderColor = col; }
+      else { c.style.background = ""; c.style.borderColor = ""; }
+    });
+  }
+
+  function renderOverview() {
+    clearLayerState();
+    resetOverlays();
+    svg.classList.add("ambient");
+    paintChips(0, false);
+    chips.forEach(function (c) { c.classList.remove("done", "active"); c.style.background = ""; c.style.borderColor = ""; });
+    var ov = CFG.overview || {};
+    setCaption(CFG.baseColor || "#3b82f6", "—",
+      ov.title || "Overview",
+      ov.html || "Press <b>Play</b> to walk through the flow.");
+  }
+
+  function renderComplete() {
+    clearLayerState();
+    svg.classList.add("ambient");
+    STEPS.forEach(function (s) {
+      var g = geo[s.n]; if (!g) return;
+      g.draw.style.opacity = 0.35;
+      g.draw.style.strokeDashoffset = 0;
+      g.dot.style.opacity = 0;
+    });
+    halos.forEach(function (c) { c.style.opacity = 0; });
+    setBadgeScale(null, 1);
+    paintChips(STEPS.length, true);
+    var cp = CFG.complete || {};
+    setCaption(cp.color || "#22c55e", "✓",
+      cp.title || "Complete",
+      cp.html || "End-to-end path shown.");
+  }
+
+  function renderStep(idx, local) {
+    var s = STEPS[idx];
+    var g = geo[s.n];
+    svg.classList.remove("ambient");
+
+    // layers: focused hot+glow, prior flows trail, everything else dim
+    var focus = {};
+    (s.focus || []).forEach(function (id) { focus[id] = 1; });
+    LAYERS.forEach(function (l) {
+      l.classList.remove("dim", "trail", "hot", "hot-glow");
+      var id = l.id;
+      if (focus[id]) { l.classList.add("hot", "hot-glow"); return; }
+      var m = /^f(\d+)$/.exec(id);
+      if (m) {
+        var fi = parseInt(m[1], 10);
+        if (fi === s.n) l.classList.add("hot");
+        else if (fi < s.n) l.classList.add("trail");
+        else l.classList.add("dim");
+        return;
+      }
+      if (CFG.alwaysVisible && CFG.alwaysVisible.indexOf(id) !== -1) { l.classList.add("trail"); return; }
+      l.classList.add("dim");
+    });
+
+    setCaption(s.color, s.n,
+      s.title + (s.tag ? '<span class="cap-tag">' + s.tag + "</span>" : ""),
+      s.html);
+    paintChips(s.n, false);
+
+    // prior flows keep a faint drawn trail so the path accumulates visibly
+    STEPS.forEach(function (o) {
+      var og = geo[o.n]; if (!og) return;
+      if (o.n < s.n) { og.draw.style.opacity = TRAIL; og.draw.style.strokeDashoffset = 0; og.dot.style.opacity = 0; }
+      else if (o.n > s.n) { og.draw.style.opacity = 0; og.draw.style.strokeDashoffset = og.len; og.dot.style.opacity = 0; }
+    });
+
+    if (!g) return;
+
+    // badge pop, derived from local time (no CSS keyframes → seekable)
+    var bp = clamp01(local / 500);
+    var k = bp < 1 ? 0.2 + 1.08 * ease(bp) * (1 + 0.16 * Math.sin(Math.PI * bp)) : 1;
+    setBadgeScale(s.flow, Math.min(k, 1.3));
+
+    if (local < T.draw) {
+      var p = ease(local / T.draw);
+      g.draw.style.opacity = 1;
+      g.draw.style.strokeDashoffset = g.len * (1 - p);
+      g.dot.style.opacity = 1;
+      placeDot(g, p);
+    } else {
+      g.draw.style.opacity = 1;
+      g.draw.style.strokeDashoffset = 0;
+      g.dot.style.opacity = 0.95;
+      placeDot(g, ((local - T.draw) % T.pulseCycle) / T.pulseCycle);
+    }
+
+    // halos
+    halos.forEach(function (c, i) {
+      var spec = (s.halo || [])[i];
+      if (!spec) { c.style.opacity = 0; return; }
+      var phase = ((local + i * 600) % 1900) / 1900;
+      c.setAttribute("cx", spec.x);
+      c.setAttribute("cy", spec.y);
+      c.setAttribute("r", 14 + 22 * phase);
+      c.setAttribute("stroke", s.color);
+      c.style.opacity = 0.75 * (1 - phase);
+    });
+  }
+
+  function placeDot(g, frac) {
+    var pt = g.draw.getPointAtLength(g.len * clamp01(frac));
+    g.dot.setAttribute("cx", pt.x);
+    g.dot.setAttribute("cy", pt.y);
+  }
+
+  /* -------------------------------------------------------------- timeline */
+  var t = -1;          // -1 => overview
+  var playing = false;
+  var speed = 1;
+  var anchor = 0;
+  var raf = null;
+
+  function seek(ms) {
+    t = ms;
+    if (el.scrub) el.scrub.value = Math.max(0, Math.min(TOTAL, ms));
+    if (ms < 0) { renderOverview(); return; }
+    if (ms >= STEPS_END) { renderComplete(); return; }
+    var idx = Math.min(STEPS.length - 1, Math.floor(ms / STEP_MS));
+    renderStep(idx, ms - idx * STEP_MS);
+  }
+
+  function tick(now) {
+    raf = requestAnimationFrame(tick);
+    if (!playing) return;
+    var ms = (now - anchor) * speed;
+    if (ms >= TOTAL) { seek(TOTAL); pause(); if (el.play) el.play.innerHTML = "▶ Replay"; return; }
+    seek(ms);
+  }
+
+  function play() {
+    if (t >= STEPS_END || t < 0) t = 0;
+    anchor = performance.now() - t / speed;
+    playing = true;
+    if (el.play) el.play.innerHTML = "❚❚ Pause";
+    if (!raf) raf = requestAnimationFrame(tick);
+  }
+  function pause() {
+    playing = false;
+    if (el.play) el.play.innerHTML = "▶ Play";
+  }
+  function stepStart(n) { return (n - 1) * STEP_MS; }
+  function goTo(n, instant) {
+    if (n < 1) { seek(-1); return; }
+    if (n > STEPS.length) { seek(STEPS_END); return; }
+    seek(stepStart(n) + (instant ? T.draw : 0));
+  }
+  function currentStep() {
+    if (t < 0) return 0;
+    if (t >= STEPS_END) return STEPS.length + 1;
+    return Math.min(STEPS.length, Math.floor(t / STEP_MS) + 1);
+  }
+
+  /* -------------------------------------------------------------- controls */
+  if (el.play) el.play.addEventListener("click", function () { playing ? pause() : play(); });
+  var byId = function (id) { return document.getElementById(id); };
+  if (byId("btnNext")) byId("btnNext").addEventListener("click", function () {
+    pause(); goTo(Math.min(STEPS.length, currentStep() + 1), true);
+  });
+  if (byId("btnPrev")) byId("btnPrev").addEventListener("click", function () {
+    pause(); var c = currentStep(); c <= 1 ? seek(-1) : goTo(Math.min(STEPS.length, c) - 1, true);
+  });
+  if (byId("btnRestart")) byId("btnRestart").addEventListener("click", function () {
+    pause(); seek(-1); if (el.play) el.play.innerHTML = "▶ Play";
+  });
+  var SPEEDS = [0.5, 1, 1.5, 2], si = 1;
+  if (el.speed) el.speed.addEventListener("click", function () {
+    si = (si + 1) % SPEEDS.length;
+    var was = playing;
+    speed = SPEEDS[si];
+    el.speed.textContent = speed + "×";
+    if (was) { anchor = performance.now() - t / speed; }
+  });
+  if (el.scrub) {
+    el.scrub.max = TOTAL;
+    el.scrub.addEventListener("input", function () { pause(); seek(parseFloat(el.scrub.value)); });
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.target && /input|textarea/i.test(e.target.tagName)) return;
+    if (e.code === "Space") { e.preventDefault(); playing ? pause() : play(); }
+    else if (e.key === "ArrowRight") { pause(); goTo(Math.min(STEPS.length, currentStep() + 1), true); }
+    else if (e.key === "ArrowLeft") { pause(); var c = currentStep(); c <= 1 ? seek(-1) : goTo(Math.min(STEPS.length, c) - 1, true); }
+    else if (e.key === "0") { pause(); seek(-1); }
+    else if (/^[1-9]$/.test(e.key)) { pause(); goTo(parseInt(e.key, 10), true); }
+  });
+
+  /* ------------------------------------------------------------- public API
+   * scripts/export_frames.js drives these. Keep the names stable. */
+  window.DiagramAnim = {
+    steps: STEPS,
+    timing: T,
+    total: TOTAL,
+    stepsEnd: STEPS_END,
+    stepMs: STEP_MS,
+    seek: seek,
+    goTo: goTo,
+    play: play,
+    pause: pause,
+    stepStart: stepStart,
+    currentStep: currentStep,
+    ready: true
+  };
+
+  seek(-1);
+  raf = requestAnimationFrame(tick);
+})();
+
+</script>
+</body>
+</html>
