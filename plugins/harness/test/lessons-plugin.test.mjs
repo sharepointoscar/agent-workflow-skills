@@ -40,7 +40,7 @@ test('the plugin ships the lessons: their server, and a hook that runs before ev
 })
 
 test('the README tells a person how lessons become constraints: the layers, the tools, guidance only, the baseline, and the folder no agent writes', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const start = readme.indexOf('\n### Lessons\n')
   assert.notEqual(start, -1, 'the README has a section on lessons')
   const next = readme.indexOf('\n### ', start + 1)
@@ -60,7 +60,7 @@ test('the README tells a person how lessons become constraints: the layers, the 
 })
 
 test('the README tells a person that the tests mock one thing only, the test-only lessons fault injector: which tests use it, what they prove, and that no plugin code reads it', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const start = readme.indexOf('\n### Running the harness tests\n')
   assert.notEqual(start, -1, 'the README says how to run the harness tests')
   const next = readme.slice(start + 1).search(/\n##+ /)

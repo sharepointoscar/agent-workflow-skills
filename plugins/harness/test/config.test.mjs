@@ -181,7 +181,7 @@ test('the loader also says what each file holds on its own, so a concern can tel
 test('a developer who reads what the loader offers is told that the person-wide file may only tighten too, as the repository file may, and that only the root-owned file softens', () => {
   // Found by QA on #17 · [Task] Only the root-owned file can soften a mechanical rule or the retry limit: since #17 the
   // person-wide file is written by the same account an agent runs as, so a concern judges it from `own` as it judges a repository's.
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8').replace(/\s+/g, ' ')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8').replace(/\s+/g, ' ')
   assert.ok(readme.includes('`lib/config.mjs` has `readConfig(cwd)` and `loadConfig(cwd)`: the two settings files merged, with a top-level key for each concern, and in `own` what each file holds by itself, for a concern that lets the person-wide file and a repository only tighten what the root-owned file (`lib/gates/root-settings.mjs`) or the default sets.'), 'the README says the person-wide file only tightens')
   assert.doesNotMatch(readme, /for a concern that lets a repository only tighten\./, 'and no longer that only a repository is held to that')
 })

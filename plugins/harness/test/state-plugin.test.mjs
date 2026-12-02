@@ -96,7 +96,7 @@ test('what is given after /harness:state is never run by the shell, and a word t
 test('the README says where the state is kept, how an agent adds to it, and how much of it a session is handed', async () => {
   // Ruling of 2026-11-11: recording moved to the tool server, so the README names its tools and says where the recording words went.
   const { CONTEXT_MAX, KINDS, STEP, TEXT_MAX } = await import('../lib/state.mjs')
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const start = readme.indexOf('\n## The harness plugin\n')
   const next = readme.indexOf('\n## ', start + 1)
   const harness = readme.slice(start, next === -1 ? undefined : next)

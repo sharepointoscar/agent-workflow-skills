@@ -90,7 +90,7 @@ test('a person can install the harness plugin from this marketplace', () => {
 
 test('the README gives an agent the exact handoff line the receipt reads, and a person the commands that exist', async () => {
   const { HANDOFF_FORMAT } = await import('../lib/handoff.mjs')
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const start = readme.indexOf('\n## The harness plugin\n')
   assert.notEqual(start, -1, 'the README has a section for the harness plugin')
   const next = readme.indexOf('\n## ', start + 1)

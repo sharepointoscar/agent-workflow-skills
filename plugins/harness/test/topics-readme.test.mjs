@@ -18,7 +18,7 @@ import { PLUGIN_ROOT } from './helpers/sandbox.mjs'
 import { HOLD_LEAD, NOT_FOUND_LEAD, PROMPT_LEAD, SAME_TIME_LEAD, TOPICS_MAP_BEGIN, TOPICS_MAP_END, topicsMapLine } from '../lib/topics.mjs'
 
 test('the README tells a person how the rules come on demand: the detail files, what calls for each, the one-time hold, when they come again, the size limit and the split check', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### Rules on demand\n')
   assert.notEqual(start, -1, 'the harness section has a part on rules on demand')
@@ -49,7 +49,7 @@ test('the README tells a person how the rules come on demand: the detail files, 
 })
 
 test('the README tells a person that the root file names every topic in one map, shows a line of it as the code writes it, and names the pointers the split check takes', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### Rules on demand\n')
   const next = harness.indexOf('\n### ', start + 1)
@@ -67,7 +67,7 @@ test('the README tells a person that the root file names every topic in one map,
 })
 
 test('the README tells a person that calls made at the same time each wait for the rules, what a call the hook cannot find yet is answered, and that a compaction of any agent hands every agent of the session its topics again', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### Rules on demand\n')
   const next = harness.indexOf('\n### ', start + 1)
@@ -82,7 +82,7 @@ test('the README tells a person that calls made at the same time each wait for t
 })
 
 test('the README tells a person that a call of the same message as the held one waits for the rules even when the refusal is written before it', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### Rules on demand\n')
   const next = harness.indexOf('\n### ', start + 1)
