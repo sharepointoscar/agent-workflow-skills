@@ -2,6 +2,10 @@
 
 Project-agnostic workflow skills and curated engineering agents for **[Claude Code](https://code.claude.com)** and **Google Antigravity (`agy`)** — maintained in one GitHub repository so both tools stay in sync without hand-copied files drifting across machines.
 
+[![Agent Workflow Skills intro walkthrough](docs/media/agent-workflow-skills-intro.gif)](docs/media/agent-workflow-skills-intro.mp4)
+
+> **52-second walkthrough:** [Watch the full 1080p MP4](docs/media/agent-workflow-skills-intro.mp4) or open the [interactive HTML version](docs/video/intro.html) locally (`Space` to pause, `←`/`→` to jump scenes). Re-render anytime with `node docs/video/render.mjs`.
+
 What ships first-party:
 - **3 workflow skills (`devopsoscar`):** take a change from idea to released-and-verified (`ship`), settle UI visually before coding (`design-mockup`), and turn static architecture diagrams into narrated step-through animations (`diagram-animator`).
 - **10 core agents (`core-agents`):** lean, stack-agnostic engineering, security, documentation, QA, and read-only review personas with explicit tool boundaries.
