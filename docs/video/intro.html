@@ -1,0 +1,1335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, initial-scale=1.0" />
+<title>Agent Workflow Skills — Intro Video</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --surface: rgba(24, 24, 27, 0.88);
+    --surface-solid: #121216;
+    --border: rgba(255, 255, 255, 0.11);
+    --border-bright: rgba(255, 255, 255, 0.22);
+    --text: #fafafa;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --blue: #3b82f6;
+    --blue-soft: rgba(59, 130, 246, 0.16);
+    --emerald: #10b981;
+    --emerald-soft: rgba(16, 185, 129, 0.16);
+    --violet: #8b5cf6;
+    --violet-soft: rgba(139, 92, 246, 0.16);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.16);
+    --cyan: #06b6d4;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
+    --mono: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    flex: none;
+    transform-origin: center center;
+    overflow: hidden;
+    background:
+      radial-gradient(920px 640px at 18% 15%, rgba(59, 130, 246, 0.16), transparent 62%),
+      radial-gradient(880px 620px at 84% 85%, rgba(16, 185, 129, 0.13), transparent 62%),
+      radial-gradient(700px 500px at 52% 45%, rgba(139, 92, 246, 0.08), transparent 65%),
+      var(--bg);
+  }
+
+  /* Subtle Linear/Vercel grid */
+  .grid-bg {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: radial-gradient(ellipse 85% 80% at 50% 50%, #000 35%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 85% 80% at 50% 50%, #000 35%, transparent 100%);
+    pointer-events: none;
+  }
+
+  /* Persistent top chrome */
+  .topbar {
+    position: absolute;
+    top: 38px;
+    left: 64px;
+    right: 64px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 40;
+  }
+
+  .brand-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 18px;
+    border-radius: 999px;
+    background: rgba(24, 24, 27, 0.78);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 16px;
+    color: #e4e4e7;
+    letter-spacing: -0.01em;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  }
+
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--blue), var(--emerald));
+    box-shadow: 0 0 14px rgba(59, 130, 246, 0.9);
+  }
+
+  .chapter-nav {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+  }
+
+  .chapter-label {
+    font-family: var(--mono);
+    font-size: 15px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .chapter-dots {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .cdot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .cdot.active {
+    width: 28px;
+    background: linear-gradient(90deg, var(--blue), var(--emerald));
+    box-shadow: 0 0 14px rgba(59, 130, 246, 0.6);
+  }
+
+  /* Bottom progress bar */
+  .progress-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    z-index: 50;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--blue), var(--cyan), var(--emerald));
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.7);
+  }
+
+  /* Scenes */
+  .scene {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    padding: 112px 84px 72px;
+  }
+
+  /* Typography helpers */
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    background: rgba(59, 130, 246, 0.12);
+    color: #93c5fd;
+    margin-bottom: 22px;
+  }
+
+  .eyebrow.emerald {
+    border-color: rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.12);
+    color: #6ee7b7;
+  }
+
+  .eyebrow.violet {
+    border-color: rgba(139, 92, 246, 0.38);
+    background: rgba(139, 92, 246, 0.14);
+    color: #c4b5fd;
+  }
+
+  .h1 {
+    font-size: 76px;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+    line-height: 1.06;
+    text-align: center;
+    background: linear-gradient(180deg, #ffffff 15%, #a1a1aa 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .h2 {
+    font-size: 54px;
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
+    color: #ffffff;
+  }
+
+  .accent-grad {
+    background: linear-gradient(90deg, #60a5fa, #34d399);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .subtitle {
+    font-size: 25px;
+    line-height: 1.45;
+    color: var(--muted);
+    text-align: center;
+    max-width: 1020px;
+    margin-top: 18px;
+    font-weight: 400;
+  }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 24px 64px rgba(0, 0, 0, 0.55);
+  }
+
+  /* Pill badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .badge.amber { background: var(--amber-soft); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+  .badge.emerald { background: var(--emerald-soft); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.38); }
+  .badge.blue { background: var(--blue-soft); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.38); }
+  .badge.violet { background: var(--violet-soft); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.38); }
+
+  /* Scene 1 layout */
+  .s1-diagram {
+    position: relative;
+    width: 1620px;
+    height: 410px;
+    margin-top: 46px;
+  }
+
+  .s1-svg {
+    position: absolute;
+    inset: 0;
+    width: 1620px;
+    height: 410px;
+    overflow: visible;
+  }
+
+  .s1-node {
+    position: absolute;
+    padding: 26px 28px;
+    border-radius: 20px;
+  }
+
+  .s1-left { left: 10px; top: 96px; width: 410px; }
+  .s1-right { right: 10px; top: 96px; width: 410px; }
+  .s1-hub {
+    left: 50%;
+    top: 46px;
+    width: 540px;
+    transform: translateX(-50%);
+    padding: 32px 32px;
+    border-color: rgba(59, 130, 246, 0.45);
+    background: linear-gradient(160deg, rgba(24, 30, 46, 0.96), rgba(14, 24, 26, 0.95));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 0 80px rgba(59, 130, 246, 0.22),
+      0 30px 70px rgba(0, 0, 0, 0.65);
+  }
+
+  .node-title {
+    font-size: 24px;
+    font-weight: 650;
+    color: #fff;
+    margin-top: 12px;
+    letter-spacing: -0.02em;
+  }
+
+  .node-path {
+    font-family: var(--mono);
+    font-size: 15px;
+    color: var(--muted);
+    margin-top: 8px;
+  }
+
+  /* Scene 2 layout */
+  .s2-grid {
+    display: grid;
+    grid-template-columns: 640px 980px;
+    gap: 34px;
+    margin-top: 38px;
+    width: 1654px;
+  }
+
+  .s2-card {
+    padding: 34px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .s2-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .s2-card-title {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+
+  .skill-row {
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .skill-name {
+    font-family: var(--mono);
+    font-size: 19px;
+    font-weight: 600;
+    color: #93c5fd;
+  }
+
+  .skill-desc {
+    font-size: 17px;
+    color: var(--muted);
+    margin-top: 6px;
+    line-height: 1.38;
+  }
+
+  .agent-group-label {
+    font-family: var(--mono);
+    font-size: 14px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+
+  .agent-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .agent-grid.three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .agent-chip {
+    padding: 14px 16px;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .agent-chip.ro {
+    background: rgba(16, 185, 129, 0.09);
+    border-color: rgba(16, 185, 129, 0.34);
+  }
+
+  .agent-chip-name {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 600;
+    color: #f4f4f5;
+  }
+
+  .agent-chip.ro .agent-chip-name { color: #6ee7b7; }
+
+  .agent-chip-sub {
+    font-size: 14px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .footer-strip {
+    margin-top: 26px;
+    display: inline-flex;
+    align-items: center;
+    gap: 24px;
+    padding: 13px 26px;
+    border-radius: 999px;
+    background: rgba(24, 24, 27, 0.85);
+    border: 1px solid var(--border);
+    font-size: 17px;
+    color: #d4d4d8;
+  }
+
+  .footer-strip span { color: var(--dim); }
+
+  /* Terminal window */
+  .terminal {
+    border-radius: 20px;
+    background: #0d0f14;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 32px 80px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+
+  .term-head {
+    height: 46px;
+    padding: 0 20px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .term-dots {
+    display: flex;
+    gap: 9px;
+  }
+
+  .tdot { width: 12px; height: 12px; border-radius: 50%; }
+  .tdot.r { background: #ef4444; }
+  .tdot.y { background: #f59e0b; }
+  .tdot.g { background: #22c55e; }
+
+  .term-title {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--muted);
+  }
+
+  .term-body {
+    padding: 28px 32px;
+    font-family: var(--mono);
+    font-size: 19px;
+    line-height: 1.75;
+    color: #e4e4e7;
+  }
+
+  .t-prompt { color: #60a5fa; font-weight: 700; margin-right: 10px; }
+  .t-ok { color: #34d399; }
+  .t-dim { color: #94a3b8; }
+  .t-accent { color: #c4b5fd; }
+  .cursor {
+    display: inline-block;
+    width: 10px;
+    height: 21px;
+    background: #60a5fa;
+    vertical-align: -3px;
+    margin-left: 3px;
+  }
+
+  /* Scene 3 layout */
+  .s3-row {
+    display: grid;
+    grid-template-columns: 1120px 480px;
+    gap: 36px;
+    margin-top: 38px;
+    width: 1636px;
+    align-items: stretch;
+  }
+
+  .s3-side {
+    padding: 30px 30px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    margin-top: 18px;
+  }
+
+  .check-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    font-size: 18px;
+    line-height: 1.4;
+    color: #d4d4d8;
+  }
+
+  .check-icon {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--emerald-soft);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #6ee7b7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+
+  /* Scene 4 layout */
+  .s4-stage {
+    position: relative;
+    width: 1660px;
+    height: 510px;
+    margin-top: 36px;
+  }
+
+  .s4-term {
+    position: absolute;
+    left: 0;
+    top: 30px;
+    width: 820px;
+    height: 440px;
+  }
+
+  .s4-svg {
+    position: absolute;
+    inset: 0;
+    width: 1660px;
+    height: 510px;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .s4-out-1 {
+    position: absolute;
+    right: 0;
+    top: 22px;
+    width: 670px;
+    padding: 28px 30px;
+  }
+
+  .s4-out-2 {
+    position: absolute;
+    right: 0;
+    top: 274px;
+    width: 670px;
+    padding: 28px 30px;
+  }
+
+  /* Scene 5 layout */
+  .s5-stage {
+    position: relative;
+    width: 1680px;
+    height: 450px;
+    margin-top: 44px;
+  }
+
+  .s5-svg {
+    position: absolute;
+    inset: 0;
+    width: 1680px;
+    height: 450px;
+    overflow: visible;
+  }
+
+  .s5-card {
+    position: absolute;
+    top: 60px;
+    width: 360px;
+    height: 310px;
+    padding: 28px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .s5-c1 { left: 0; }
+  .s5-c2 { left: 440px; }
+  .s5-c3 { left: 880px; }
+  .s5-c4 { left: 1320px; }
+
+  .s5-card.lit {
+    border-color: rgba(59, 130, 246, 0.72);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 55px rgba(59, 130, 246, 0.28),
+      0 24px 60px rgba(0, 0, 0, 0.6);
+  }
+
+  .s5-card.lit-emerald {
+    border-color: rgba(16, 185, 129, 0.78);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 55px rgba(16, 185, 129, 0.3),
+      0 24px 60px rgba(0, 0, 0, 0.6);
+  }
+
+  .step-num {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--muted);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .step-title {
+    font-size: 26px;
+    font-weight: 700;
+    color: #fff;
+    margin-top: 8px;
+    letter-spacing: -0.02em;
+  }
+
+  .step-desc {
+    font-size: 17px;
+    color: var(--muted);
+    line-height: 1.45;
+    margin-top: 10px;
+  }
+
+  .step-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  /* Scene 6 layout */
+  .s6-flow {
+    display: grid;
+    grid-template-columns: 460px 90px 520px 520px;
+    align-items: center;
+    gap: 20px;
+    margin-top: 44px;
+    width: 1610px;
+  }
+
+  .s6-card {
+    padding: 26px 28px;
+  }
+
+  .cta-pill {
+    margin-top: 46px;
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 36px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(16, 185, 129, 0.18));
+    border: 1px solid rgba(96, 165, 250, 0.5);
+    font-family: var(--mono);
+    font-size: 26px;
+    font-weight: 600;
+    color: #ffffff;
+    box-shadow: 0 0 60px rgba(59, 130, 246, 0.25);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="grid-bg"></div>
+
+  <div class="topbar">
+    <div class="brand-pill">
+      <span class="brand-dot"></span>
+      <span>sharepointoscar / agent-workflow-skills</span>
+    </div>
+    <div class="chapter-nav">
+      <div class="chapter-label" id="chapter-label">01 / Overview</div>
+      <div class="chapter-dots" id="chapter-dots">
+        <div class="cdot active"></div>
+        <div class="cdot"></div>
+        <div class="cdot"></div>
+        <div class="cdot"></div>
+        <div class="cdot"></div>
+        <div class="cdot"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 1: HOOK & SINGLE SOURCE OF TRUTH -->
+  <section class="scene" id="scene-1">
+    <div class="eyebrow" id="s1-eye">Single Source of Truth</div>
+    <h1 class="h1" id="s1-h1">One repo. <span class="accent-grad">Both AI harnesses.</span> Zero drift.</h1>
+    <p class="subtitle" id="s1-sub">
+      Project-agnostic workflow skills and 10 curated engineering agents for
+      <strong style="color:#fff">Claude Code</strong> and <strong style="color:#fff">Google Antigravity (agy)</strong>.
+    </p>
+
+    <div class="s1-diagram">
+      <svg class="s1-svg" viewBox="0 0 1620 410">
+        <defs>
+          <linearGradient id="g-left" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#3b82f6" />
+            <stop offset="100%" stop-color="#60a5fa" />
+          </linearGradient>
+          <linearGradient id="g-right" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#10b981" />
+            <stop offset="100%" stop-color="#34d399" />
+          </linearGradient>
+        </defs>
+        <path id="s1-path-l" d="M 540 190 L 424 190" fill="none" stroke="#60a5fa" stroke-width="4" stroke-linecap="round" />
+        <path id="s1-path-r" d="M 1080 190 L 1196 190" fill="none" stroke="#34d399" stroke-width="4" stroke-linecap="round" />
+        <polygon id="s1-dot-l" points="420,190 434,182 434,198" fill="#60a5fa" />
+        <polygon id="s1-dot-r" points="1200,190 1186,182 1186,198" fill="#34d399" />
+      </svg>
+
+      <div class="card s1-node s1-hub" id="s1-hub">
+        <span class="badge emerald">GitHub Canonical Repo</span>
+        <div class="node-title" style="font-size:28px;">agent-workflow-skills</div>
+        <div class="node-path" style="font-size:14px; white-space:nowrap;">plugins/devopsoscar &nbsp;•&nbsp; plugins/core-agents &nbsp;•&nbsp; scripts/</div>
+        <div style="margin-top:18px; display:flex; gap:10px; flex-wrap:wrap;">
+          <span class="badge blue">3 Workflow Skills</span>
+          <span class="badge emerald">10 Core Agents</span>
+          <span class="badge violet">Zero-Drift Sync</span>
+        </div>
+      </div>
+
+      <div class="card s1-node s1-left" id="s1-left">
+        <span class="badge blue">Claude Code</span>
+        <div class="node-title">Marketplace Plugins</div>
+        <div class="node-path">claude plugin install ...@claude-skills</div>
+        <div style="margin-top:14px; font-size:16px; color:#a1a1aa;">Native user-scope skills &amp; subagents</div>
+      </div>
+
+      <div class="card s1-node s1-right" id="s1-right">
+        <span class="badge emerald">Antigravity (agy)</span>
+        <div class="node-title">One-Command Sync</div>
+        <div class="node-path">node scripts/sync-antigravity.mjs</div>
+        <div style="margin-top:14px; font-size:16px; color:#a1a1aa;">Native subagents, /swarm roster &amp; zero-copy skills</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCENE 2: WHAT'S INSIDE -->
+  <section class="scene" id="scene-2">
+    <div class="eyebrow emerald" id="s2-eye">Two Vendor-Safe First-Party Plugins</div>
+    <h2 class="h2" id="s2-h2">Lean, stack-agnostic, <span class="accent-grad">built for real shipping</span></h2>
+
+    <div class="s2-grid">
+      <div class="card s2-card" id="s2-left">
+        <div class="s2-card-head">
+          <div class="s2-card-title">devopsoscar</div>
+          <span class="badge blue">3 Workflow Skills</span>
+        </div>
+        <div class="skill-row" id="s2-sk1">
+          <div class="skill-name">/devopsoscar:ship</div>
+          <div class="skill-desc">Idea to released &amp; verified — 5 human gates, TDD, safe migrations, and live checks.</div>
+        </div>
+        <div class="skill-row" id="s2-sk2">
+          <div class="skill-name">/devopsoscar:design-mockup</div>
+          <div class="skill-desc">Extracts your real design tokens and validates Stitch UI mockups before coding.</div>
+        </div>
+        <div class="skill-row" id="s2-sk3">
+          <div class="skill-name">/devopsoscar:diagram-animator</div>
+          <div class="skill-desc">Turns static architecture diagrams into narrated step-through HTML, GIF &amp; MP4.</div>
+        </div>
+      </div>
+
+      <div class="card s2-card" id="s2-right">
+        <div class="s2-card-head">
+          <div class="s2-card-title">core-agents</div>
+          <span class="badge emerald">10 Curated Agents</span>
+        </div>
+
+        <div>
+          <div class="agent-group-label">7 Read / Write Specialists</div>
+          <div class="agent-grid" id="s2-builders">
+            <div class="agent-chip"><div class="agent-chip-name">backend-architect</div><div class="agent-chip-sub">APIs, schemas, reliability &amp; bounded I/O</div></div>
+            <div class="agent-chip"><div class="agent-chip-name">frontend-developer</div><div class="agent-chip-sub">Responsive, WCAG 2.1 AA, design-token UI</div></div>
+            <div class="agent-chip"><div class="agent-chip-name">senior-developer</div><div class="agent-chip-sub">End-to-end features &amp; surgical refactors</div></div>
+            <div class="agent-chip"><div class="agent-chip-name">devops-automator</div><div class="agent-chip-sub">IaC, pinned CI/CD, containers &amp; rollbacks</div></div>
+            <div class="agent-chip"><div class="agent-chip-name">security-engineer</div><div class="agent-chip-sub">STRIDE threat models &amp; least-privilege fixes</div></div>
+            <div class="agent-chip"><div class="agent-chip-name">technical-writer</div><div class="agent-chip-sub">Concise READMEs &amp; docs verified in code</div></div>
+            <div class="agent-chip" style="grid-column: span 2;"><div class="agent-chip-name">api-tester</div><div class="agent-chip-sub">Contract, authN/authZ negative cases, boundary inputs &amp; concurrency</div></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="agent-group-label" style="color:#6ee7b7;">3 Read-Only Verification Gates (Never Mutate Code)</div>
+          <div class="agent-grid three" id="s2-readonly">
+            <div class="agent-chip ro"><div class="agent-chip-name">code-reviewer</div><div class="agent-chip-sub">Plan &amp; diff audit with file:line citations</div></div>
+            <div class="agent-chip ro"><div class="agent-chip-name">reality-checker</div><div class="agent-chip-sub">Stops premature approvals with live proof</div></div>
+            <div class="agent-chip ro"><div class="agent-chip-name">visual-qa-collector</div><div class="agent-chip-sub">Real browser viewports, flows &amp; console</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-strip" id="s2-foot">
+      <div>~75% smaller context footprint</div><span>•</span>
+      <div>Zero dead paths or hardcoded stacks</div><span>•</span>
+      <div>Explicit read-only vs. write tool boundaries</div>
+    </div>
+  </section>
+
+  <!-- SCENE 3: INSTALL IN CLAUDE CODE -->
+  <section class="scene" id="scene-3">
+    <div class="eyebrow" id="s3-eye">Option A — Claude Code</div>
+    <h2 class="h2" id="s3-h2">Install directly from the <span class="accent-grad">GitHub marketplace</span></h2>
+
+    <div class="s3-row">
+      <div class="terminal" id="s3-term">
+        <div class="term-head">
+          <div class="term-dots"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span></div>
+          <div class="term-title">zsh — claude-code</div>
+          <div style="width:54px;"></div>
+        </div>
+        <div class="term-body">
+          <div id="s3-l1"><span class="t-prompt">$</span><span id="s3-cmd1"></span><span class="cursor" id="s3-cur1"></span></div>
+          <div id="s3-o1" class="t-ok" style="opacity:0; margin-bottom:14px;">✔ Added marketplace: claude-skills</div>
+
+          <div id="s3-l2" style="opacity:0;"><span class="t-prompt">$</span><span id="s3-cmd2"></span><span class="cursor" id="s3-cur2"></span></div>
+          <div id="s3-o2" class="t-ok" style="opacity:0; margin-bottom:14px;">✔ Installed plugin: devopsoscar@claude-skills (scope: user)</div>
+
+          <div id="s3-l3" style="opacity:0;"><span class="t-prompt">$</span><span id="s3-cmd3"></span><span class="cursor" id="s3-cur3"></span></div>
+          <div id="s3-o3" class="t-ok" style="opacity:0;">✔ Installed plugin: core-agents@claude-skills (scope: user)</div>
+          <div id="s3-o4" class="t-dim" style="opacity:0; margin-top:10px;">Provides: 3 workflow skills • 10 core-agents:* personas</div>
+        </div>
+      </div>
+
+      <div class="card s3-side" id="s3-side">
+        <div>
+          <span class="badge blue">Ready Across Every Project</span>
+          <div style="font-size:28px; font-weight:700; margin-top:16px; letter-spacing:-0.02em;">Why marketplace install?</div>
+          <div class="check-list">
+            <div class="check-item" id="s3-c1"><span class="check-icon">✓</span><span><strong>User scope:</strong> Available automatically in every repo on your machine.</span></div>
+            <div class="check-item" id="s3-c2"><span class="check-icon">✓</span><span><strong>Zero drift:</strong> Never copy loose files into <code>~/.claude/agents/</code>.</span></div>
+            <div class="check-item" id="s3-c3"><span class="check-icon">✓</span><span><strong>Vendor-safe:</strong> Upstream re-vendoring never touches <code>devopsoscar</code> or <code>core-agents</code>.</span></div>
+          </div>
+        </div>
+        <div style="padding:14px 16px; border-radius:12px; background:rgba(59,130,246,0.1); border:1px solid rgba(59,130,246,0.28); font-family:var(--mono); font-size:13.5px; line-height:1.5; color:#bfdbfe;">
+          Update anytime:<br/>claude plugin marketplace update claude-skills
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCENE 4: SYNC TO ANTIGRAVITY -->
+  <section class="scene" id="scene-4">
+    <div class="eyebrow emerald" id="s4-eye">Option B — Google Antigravity (agy)</div>
+    <h2 class="h2" id="s4-h2">One command syncs <span class="accent-grad">subagents, /swarm &amp; skills</span></h2>
+
+    <div class="s4-stage">
+      <svg class="s4-svg" viewBox="0 0 1660 510">
+        <path id="s4-p1" d="M 820 190 C 905 190, 905 135, 988 135" fill="none" stroke="#3b82f6" stroke-width="3.5" stroke-linecap="round" />
+        <path id="s4-p2" d="M 820 270 C 905 270, 905 365, 988 365" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round" />
+        <circle id="s4-d1" cx="988" cy="135" r="6" fill="#60a5fa" />
+        <circle id="s4-d2" cx="988" cy="365" r="6" fill="#34d399" />
+      </svg>
+
+      <div class="terminal s4-term" id="s4-term">
+        <div class="term-head">
+          <div class="term-dots"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span></div>
+          <div class="term-title">agent-workflow-skills — zsh</div>
+          <div style="width:54px;"></div>
+        </div>
+        <div class="term-body" style="font-size:18px;">
+          <div><span class="t-prompt">$</span><span id="s4-cmd"></span><span class="cursor" id="s4-cur"></span></div>
+          <div id="s4-o1" class="t-ok" style="opacity:0; margin-top:16px;">Synced 10 core agents → ~/.gemini/config/plugins/core-agents</div>
+          <div id="s4-o2" class="t-dim" style="opacity:0; margin-top:8px;">&nbsp;&nbsp;Agents: api-tester, backend-architect, code-reviewer,</div>
+          <div id="s4-o3" class="t-dim" style="opacity:0;">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;devops-automator, frontend-developer, reality-checker,</div>
+          <div id="s4-o4" class="t-dim" style="opacity:0;">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;security-engineer, senior-developer, technical-writer,</div>
+          <div id="s4-o5" class="t-dim" style="opacity:0;">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;visual-qa-collector</div>
+          <div id="s4-o6" class="t-accent" style="opacity:0; margin-top:10px;">&nbsp;&nbsp;Swarm skill: .../skills/core-agents-swarm/SKILL.md</div>
+          <div id="s4-o7" class="t-ok" style="opacity:0; margin-top:6px;">&nbsp;&nbsp;skills.json: linked → plugins/devopsoscar/skills</div>
+        </div>
+      </div>
+
+      <div class="card s4-out-1" id="s4-out1">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="badge blue">Reversible Native Plugin</span>
+          <span style="font-family:var(--mono); font-size:14px; color:var(--muted);">~/.gemini/config/plugins/core-agents</span>
+        </div>
+        <div style="font-size:24px; font-weight:700; margin-top:14px;">10 Native Subagents + /swarm Roster</div>
+        <div style="font-size:17px; color:var(--muted); margin-top:8px; line-height:1.45;">
+          Maps Claude tools to native Antigravity tools, enforces read-only verifiers, and adds <code style="color:#c4b5fd;">core-agents-swarm</code> for multi-agent swarms.
+        </div>
+      </div>
+
+      <div class="card s4-out-2" id="s4-out2">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="badge emerald">Zero File Duplication</span>
+          <span style="font-family:var(--mono); font-size:14px; color:var(--muted);">~/.gemini/config/skills.json</span>
+        </div>
+        <div style="font-size:24px; font-weight:700; margin-top:14px;">Direct Skills Link</div>
+        <div style="font-size:17px; color:var(--muted); margin-top:8px; line-height:1.45;">
+          Non-destructively registers <code style="color:#6ee7b7;">plugins/devopsoscar/skills</code> in <code>skills.json</code>. Preview anytime with <code>--dry-run</code>.
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-strip" id="s4-foot">
+      <div>Zero external npm dependencies</div><span>•</span>
+      <div>Idempotent re-runs</div><span>•</span>
+      <div>Leaves ~/.claude/ completely untouched</div>
+    </div>
+  </section>
+
+  <!-- SCENE 5: IN ACTION WORKFLOW -->
+  <section class="scene" id="scene-5">
+    <div class="eyebrow violet" id="s5-eye">In Action — Guardrailed Delivery</div>
+    <h2 class="h2" id="s5-h2">From idea to verified merge <span class="accent-grad">without blind spots</span></h2>
+
+    <div class="s5-stage">
+      <svg class="s5-svg" viewBox="0 0 1680 450">
+        <path id="s5-a1" d="M 364 215 L 434 215" fill="none" stroke="#3b82f6" stroke-width="4" stroke-linecap="round" />
+        <path id="s5-a2" d="M 804 215 L 874 215" fill="none" stroke="#8b5cf6" stroke-width="4" stroke-linecap="round" />
+        <path id="s5-a3" d="M 1244 215 L 1314 215" fill="none" stroke="#10b981" stroke-width="4" stroke-linecap="round" />
+        <polygon id="s5-h1" points="436,215 424,208 424,222" fill="#3b82f6" />
+        <polygon id="s5-h2" points="876,215 864,208 864,222" fill="#8b5cf6" />
+        <polygon id="s5-h3" points="1316,215 1304,208 1304,222" fill="#10b981" />
+      </svg>
+
+      <div class="card s5-card s5-c1" id="s5-c1">
+        <div>
+          <div class="step-num">Step 01</div>
+          <div class="step-title">Scope &amp; Mockup</div>
+          <div class="step-desc">Lock requirements, create a GitHub issue, and approve UI visuals before coding.</div>
+        </div>
+        <div class="step-pills">
+          <span class="badge blue">/devopsoscar:ship</span>
+          <span class="badge violet">design-mockup</span>
+        </div>
+      </div>
+
+      <div class="card s5-card s5-c2" id="s5-c2">
+        <div>
+          <div class="step-num">Step 02</div>
+          <div class="step-title">Parallel Build</div>
+          <div class="step-desc">Delegate scoped implementation to specialized agents or a parallel <code>/swarm</code>.</div>
+        </div>
+        <div class="step-pills">
+          <span class="badge blue">backend-architect</span>
+          <span class="badge blue">frontend-developer</span>
+          <span class="badge blue">security-engineer</span>
+        </div>
+      </div>
+
+      <div class="card s5-card s5-c3" id="s5-c3">
+        <div>
+          <div class="step-num">Step 03</div>
+          <div class="step-title">Read-Only Gates</div>
+          <div class="step-desc">Independent verifiers audit diffs, live outputs, and browser states — never mutating code.</div>
+        </div>
+        <div class="step-pills">
+          <span class="badge emerald">code-reviewer</span>
+          <span class="badge emerald">reality-checker</span>
+          <span class="badge emerald">visual-qa-collector</span>
+        </div>
+      </div>
+
+      <div class="card s5-card s5-c4" id="s5-c4">
+        <div>
+          <div class="step-num">Step 04</div>
+          <div class="step-title">Ship &amp; Verify</div>
+          <div class="step-desc">Merge with proof attached, verify deployment health, and document changes cleanly.</div>
+        </div>
+        <div class="step-pills">
+          <span class="badge emerald">✔ VERIFIED</span>
+          <span class="badge violet">technical-writer</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-strip" id="s5-caption" style="min-width:840px; justify-content:center; font-size:20px; color:#f4f4f5;">
+      Every stage respects your repo's real test playbook, branch rules, and design tokens.
+    </div>
+  </section>
+
+  <!-- SCENE 6: SYNC EVERYWHERE & CTA -->
+  <section class="scene" id="scene-6">
+    <div class="eyebrow emerald" id="s6-eye">Built For Every Machine</div>
+    <h1 class="h1" id="s6-h1" style="font-size:68px;">Edit once. <span class="accent-grad">Sync everywhere.</span></h1>
+
+    <div class="s6-flow">
+      <div class="card s6-card" id="s6-c1">
+        <span class="badge violet">1. Source of Truth</span>
+        <div style="font-size:23px; font-weight:700; margin-top:12px;">Commit &amp; Push to main</div>
+        <div style="font-family:var(--mono); font-size:15px; color:var(--muted); margin-top:8px;">plugins/core-agents &amp; devopsoscar</div>
+      </div>
+
+      <div style="text-align:center; font-size:38px; color:#60a5fa; font-weight:700;" id="s6-arr">→</div>
+
+      <div class="card s6-card" id="s6-c2" style="border-color:rgba(59,130,246,0.4);">
+        <span class="badge blue">2a. Update Claude Code</span>
+        <div style="font-family:var(--mono); font-size:16px; color:#e4e4e7; margin-top:14px;">claude plugin marketplace update claude-skills</div>
+      </div>
+
+      <div class="card s6-card" id="s6-c3" style="border-color:rgba(16,185,129,0.4);">
+        <span class="badge emerald">2b. Update Antigravity</span>
+        <div style="font-family:var(--mono); font-size:16px; color:#e4e4e7; margin-top:14px;">git pull &amp;&amp; node scripts/sync-antigravity.mjs</div>
+      </div>
+    </div>
+
+    <div class="cta-pill" id="s6-cta">
+      <span class="brand-dot" style="width:14px; height:14px;"></span>
+      <span>github.com/sharepointoscar/agent-workflow-skills</span>
+    </div>
+
+    <div class="footer-strip" id="s6-foot">
+      <div>Project-Agnostic</div><span>•</span>
+      <div>Claude Code + Antigravity (agy)</div><span>•</span>
+      <div>MIT Licensed</div>
+    </div>
+  </section>
+
+  <div class="progress-track">
+    <div class="progress-fill" id="progress-fill"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const DURATION = 52.0;
+  const SCENES = [
+    { id: 'scene-1', label: '01 / Single Source of Truth', start: 0.0,  end: 8.2 },
+    { id: 'scene-2', label: '02 / Skills & 10 Core Agents', start: 8.2,  end: 17.5 },
+    { id: 'scene-3', label: '03 / Install in Claude Code', start: 17.5, end: 26.8 },
+    { id: 'scene-4', label: '04 / Sync to Antigravity',    start: 26.8, end: 36.2 },
+    { id: 'scene-5', label: '05 / Guardrailed Workflow',   start: 36.2, end: 45.4 },
+    { id: 'scene-6', label: '06 / Sync Everywhere',        start: 45.4, end: 52.0 },
+  ];
+
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const prog = (t, t0, dur) => clamp((t - t0) / dur, 0, 1);
+  const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+  const easeOutQuint = (x) => 1 - Math.pow(1 - clamp(x), 5);
+  const easeInOut = (x) => {
+    const c = clamp(x);
+    return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function setReveal(el, p, dy = 24, scale0 = 0.97) {
+    const e = easeOutCubic(p);
+    el.style.opacity = e.toFixed(4);
+    const y = dy * (1 - e);
+    const s = scale0 + (1 - scale0) * e;
+    el.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})`;
+  }
+
+  function setRevealX(el, p, dx = 28) {
+    const e = easeOutCubic(p);
+    el.style.opacity = e.toFixed(4);
+    el.style.transform = `translate3d(${(dx * (1 - e)).toFixed(2)}px, 0, 0)`;
+  }
+
+  function setDraw(pathEl, p) {
+    if (!pathEl._len) pathEl._len = pathEl.getTotalLength();
+    const e = easeInOut(p);
+    pathEl.style.strokeDasharray = `${pathEl._len}`;
+    pathEl.style.strokeDashoffset = `${(pathEl._len * (1 - e)).toFixed(2)}`;
+    pathEl.style.opacity = p > 0 ? '1' : '0';
+  }
+
+  function typeText(el, cursorEl, text, t, t0, dur, cursorOffAt = 999) {
+    const p = prog(t, t0, dur);
+    const n = Math.floor(p * text.length);
+    el.textContent = text.slice(0, n);
+    if (cursorEl) {
+      const visible = t >= t0 && t < cursorOffAt;
+      const blink = Math.floor(t * 2.6) % 2 === 0 || p < 1;
+      cursorEl.style.opacity = visible && blink ? '1' : '0';
+    }
+  }
+
+  const CMD1 = 'claude plugin marketplace add sharepointoscar/agent-workflow-skills';
+  const CMD2 = 'claude plugin install devopsoscar@claude-skills --scope user';
+  const CMD3 = 'claude plugin install core-agents@claude-skills --scope user';
+  const CMD4 = 'node scripts/sync-antigravity.mjs';
+
+  const dots = Array.from(document.querySelectorAll('#chapter-dots .cdot'));
+
+  function seek(tSec) {
+    const t = clamp(tSec, 0, DURATION);
+
+    // Progress bar
+    $('progress-fill').style.width = `${((t / DURATION) * 100).toFixed(3)}%`;
+
+    // Active scene envelope (0.45s smooth crossfade)
+    const FADE = 0.42;
+    let activeIdx = 0;
+    SCENES.forEach((sc, idx) => {
+      const el = $(sc.id);
+      let op = 0;
+      if (t >= sc.start && t <= sc.end) {
+        activeIdx = idx;
+        const fadeIn = idx === 0 ? easeOutCubic(prog(t, 0, 0.35)) : easeOutCubic(prog(t, sc.start, FADE));
+        const fadeOut = idx === SCENES.length - 1 ? 1 : 1 - easeOutCubic(prog(t, sc.end - FADE, FADE));
+        op = Math.min(fadeIn, fadeOut);
+      }
+      el.style.opacity = op.toFixed(4);
+    });
+
+    $('chapter-label').textContent = SCENES[activeIdx].label;
+    dots.forEach((d, i) => d.classList.toggle('active', i === activeIdx));
+
+    // ---- SCENE 1 (0.0 – 8.2s) ----
+    {
+      const lt = t - 0.0;
+      setReveal($('s1-eye'), prog(lt, 0.15, 0.55), 18);
+      setReveal($('s1-h1'), prog(lt, 0.45, 0.75), 26);
+      setReveal($('s1-sub'), prog(lt, 0.95, 0.7), 20);
+
+      // Hub scales from center
+      const hp = easeOutQuint(prog(lt, 1.5, 0.85));
+      const hub = $('s1-hub');
+      hub.style.opacity = hp.toFixed(4);
+      hub.style.transform = `translate3d(-50%, ${(26 * (1 - hp)).toFixed(2)}px, 0) scale(${(0.94 + 0.06 * hp).toFixed(4)})`;
+
+      setDraw($('s1-path-l'), prog(lt, 2.35, 0.85));
+      setDraw($('s1-path-r'), prog(lt, 2.35, 0.85));
+      $('s1-dot-l').style.opacity = easeOutCubic(prog(lt, 3.05, 0.3)).toFixed(4);
+      $('s1-dot-r').style.opacity = easeOutCubic(prog(lt, 3.05, 0.3)).toFixed(4);
+
+      setRevealX($('s1-left'), prog(lt, 3.0, 0.75), 32);
+      setRevealX($('s1-right'), prog(lt, 3.25, 0.75), -32);
+    }
+
+    // ---- SCENE 2 (8.2 – 17.5s) ----
+    {
+      const lt = t - 8.2;
+      setReveal($('s2-eye'), prog(lt, 0.15, 0.5), 16);
+      setReveal($('s2-h2'), prog(lt, 0.4, 0.65), 22);
+      setReveal($('s2-left'), prog(lt, 0.85, 0.7), 24);
+      setReveal($('s2-right'), prog(lt, 1.15, 0.7), 24);
+
+      setReveal($('s2-sk1'), prog(lt, 1.45, 0.5), 14, 0.99);
+      setReveal($('s2-sk2'), prog(lt, 1.85, 0.5), 14, 0.99);
+      setReveal($('s2-sk3'), prog(lt, 2.25, 0.5), 14, 0.99);
+
+      Array.from($('s2-builders').children).forEach((el, i) => {
+        setReveal(el, prog(lt, 1.7 + i * 0.22, 0.48), 14, 0.98);
+      });
+      Array.from($('s2-readonly').children).forEach((el, i) => {
+        setReveal(el, prog(lt, 3.6 + i * 0.28, 0.55), 16, 0.96);
+      });
+      setReveal($('s2-foot'), prog(lt, 4.7, 0.6), 16, 0.98);
+    }
+
+    // ---- SCENE 3 (17.5 – 26.8s) ----
+    {
+      const lt = t - 17.5;
+      setReveal($('s3-eye'), prog(lt, 0.15, 0.5), 16);
+      setReveal($('s3-h2'), prog(lt, 0.4, 0.65), 22);
+      setReveal($('s3-term'), prog(lt, 0.75, 0.65), 22);
+      setReveal($('s3-side'), prog(lt, 1.05, 0.65), 22);
+
+      typeText($('s3-cmd1'), $('s3-cur1'), CMD1, lt, 1.3, 1.5, 2.95);
+      $('s3-o1').style.opacity = easeOutCubic(prog(lt, 2.95, 0.3)).toFixed(4);
+
+      $('s3-l2').style.opacity = lt >= 3.35 ? '1' : '0';
+      typeText($('s3-cmd2'), $('s3-cur2'), CMD2, lt, 3.45, 1.35, 4.95);
+      $('s3-o2').style.opacity = easeOutCubic(prog(lt, 4.95, 0.3)).toFixed(4);
+
+      $('s3-l3').style.opacity = lt >= 5.3 ? '1' : '0';
+      typeText($('s3-cmd3'), $('s3-cur3'), CMD3, lt, 5.4, 1.35, 7.0);
+      $('s3-o3').style.opacity = easeOutCubic(prog(lt, 6.9, 0.3)).toFixed(4);
+      $('s3-o4').style.opacity = easeOutCubic(prog(lt, 7.25, 0.35)).toFixed(4);
+
+      setReveal($('s3-c1'), prog(lt, 2.2, 0.55), 12, 0.99);
+      setReveal($('s3-c2'), prog(lt, 4.2, 0.55), 12, 0.99);
+      setReveal($('s3-c3'), prog(lt, 6.0, 0.55), 12, 0.99);
+    }
+
+    // ---- SCENE 4 (26.8 – 36.2s) ----
+    {
+      const lt = t - 26.8;
+      setReveal($('s4-eye'), prog(lt, 0.15, 0.5), 16);
+      setReveal($('s4-h2'), prog(lt, 0.4, 0.65), 22);
+      setReveal($('s4-term'), prog(lt, 0.75, 0.65), 20);
+
+      typeText($('s4-cmd'), $('s4-cur'), CMD4, lt, 1.3, 1.15, 2.65);
+
+      const outs = ['s4-o1','s4-o2','s4-o3','s4-o4','s4-o5','s4-o6','s4-o7'];
+      outs.forEach((id, i) => {
+        $(id).style.opacity = easeOutCubic(prog(lt, 2.65 + i * 0.2, 0.25)).toFixed(4);
+      });
+
+      setDraw($('s4-p1'), prog(lt, 3.6, 0.85));
+      setDraw($('s4-p2'), prog(lt, 4.1, 0.85));
+      $('s4-d1').style.opacity = easeOutCubic(prog(lt, 4.35, 0.25)).toFixed(4);
+      $('s4-d2').style.opacity = easeOutCubic(prog(lt, 4.85, 0.25)).toFixed(4);
+
+      setRevealX($('s4-out1'), prog(lt, 4.25, 0.7), -26);
+      setRevealX($('s4-out2'), prog(lt, 4.75, 0.7), -26);
+      setReveal($('s4-foot'), prog(lt, 5.8, 0.6), 16, 0.98);
+    }
+
+    // ---- SCENE 5 (36.2 – 45.4s) ----
+    {
+      const lt = t - 36.2;
+      setReveal($('s5-eye'), prog(lt, 0.15, 0.5), 16);
+      setReveal($('s5-h2'), prog(lt, 0.4, 0.65), 22);
+
+      const cards = [$('s5-c1'), $('s5-c2'), $('s5-c3'), $('s5-c4')];
+      const starts = [0.9, 2.55, 4.25, 6.05];
+      cards.forEach((c, i) => {
+        setReveal(c, prog(lt, starts[i], 0.65), 22, 0.96);
+        const active = lt >= starts[i] && (i === 3 || lt < starts[i + 1]);
+        c.classList.toggle('lit', active && i < 2);
+        c.classList.toggle('lit-emerald', active && i >= 2);
+      });
+
+      setDraw($('s5-a1'), prog(lt, 2.05, 0.5));
+      $('s5-h1').style.opacity = easeOutCubic(prog(lt, 2.45, 0.2)).toFixed(4);
+
+      setDraw($('s5-a2'), prog(lt, 3.75, 0.5));
+      $('s5-h2').style.opacity = easeOutCubic(prog(lt, 4.15, 0.2)).toFixed(4);
+
+      setDraw($('s5-a3'), prog(lt, 5.55, 0.5));
+      $('s5-h3').style.opacity = easeOutCubic(prog(lt, 5.95, 0.2)).toFixed(4);
+
+      const cap = $('s5-caption');
+      setReveal(cap, prog(lt, 1.2, 0.5), 14, 0.98);
+      if (lt < 2.55) {
+        cap.textContent = '1. Lock scope, open a tracked GitHub issue, and approve visuals before coding.';
+      } else if (lt < 4.25) {
+        cap.textContent = '2. Specialized builders execute cleanly in isolated branches or parallel /swarm workspaces.';
+      } else if (lt < 6.05) {
+        cap.textContent = '3. Read-only verifiers inspect real diffs, test outputs, and rendered UI — stopping blind approvals.';
+      } else {
+        cap.textContent = '4. Ship verified code with concise docs — repeatable across any language or stack.';
+      }
+    }
+
+    // ---- SCENE 6 (45.4 – 52.0s) ----
+    {
+      const lt = t - 45.4;
+      setReveal($('s6-eye'), prog(lt, 0.15, 0.5), 16);
+      setReveal($('s6-h1'), prog(lt, 0.4, 0.7), 24);
+      setReveal($('s6-c1'), prog(lt, 1.0, 0.6), 20);
+      setReveal($('s6-arr'), prog(lt, 1.4, 0.45), 10);
+      setReveal($('s6-c2'), prog(lt, 1.6, 0.6), 20);
+      setReveal($('s6-c3'), prog(lt, 1.9, 0.6), 20);
+      setReveal($('s6-cta'), prog(lt, 2.6, 0.75), 24, 0.95);
+      setReveal($('s6-foot'), prog(lt, 3.2, 0.6), 14, 0.98);
+    }
+  }
+
+  window.MotionVideo = {
+    durationSec: DURATION,
+    width: 1920,
+    height: 1080,
+    seek,
+    ready: true,
+  };
+
+  // Interactive browser playback + auto-fit viewport scaling (disabled during headless export)
+  if (!navigator.webdriver && !window.__EXPORTING__) {
+    const stageEl = $('stage');
+    const fitStage = () => {
+      const scale = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+      stageEl.style.transform = `scale(${scale.toFixed(5)})`;
+    };
+    fitStage();
+    window.addEventListener('resize', fitStage);
+
+    let playing = true;
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    dots.forEach((d, idx) => {
+      d.style.cursor = 'pointer';
+      d.addEventListener('click', () => {
+        elapsed = SCENES[idx].start + 0.05;
+        seek(elapsed);
+      });
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        playing = !playing;
+        lastNow = performance.now();
+      } else if (e.code === 'ArrowRight') {
+        const cur = SCENES.findIndex((s) => elapsed >= s.start && elapsed <= s.end);
+        const next = (cur + 1) % SCENES.length;
+        elapsed = SCENES[next].start + 0.05;
+        seek(elapsed);
+      } else if (e.code === 'ArrowLeft') {
+        const cur = SCENES.findIndex((s) => elapsed >= s.start && elapsed <= s.end);
+        const prev = (cur - 1 + SCENES.length) % SCENES.length;
+        elapsed = SCENES[prev].start + 0.05;
+        seek(elapsed);
+      }
+    });
+
+    const tick = (now) => {
+      if (playing) {
+        elapsed = (elapsed + (now - lastNow) / 1000) % DURATION;
+        seek(elapsed);
+      }
+      lastNow = now;
+      requestAnimationFrame(tick);
+    };
+    seek(0);
+    requestAnimationFrame(tick);
+  } else {
+    seek(0);
+  }
+})();
+</script>
+</body>
+</html>
