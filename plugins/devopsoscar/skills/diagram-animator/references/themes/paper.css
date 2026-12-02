@@ -1,0 +1,31 @@
+/* paper theme — warm archival editorial surface for RFCs, essays, and blogs. */
+:root{
+  --bg:#faf7f2;
+  --panel:#ffffff;
+  --card:#fffdf9;
+  --edge:#e2d9cc;
+  --fg:#1c1917;
+  --muted:#57534e;
+  --code-bg:#f3ede3;
+  --code-fg:#292524;
+  --grid:rgba(28,25,23,.04);
+  --kbd:#f3ede3;
+  --btn:#ffffff;
+  --btn-hover:#f5f0e6;
+  --btn-primary:#b45309;
+  --btn-primary-hover:#92400e;
+  --btn-primary-edge:#d97706;
+  --dim-opacity:.19;
+  --focus-blur-1:3px;
+  --focus-blur-2:8px;
+}
+html,body{
+  background:
+    radial-gradient(880px 580px at 15% 12%,rgba(217,119,6,.07),transparent 60%),
+    radial-gradient(840px 580px at 85% 88%,rgba(14,116,144,.06),transparent 60%),
+    var(--bg);
+}
+.caption{box-shadow:0 8px 24px -16px rgba(28,25,23,.18)}
+.stage{box-shadow:0 12px 32px -20px rgba(28,25,23,.22)}
+button.primary{color:#ffffff}
+.hint,.foot{color:#78716c}

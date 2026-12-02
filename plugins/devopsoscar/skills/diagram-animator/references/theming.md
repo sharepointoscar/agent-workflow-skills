@@ -13,15 +13,22 @@ appended after `engine.css`, so a theme never has to restate the layout.
 
 ## Built-in themes
 
-| `--theme` | Use it for |
+Run `python3 scripts/build.py --list-themes` to list all installed themes. Five curated themes ship out of the box (see [README.md](../README.md#built-in-theme-gallery) for live rendered previews):
+
+| `--theme` | Palette & best use |
 |---|---|
-| `dark` (default) | technical / architecture diagrams, dark source SVG |
-| `light` | print, light-background decks, docs embedding |
-| `none` | you're supplying `--theme-file` |
+| `dark` *(default)* | Obsidian `#09090b` Linear/Vercel dark-studio style — GitHub dark mode, technical docs, engineering demos |
+| `light` | Clean `#f8fafc` snow surface with crisp slate shadows — light slide decks, Notion/Confluence, print |
+| `midnight` | Deep `#060c1f` sapphire stage with electric cyan/indigo spotlights — live talks and keynotes |
+| `nord` | Arctic `#2e3440` Polar Night & `#3b4252` Frost — calm, low-glare architecture reviews |
+| `paper` | Warm `#faf7f2` archival ivory with charcoal ink and amber accents — RFCs, essays, blog posts |
+| `none` | Skip built-in theme overrides when supplying `--theme-file` |
 
 ```bash
-python scripts/build.py --svg d.svg --steps s.json --out f.html --theme light
+python3 scripts/build.py --svg d.svg --steps s.json --out f.html --theme midnight --scrub
 ```
+
+To make an SVG automatically adapt across both dark and light themes, reference `--bg`, `--panel`, `--card`, `--edge`, `--fg`, `--muted`, and `--grid` inside the SVG (see `examples/theme-showcase.svg`).
 
 ## The knobs
 

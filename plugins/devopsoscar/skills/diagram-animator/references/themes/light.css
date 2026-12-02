@@ -1,24 +1,31 @@
-/* light theme — for print, light decks, and docs embedding.
- * Note: this restyles the chrome only. If the source SVG has a dark canvas,
- * also change its background rect, or the stage will be a dark island on a
- * light page. */
+/* light theme — clean snow surface for decks, Notion/Confluence docs, and print. */
 :root{
-  --bg:#ffffff;
-  --panel:#f6f8fa;
-  --edge:#d0d7de;
-  --fg:#1f2328;
-  --muted:#57606a;
-  --kbd:#eef1f4;
-  --btn:#f6f8fa;
-  --btn-hover:#eaeef2;
-  --btn-primary:#0969da;
-  --btn-primary-hover:#0a5fc2;
-  --btn-primary-edge:#0969da;
-  --dim-opacity:.16;
-  --focus-blur-1:5px;
-  --focus-blur-2:11px;
+  --bg:#f8fafc;
+  --panel:#ffffff;
+  --card:#ffffff;
+  --edge:#cbd5e1;
+  --fg:#0f172a;
+  --muted:#475569;
+  --code-bg:#f1f5f9;
+  --code-fg:#0f172a;
+  --grid:rgba(15,23,42,.045);
+  --kbd:#f1f5f9;
+  --btn:#ffffff;
+  --btn-hover:#f1f5f9;
+  --btn-primary:#2563eb;
+  --btn-primary-hover:#1d4ed8;
+  --btn-primary-edge:#2563eb;
+  --dim-opacity:.18;
+  --focus-blur-1:4px;
+  --focus-blur-2:9px;
 }
-.stage{box-shadow:0 8px 26px -20px #24292f}
-.cap-text b{color:#1f2328}
-.hint{color:#8c959f}
-.foot{color:#8c959f}
+html,body{
+  background:
+    radial-gradient(880px 560px at 14% 10%,rgba(59,130,246,.08),transparent 60%),
+    radial-gradient(840px 560px at 88% 90%,rgba(16,185,129,.07),transparent 60%),
+    var(--bg);
+}
+.caption{box-shadow:0 8px 24px -16px rgba(15,23,42,.22)}
+.stage{box-shadow:0 12px 32px -20px rgba(15,23,42,.25)}
+button.primary{color:#ffffff}
+.hint,.foot{color:#64748b}

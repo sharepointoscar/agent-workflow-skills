@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 360" width="1000" height="360" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif">
+  <defs>
+    <pattern id="theme-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="var(--grid, rgba(255,255,255,0.04))" stroke-width="1"/>
+    </pattern>
+    <marker id="ta-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#3b82f6"/>
+    </marker>
+    <marker id="ta-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#10b981"/>
+    </marker>
+    <marker id="ta-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#8b5cf6"/>
+    </marker>
+  </defs>
+
+  <g id="g-bg" class="layer">
+    <rect x="0" y="0" width="1000" height="360" fill="var(--bg, #09090b)"/>
+    <rect x="0" y="0" width="1000" height="360" fill="url(#theme-grid)"/>
+  </g>
+
+  <g id="g-title" class="layer">
+    <text x="32" y="42" fill="var(--fg, #fafafa)" font-size="19" font-weight="700" letter-spacing="-0.3">Request Pipeline — Theme-Adaptive Architecture</text>
+    <text x="32" y="64" fill="var(--muted, #a1a1aa)" font-size="12">One SVG styled with CSS variables · Restyles automatically across all 5 diagram-animator themes</text>
+    <line x1="32" y1="78" x2="968" y2="78" stroke="var(--edge, rgba(255,255,255,0.12))" stroke-width="1"/>
+  </g>
+
+  <g id="g-client" class="layer">
+    <rect x="32" y="120" width="196" height="176" rx="12" fill="var(--card, #18181b)" stroke="var(--edge, rgba(255,255,255,0.12))" stroke-width="1.2"/>
+    <rect x="32" y="120" width="196" height="3.5" rx="1.5" fill="#3b82f6"/>
+    <text x="48" y="152" fill="#3b82f6" font-size="10" font-weight="700" letter-spacing="0.9" font-family="'SF Mono', ui-monospace, Menlo, monospace">INGRESS</text>
+    <text x="48" y="178" fill="var(--fg, #fafafa)" font-size="15" font-weight="700">Client / Agent</text>
+    <text x="48" y="202" fill="var(--muted, #a1a1aa)" font-size="11.5">Sends signed request</text>
+    <text x="48" y="220" fill="var(--muted, #a1a1aa)" font-size="11.5">with short-lived token</text>
+    <rect x="48" y="244" width="144" height="24" rx="6" fill="#3b82f6" fill-opacity="0.14"/>
+    <text x="58" y="260" fill="#3b82f6" font-size="10.5" font-weight="600" font-family="'SF Mono', ui-monospace, Menlo, monospace">HTTPS · OIDC JWT</text>
+  </g>
+
+  <g id="g-gate" class="layer">
+    <rect x="292" y="120" width="212" height="176" rx="12" fill="var(--card, #18181b)" stroke="var(--edge, rgba(255,255,255,0.12))" stroke-width="1.2"/>
+    <rect x="292" y="120" width="212" height="3.5" rx="1.5" fill="#8b5cf6"/>
+    <text x="308" y="152" fill="#8b5cf6" font-size="10" font-weight="700" letter-spacing="0.9" font-family="'SF Mono', ui-monospace, Menlo, monospace">POLICY GATE</text>
+    <text x="308" y="178" fill="var(--fg, #fafafa)" font-size="15" font-weight="700">Governance Hook</text>
+    <text x="308" y="202" fill="var(--muted, #a1a1aa)" font-size="11.5">Validates claims &amp; rules</text>
+    <text x="308" y="220" fill="var(--muted, #a1a1aa)" font-size="11.5">before execution starts</text>
+    <rect x="308" y="244" width="164" height="24" rx="6" fill="#8b5cf6" fill-opacity="0.14"/>
+    <text x="318" y="260" fill="#8b5cf6" font-size="10.5" font-weight="600" font-family="'SF Mono', ui-monospace, Menlo, monospace">ALLOW · HOLD · DENY</text>
+  </g>
+
+  <g id="g-service" class="layer">
+    <rect x="568" y="120" width="196" height="176" rx="12" fill="var(--card, #18181b)" stroke="var(--edge, rgba(255,255,255,0.12))" stroke-width="1.2"/>
+    <rect x="568" y="120" width="196" height="3.5" rx="1.5" fill="#10b981"/>
+    <text x="584" y="152" fill="#10b981" font-size="10" font-weight="700" letter-spacing="0.9" font-family="'SF Mono', ui-monospace, Menlo, monospace">WORKLOAD</text>
+    <text x="584" y="178" fill="var(--fg, #fafafa)" font-size="15" font-weight="700">Target Service</text>
+    <text x="584" y="202" fill="var(--muted, #a1a1aa)" font-size="11.5">Executes scoped action</text>
+    <text x="584" y="220" fill="var(--muted, #a1a1aa)" font-size="11.5">with least privilege</text>
+    <rect x="584" y="244" width="134" height="24" rx="6" fill="#10b981" fill-opacity="0.14"/>
+    <text x="594" y="260" fill="#10b981" font-size="10.5" font-weight="600" font-family="'SF Mono', ui-monospace, Menlo, monospace">200 OK · verified</text>
+  </g>
+
+  <g id="g-audit" class="layer">
+    <rect x="820" y="120" width="148" height="176" rx="12" fill="var(--card, #18181b)" stroke="var(--edge, rgba(255,255,255,0.12))" stroke-width="1.2"/>
+    <rect x="820" y="120" width="148" height="3.5" rx="1.5" fill="#f59e0b"/>
+    <text x="836" y="152" fill="#f59e0b" font-size="10" font-weight="700" letter-spacing="0.9" font-family="'SF Mono', ui-monospace, Menlo, monospace">LEDGER</text>
+    <text x="836" y="178" fill="var(--fg, #fafafa)" font-size="15" font-weight="700">Audit Log</text>
+    <text x="836" y="202" fill="var(--muted, #a1a1aa)" font-size="11.5">Appends signed</text>
+    <text x="836" y="220" fill="var(--muted, #a1a1aa)" font-size="11.5">change receipt</text>
+    <rect x="836" y="244" width="112" height="24" rx="6" fill="#f59e0b" fill-opacity="0.14"/>
+    <text x="846" y="260" fill="#f59e0b" font-size="10.5" font-weight="600" font-family="'SF Mono', ui-monospace, Menlo, monospace">receipt.json</text>
+  </g>
+
+  <g id="f1" class="layer flow">
+    <path id="p1" class="flowline" d="M 228 208 L 290 208" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#ta-blue)"/>
+    <g class="badge">
+      <circle cx="258" cy="184" r="12" fill="#3b82f6"/>
+      <text x="258" y="188" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">1</text>
+    </g>
+  </g>
+
+  <g id="f2" class="layer flow">
+    <path id="p2" class="flowline" d="M 504 208 L 566 208" fill="none" stroke="#8b5cf6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#ta-violet)"/>
+    <g class="badge">
+      <circle cx="534" cy="184" r="12" fill="#8b5cf6"/>
+      <text x="534" y="188" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">2</text>
+    </g>
+  </g>
+
+  <g id="f3" class="layer flow">
+    <path id="p3" class="flowline" d="M 764 208 L 818 208" fill="none" stroke="#10b981" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#ta-emerald)"/>
+    <g class="badge">
+      <circle cx="790" cy="184" r="12" fill="#10b981"/>
+      <text x="790" y="188" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">3</text>
+    </g>
+  </g>
+
+  <g id="overlays"></g>
+</svg>

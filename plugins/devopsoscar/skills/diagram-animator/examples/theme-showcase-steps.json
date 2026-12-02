@@ -1,0 +1,54 @@
+{
+  "title": "diagram-animator — Built-In Theme Preview",
+  "footer": "Switch themes anytime with --theme dark | light | midnight | nord | paper",
+  "baseColor": "#3b82f6",
+  "trailOpacity": 0.22,
+  "alwaysVisible": ["g-bg", "g-title"],
+  "timing": {
+    "draw": 850,
+    "hold": 2200,
+    "pulseCycle": 1200,
+    "outro": 800
+  },
+  "overview": {
+    "title": "Theme Showcase — 3-Step Request Pipeline",
+    "html": "Press <b>Play</b> or click any step chip. Built with CSS variables so one SVG adapts automatically to every built-in theme."
+  },
+  "complete": {
+    "color": "#10b981",
+    "title": "Complete — verified & audited",
+    "html": "Every step executed deterministically and recorded a signed receipt in <code>receipt.json</code>."
+  },
+  "steps": [
+    {
+      "n": 1,
+      "path": "p1",
+      "flow": "f1",
+      "color": "#3b82f6",
+      "tag": "ingress",
+      "focus": ["g-client", "g-gate"],
+      "title": "Authenticate & submit tool request",
+      "html": "<b>Client / Agent</b> sends a signed request carrying a short-lived <code>OIDC JWT</code> to the policy gate before any side effect runs."
+    },
+    {
+      "n": 2,
+      "path": "p2",
+      "flow": "f2",
+      "color": "#8b5cf6",
+      "tag": "policy",
+      "focus": ["g-gate", "g-service"],
+      "title": "Evaluate governance rules deterministically",
+      "html": "<b>Governance Hook</b> checks mechanical rules and approval pins, returning <code>ALLOW</code>, <code>HOLD</code>, or <code>DENY</code> before forwarding to <b>Target Service</b>."
+    },
+    {
+      "n": 3,
+      "path": "p3",
+      "flow": "f3",
+      "color": "#10b981",
+      "tag": "audit",
+      "focus": ["g-service", "g-audit"],
+      "title": "Execute & append signed change receipt",
+      "html": "<b>Target Service</b> completes the scoped action and records an immutable <code>receipt.json</code> entry in the <b>Audit Log</b>."
+    }
+  ]
+}

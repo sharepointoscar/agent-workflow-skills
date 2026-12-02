@@ -5,9 +5,13 @@
 :root{
   --bg:#09090b;
   --panel:rgba(18,18,22,.92);
+  --card:#18181b;
   --edge:rgba(255,255,255,.11);
   --fg:#fafafa;
   --muted:#a1a1aa;
+  --code-bg:rgba(255,255,255,.07);
+  --code-fg:#e4e4e7;
+  --grid:rgba(255,255,255,.036);
   --kbd:#18181b;
   --btn:#18181b;
   --btn-hover:#27272a;
@@ -50,8 +54,8 @@ html,body{margin:0;padding:0;color:var(--fg);
 .cap-text b{color:var(--fg);font-weight:600}
 .cap-text code{
   font-family:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,monospace;
-  font-size:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.09);
-  border-radius:5px;padding:1px 6px;color:#e4e4e7;
+  font-size:12px;background:var(--code-bg);border:1px solid var(--edge);
+  border-radius:5px;padding:1px 6px;color:var(--code-fg);
 }
 .cap-tag{
   display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;
