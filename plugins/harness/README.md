@@ -2,6 +2,10 @@
 
 A rule written in `CLAUDE.md` or a prompt only works while the AI remembers it. **Harness** enforces those rules **outside the model** using deterministic lifecycle hooks that run automatically in both **[Claude Code](https://code.claude.com)** and **Google Antigravity (`agy`)**.
 
+[![Harness 4-Layer Dual-Harness Architecture Walkthrough](../../docs/media/harness-architecture.gif)](https://sharepointoscar.github.io/agent-workflow-skills/diagrams/harness-walkthrough.html)
+
+> **Interactive walkthrough:** [Click to step through all 6 governance stages live](https://sharepointoscar.github.io/agent-workflow-skills/diagrams/harness-walkthrough.html) (`Space` to play/pause, `←`/`→` to step) or view the [high-res vector SVG](../../docs/diagrams/harness-architecture.svg).
+
 **Jump to:** [What It Does](#what-it-does) · [1. Install](#1-install) · [2. Try It on a Demo Project (2 min)](#2-try-it-on-a-demo-project-2-minutes) · [3. Everyday Commands](#3-everyday-commands) · [4. Run the Automated Tests](#4-run-the-automated-tests) · [Full Reference](REFERENCE.md)
 
 ---
