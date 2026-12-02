@@ -1,23 +1,26 @@
 # Agent Workflow Skills
 
-Three [Claude Code](https://code.claude.com) skills for building software: one that takes a change
-from idea to released-and-verified, one that settles the design visually before any code gets
-written, and one that turns a static diagram into a narrated step-through animation.
+Project-agnostic workflow skills and curated engineering agents for **[Claude Code](https://code.claude.com)** and **Google Antigravity (`agy`)** — maintained in one GitHub repository so both tools stay in sync without hand-copied files drifting across machines.
 
-All three are **project-agnostic**. They read the conventions of whatever repo you're in — test
-commands, deploy pipeline, release rules, design tokens — rather than assuming a stack. Nothing about
-them is specific to the projects they grew out of.
+What ships first-party:
+- **3 workflow skills (`devopsoscar`):** take a change from idea to released-and-verified (`ship`), settle UI visually before coding (`design-mockup`), and turn static architecture diagrams into narrated step-through animations (`diagram-animator`).
+- **10 core agents (`core-agents`):** lean, stack-agnostic engineering, security, documentation, QA, and read-only review personas with explicit tool boundaries.
 
-Alongside them, this marketplace also carries a large [vendored collection](#the-vendored-collection)
-— 111 agents and 499 skills gathered from the wider community, grouped so you can install a category
-at a time.
+Everything is **project-agnostic** — it reads the conventions of whatever repo you're in (test commands, deploy pipeline, release rules, design tokens) rather than assuming a stack.
+
+Alongside the first-party plugins, this marketplace also carries a large [vendored collection](#the-vendored-collection) — 111 agents and 499 skills gathered from the wider community, grouped so you can install a category at a time.
 
 > **Upgrading from an earlier install?** The marketplace and plugin layout changed — see
 > [Upgrading](#upgrading-from-the-old-layout) before running anything.
 
 ## What's in here
 
-Everything ships as a single plugin, `devopsoscar`, in the `claude-skills` marketplace.
+First-party customizations ship as two small, vendor-safe plugins in the `claude-skills` marketplace:
+
+- **`devopsoscar`** — three workflow skills (`ship`, `design-mockup`, `diagram-animator`).
+- **`core-agents`** — ten lean, stack-agnostic engineering, security, docs, QA, and code-review agents with explicit read-only vs. write tool boundaries (see [plugins/core-agents/README.md](plugins/core-agents/README.md)).
+
+### `devopsoscar` skills
 
 | Skill | Invoke | What it does | Requires |
 |---|---|---|---|
@@ -77,33 +80,53 @@ ProRes for anything that gets re-edited, and per-step PNGs for slides.
 The per-diagram work is grouping the SVG into layers and writing the captions. The engine is written
 once and reused, so the second diagram is much cheaper than the first.
 
-## Install
+## Install (Claude Code, Antigravity, or Both)
 
-**Prerequisite:** [Claude Code](https://code.claude.com) installed. `ship` and `diagram-animator`
-need nothing else to produce their main output. `diagram-animator` additionally wants `ffmpeg` on
-`PATH` for GIF/MP4/MOV export — without it the HTML and PNG stills still work. `design-mockup`
-requires the Stitch MCP server — see below.
+Use whichever tool you work in — or both side by side from this same repo.
 
-Register the marketplace once, then install the plugin. From inside a Claude Code session:
+**Prerequisites:** [Claude Code](https://code.claude.com) and/or **Antigravity (`agy`)** plus Node.js 18+ (for the Antigravity sync script). `ship`, `core-agents`, and `diagram-animator` HTML/PNG output need nothing else. `diagram-animator` video export wants `ffmpeg` on `PATH`, and `design-mockup` requires the Stitch MCP server (see below).
+
+### Option A: Claude Code
+
+Register the marketplace once, then install whichever first-party plugin(s) you want. From inside a Claude Code session:
 
 ```
 /plugin marketplace add sharepointoscar/agent-workflow-skills
 /plugin install devopsoscar@claude-skills --scope user
+/plugin install core-agents@claude-skills --scope user
 ```
 
-Or from your terminal, which works the same way:
+Or from your terminal:
 
 ```bash
 claude plugin marketplace add sharepointoscar/agent-workflow-skills
 claude plugin install devopsoscar@claude-skills --scope user
+claude plugin install core-agents@claude-skills --scope user
 ```
 
-`--scope user` makes the skills available in every project on that machine. Drop it to install for
+`--scope user` makes the plugins available in every project on that machine. Drop it to install for
 the current project only.
 
 The marketplace is named `claude-skills`; the repo it lives in is `agent-workflow-skills`. You add the
 marketplace by *repo*, and install from it by *marketplace name* — hence the two different names in
 those two commands.
+
+### Option B: Google Antigravity (`agy`)
+
+Clone this repo (or `git pull` an existing checkout) and run the zero-dependency sync script:
+
+```bash
+git clone https://github.com/sharepointoscar/agent-workflow-skills.git
+cd agent-workflow-skills
+node scripts/sync-antigravity.mjs
+```
+
+What this sets up safely (without touching `~/.claude/`):
+- **10 native subagents** in `~/.gemini/config/plugins/core-agents/agents/` (usable via `/agents` and `invoke_subagent`, with read-only tool enforcement preserved).
+- **1 `/swarm` roster skill** (`core-agents-swarm`) so `/swarm` coordinators automatically know your 10 roles and boundaries.
+- **Zero-copy skills link** in `~/.gemini/config/skills.json` pointing straight at `plugins/devopsoscar/skills`.
+
+Pass `--dry-run` to preview before writing. To remove later, delete `~/.gemini/config/plugins/core-agents/`.
 
 ### Setting up Stitch (design-mockup only)
 
@@ -223,7 +246,7 @@ agents and cannot be installed as any. They stayed upstream.
 
 `scripts/vendor-collection.mjs` regenerates every `agents-*` and `skills-*` plugin from a checkout of
 upstream, and is the complete record of what was changed on the way in. It never touches
-`plugins/devopsoscar`.
+`plugins/devopsoscar` or `plugins/core-agents`.
 
 ```bash
 git clone --depth 1 https://github.com/MK-ORGANIZATION-1/AGENTS-COLLECTION.git /tmp/collection
@@ -263,11 +286,13 @@ unaffected — asking Claude to "ship this" works exactly as it did.
 
 ## Using them across machines
 
-Run the install commands on each machine — that's the whole sync mechanism. Edit a skill in this
-repo, commit, push, then `claude plugin marketplace update claude-skills` everywhere else.
+This repo is the single source of truth. Edit a skill or agent here, commit, and push to `main`, then update each machine:
 
-Keeping a second hand-edited copy in `~/.claude/skills/` alongside the installed plugin will silently
-drift. Pick one source of truth; this repo is the intended one.
+- **Claude Code:** `claude plugin marketplace update claude-skills`
+- **Antigravity (`agy`):** `git pull && node scripts/sync-antigravity.mjs`
+
+Keeping hand-edited copies in `~/.claude/skills/` or `~/.claude/agents/` alongside the installed
+plugins will silently drift. Keep edits in this repo only.
 
 ### Working on the skills themselves
 
@@ -290,6 +315,6 @@ agent and per skill.
 
 ## License
 
-MIT for the `devopsoscar` plugin and the tooling in `scripts/`. The vendored `agents-*` and
-`skills-*` plugins are third-party content under separate — and largely unstated — terms; see
-[NOTICE](NOTICE).
+MIT for the `devopsoscar` and `core-agents` plugins and the tooling in `scripts/`. The vendored
+`agents-*` and `skills-*` plugins are third-party content under separate — and largely unstated —
+terms; see [NOTICE](NOTICE).

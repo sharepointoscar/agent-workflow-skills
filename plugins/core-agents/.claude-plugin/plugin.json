@@ -1,0 +1,10 @@
+{
+  "name": "core-agents",
+  "displayName": "Core Engineering & QA Agents",
+  "version": "1.0.0",
+  "description": "Ten concise, stack-agnostic engineering, security, documentation, QA, and code-review agents with explicit tool boundaries and evidence-first output contracts.",
+  "author": {
+    "name": "DevOpsOscar",
+    "email": "me@devopsoscar.dev"
+  }
+}
