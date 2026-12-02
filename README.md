@@ -9,6 +9,7 @@ Project-agnostic workflow skills and curated engineering agents for **[Claude Co
 What ships first-party:
 - **3 workflow skills (`devopsoscar`):** take a change from idea to released-and-verified (`ship`), settle UI visually before coding (`design-mockup`), and turn static architecture diagrams into narrated step-through animations (`diagram-animator`).
 - **10 core agents (`core-agents`):** lean, stack-agnostic engineering, security, documentation, QA, and read-only review personas with explicit tool boundaries.
+- **Deterministic governance harness (`harness`) & automated tests:** hooks, loop breakers, prompt brief/eval checks, context budgets, and a zero-dependency test suite — jump to [Running the Automated Test Suite](#running-the-automated-test-suite).
 
 Everything is **project-agnostic** — it reads the conventions of whatever repo you're in (test commands, deploy pipeline, release rules, design tokens) rather than assuming a stack.
 
@@ -177,6 +178,44 @@ Marketplaces if you'd rather not update by hand.
 ```bash
 claude plugin uninstall devopsoscar@claude-skills
 ```
+
+## Running the Automated Test Suite
+
+You do **not** need `npm install`, API keys, Docker, or a live Claude/Antigravity session to test this repository. Every test runs against isolated temporary sandboxes and never reads or writes your real `~/.claude` or `~/.gemini` directories.
+
+**Prerequisites:** [Node.js 22+](https://nodejs.org/) and `git` on your `PATH`.
+
+### Step 1 — Clone the repository
+
+```bash
+git clone https://github.com/sharepointoscar/agent-workflow-skills.git
+cd agent-workflow-skills
+```
+
+### Step 2 — Run the fast verification check (~16 seconds)
+
+```bash
+node scripts/test-harness.mjs --tier fast
+```
+
+A healthy run ends with a summary line like:
+
+```text
+Summary: 15/15 suites passed (65/65 test cases) in 16.5s.
+```
+
+### Step 3 — Choose deeper checks as needed
+
+| Goal | Command | Typical time |
+|---|---|---|
+| Fast daily check (harness layers, parity, wiring, `core-agents`) | `node scripts/test-harness.mjs --tier fast` | ~16s |
+| Fast check + validate Claude Code plugin manifests *(requires `claude` CLI)* | `node scripts/test-harness.mjs --tier fast --validate-claude` | ~18s |
+| Verify Claude Code & Antigravity enforce identical hook decisions | `node scripts/test-harness.mjs --tier parity` | ~5s |
+| Test one specific layer (`prompt`, `context`, `loop`, `gates`, `graph`, `core-agents`, …) | `node scripts/test-harness.mjs --tier layer context` | ~1–10s |
+| Run the test runner's own self-tests | `node --test scripts/test-harness-runner.test.mjs` | ~5s |
+| Run the full 120+ file regression suite locally | `node scripts/test-harness.mjs --tier full --concurrency 4` | ~3–5m |
+
+Every pull request and push to `main` runs both the fast/parity gates and a 4-shard full regression matrix automatically in GitHub Actions (`.github/workflows/ci.yml`). See [docs/testing.md](docs/testing.md) for all layer names, JSON output (`--json`), sharding (`--shard 1/4`), and how to add new parity tests.
 
 ## The vendored collection
 
@@ -2859,8 +2898,13 @@ you add one, or installed copies stay on the old version.
 ### Running the harness tests
 
 ```bash
-node --test plugins/harness/test/*.test.mjs
+node scripts/test-harness.mjs --tier fast --validate-claude   # ~16s local gate + manifest check
+node scripts/test-harness.mjs --tier parity                    # Claude Code vs Antigravity contract suite
+node scripts/test-harness.mjs --tier full --concurrency 4      # full 120+ file regression suite
+node --test plugins/harness/test/*.test.mjs                    # run all harness tests directly
 ```
+
+See [docs/testing.md](docs/testing.md) for layer targeting (`--tier layer <name>`), sharding (`--shard 1/4`), and GitHub Actions CI details.
 
 They need only `node`, `git` and `ps`. Nothing is mocked, but for the one test-only fault injector
 below: each test makes real repositories in a temporary

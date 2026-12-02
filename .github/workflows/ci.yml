@@ -1,0 +1,59 @@
+name: Harness CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-and-parity:
+    name: Fast Gate, Dual-Harness Parity & Sync Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run fast tier (4-layer harness + core-agents + wiring)
+        run: node scripts/test-harness.mjs --tier fast --concurrency 4
+
+      - name: Run dual-harness parity contract suite (Claude Code vs Antigravity)
+        run: node scripts/test-harness.mjs --tier parity --concurrency 2
+
+      - name: Run test runner self-tests
+        run: node --test scripts/test-harness-runner.test.mjs
+
+      - name: Verify Antigravity zero-drift sync (dry run)
+        run: node scripts/sync-antigravity.mjs --dry-run
+
+  full-regression:
+    name: Full Harness Regression (Shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run full regression shard ${{ matrix.shard }}
+        run: node scripts/test-harness.mjs --tier full --shard ${{ matrix.shard }} --concurrency 4 --timeout-ms 120000
