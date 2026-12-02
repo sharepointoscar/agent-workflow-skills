@@ -187,7 +187,7 @@ test('sync-antigravity dry-run writes nothing and real run generates valid plugi
       false,
       'harness MCP server must point to permanent main checkout, not ephemeral worktree',
     )
-    for (const s of ['harness-receipt', 'harness-state', 'harness-check', 'harness-graph']) {
+    for (const s of ['harness-receipt', 'harness-state', 'harness-check', 'harness-graph', 'harness-context']) {
       assert.ok(existsSync(join(tmpTarget, 'plugins', 'harness', 'skills', s, 'SKILL.md')))
     }
 
