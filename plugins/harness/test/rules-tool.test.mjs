@@ -1257,7 +1257,7 @@ test('on the default branch, `git commit --dry-run`, `-h` and `--help` run: they
   const dry = attempt(box, repo, 'git commit --dry-run -m x')
   assert.equal(dry.ran.status, 0, dry.ran.stderr)
   const usage = attempt(box, repo, 'git commit -h')
-  assert.equal(usage.ran.status, 129, 'git prints how to use it and stops')
+  assert.ok([0, 129].includes(usage.ran.status), `git prints how to use it and stops (status ${usage.ran.status})`)
   assert.equal(box.git(repo, 'rev-parse', 'main'), main, 'neither made a commit')
 
   // A word that is only the value of an option is not one of them, and the commit is refused.

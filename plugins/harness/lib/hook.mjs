@@ -132,7 +132,7 @@ export function guard(name, handler) {
     }
   } catch (error) {
     logError(name, error, { event })
-    if (fromAgy) print('{}')
+    if (fromAgy) print(JSON.stringify(rawAgyEvent === 'PreToolUse' ? { decision: 'allow' } : {}))
   }
   process.exit(0)
 }

@@ -26,7 +26,7 @@ This repository ships a **zero-dependency, tiered automated test framework** (`s
 
 - `deny` ↔ `deny`
 - `ask` ↔ `force_ask`
-- Silent pass: `null` ↔ `{}` (strictly prohibiting Antigravity `"allow"` so native permission prompts are never weakened)
+- Pass-through: `null` (Claude Code) ↔ `{ decision: "allow" }` (Antigravity `PreToolUse`, where `decision` is required and `{}` fails closed as deny); `{}` on `PostToolUse`/`Stop`
 - Identical side effects (3-strike retry breaker, subagent brief-shape checks, `Stop` context ledgers with zero cost/price fields, and `SessionStart` injection).
 
 ### Adding a New Parity Check
