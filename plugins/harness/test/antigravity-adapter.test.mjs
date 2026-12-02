@@ -90,8 +90,9 @@ test('normalizeAntigravityInput maps tools, events, errors, and MCP names cleanl
   assert.equal(stop.stop_hook_active, true)
 })
 
-test('formatAntigravityOutput translates decisions safely without weakening Antigravity prompts on pass', () => {
-  assert.deepEqual(formatAntigravityOutput(null, 'PreToolUse'), {})
+test('formatAntigravityOutput translates decisions per Antigravity PreToolUse/Stop/SessionStart contracts', () => {
+  assert.deepEqual(formatAntigravityOutput(null, 'PreToolUse'), { decision: 'allow' })
+  assert.deepEqual(formatAntigravityOutput(null, 'PostToolUse'), {})
   assert.deepEqual(
     formatAntigravityOutput({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'banned' } }, 'PreToolUse'),
     { decision: 'deny', reason: 'banned' },
@@ -138,14 +139,14 @@ test('live Antigravity payloads enforce approval gates, mechanical rules, and 3-
   })
   assert.equal(mergeHeld.decision, 'force_ask')
 
-  // 3. Gates hook returns `{}` (never `"allow"`) for a benign command.
+  // 3. Gates hook returns `{ decision: "allow" }` (required by Antigravity PreToolUse) for a benign command.
   const benign = runHook(box, 'gates.mjs', {
     hookEventName: 'PreToolUse',
     conversationId: 'agy-conv-1',
     cwd: repo,
     toolCall: { id: 't3', name: 'run_command', args: { CommandLine: 'git status' } },
   })
-  assert.deepEqual(benign, {})
+  assert.deepEqual(benign, { decision: 'allow' })
 
   // 4. Retry hook stops the 4th attempt after 3 Antigravity PostToolUse error events.
   for (let i = 1; i <= 3; i++) {

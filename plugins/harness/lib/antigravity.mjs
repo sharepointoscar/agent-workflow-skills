@@ -151,7 +151,10 @@ export function normalizeAntigravityInput(raw) {
  * stdout contract Antigravity expects for `rawEvent`.
  */
 export function formatAntigravityOutput(answer, rawEvent) {
-  if (!answer || typeof answer !== 'object') return {}
+  if (!answer || typeof answer !== 'object') {
+    // Antigravity requires an explicit `decision` on PreToolUse; `{}` fails closed as deny.
+    return rawEvent === 'PreToolUse' ? { decision: 'allow' } : {}
+  }
 
   const hso = answer.hookSpecificOutput && typeof answer.hookSpecificOutput === 'object'
     ? answer.hookSpecificOutput
@@ -173,8 +176,7 @@ export function formatAntigravityOutput(answer, rawEvent) {
         reason: hso?.additionalContext ?? answer.systemMessage,
       }
     }
-    // Never emit `decision: "allow"` on a silent pass, so Antigravity's own permission prompts stay intact.
-    return {}
+    return { decision: 'allow' }
   }
 
   if (rawEvent === 'Stop') {

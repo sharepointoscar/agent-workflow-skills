@@ -56,9 +56,11 @@ export function sandbox(t) {
       const dir = join(root, name)
       mkdirSync(dir, { recursive: true })
       git(dir, 'init', '-q', '-b', 'main', '.')
+      git(dir, 'config', 'user.name', 'Test Author')
+      git(dir, 'config', 'user.email', 'author@example.invalid')
       writeFileSync(join(dir, 'note.txt'), 'first\n')
       git(dir, 'add', 'note.txt')
-      git(dir, '-c', 'user.name=Test Author', '-c', 'user.email=author@example.invalid', 'commit', '-q', '-m', 'chore: first commit')
+      git(dir, 'commit', '-q', '-m', 'chore: first commit')
       if (branch && branch !== 'main') git(dir, 'checkout', '-q', '-b', branch)
       return dir
     },

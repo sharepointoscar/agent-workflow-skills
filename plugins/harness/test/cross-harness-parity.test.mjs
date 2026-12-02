@@ -48,8 +48,9 @@ function runHook(env, hookFile, payload) {
 /**
  * Normalize a Claude Code or Antigravity PreToolUse response into a common
  * verdict (`deny` | `ask` | `pass`) plus its reason text, while strictly
- * enforcing platform-specific safety invariants (e.g., Antigravity MUST
- * return `{}` on silent pass, never `"allow"`).
+ * enforcing platform-specific contract invariants (Claude Code returns null
+ * on pass; Antigravity requires explicit `{ decision: "allow" }` on PreToolUse
+ * because `{}` fails closed as deny).
  */
 function assertVerdict(harness, response, expectedVerdict, reasonPattern, label) {
   if (harness === 'claude') {
@@ -69,8 +70,7 @@ function assertVerdict(harness, response, expectedVerdict, reasonPattern, label)
   // Antigravity
   assert.ok(response && typeof response === 'object', `[antigravity] ${label}: expected JSON object, got ${JSON.stringify(response)}`)
   if (expectedVerdict === 'pass') {
-    assert.notEqual(response.decision, 'allow', `[antigravity] ${label}: MUST NEVER return "allow" on silent pass`)
-    assert.deepEqual(response, {}, `[antigravity] ${label}: expected empty {} on silent pass`)
+    assert.deepEqual(response, { decision: 'allow' }, `[antigravity] ${label}: PreToolUse requires explicit { decision: "allow" } on pass`)
     return
   }
   const expectedAgy = expectedVerdict === 'ask' ? 'force_ask' : expectedVerdict
@@ -124,7 +124,7 @@ const PRE_TOOL_CASES = [
     }),
   },
   {
-    name: 'gates: passes benign git status silently (null / {}, never allow)',
+    name: 'gates: passes benign git status (null on Claude / allow on Antigravity)',
     hook: 'gates.mjs',
     expected: 'pass',
     claude: (repo) => ({

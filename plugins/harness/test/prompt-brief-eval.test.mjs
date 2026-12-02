@@ -79,7 +79,7 @@ test('hooks/brief.mjs enforces brief shape identically on Claude Code Agent and 
   assert.equal(agyRefused.decision, 'deny')
   assert.match(agyRefused.reason, /Mission, Files, Tests, Escalation/)
 
-  // 4. Antigravity invoke_subagent — complete brief passes with `{}` (never `"allow"`)
+  // 4. Antigravity invoke_subagent — complete brief passes with `{ decision: "allow" }`
   const agyOk = runBriefHook(box, {
     hookEventName: 'PreToolUse',
     conversationId: 'agy-conv-23',
@@ -89,7 +89,7 @@ test('hooks/brief.mjs enforces brief shape identically on Claude Code Agent and 
       args: { TypeName: 'backend-architect', Role: 'Backend Fixer', Prompt: VALID_BRIEF },
     },
   })
-  assert.deepEqual(agyOk, {})
+  assert.deepEqual(agyOk, { decision: 'allow' })
 })
 
 test('captureFixtureFromTranscript extracts failing run and compareRuns enforces KEEP vs REVERT', (t) => {
