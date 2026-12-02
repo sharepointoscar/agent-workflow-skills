@@ -5,53 +5,65 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle</title>
 <style>
-/* diagram-animator — chrome + animation states.
+/* diagram-animator — obsidian dark-studio chrome + animation states.
  * Everything themable is a CSS custom property on :root, so a light theme or a
  * brand palette is a variable swap rather than a rewrite. See
  * references/theming.md for the ready-made variable blocks. */
 :root{
-  --bg:#0d1117;
-  --panel:#161b22;
-  --edge:#30363d;
-  --fg:#e6edf3;
-  --muted:#8b949e;
-  --kbd:#1c2430;
-  --btn:#1c2430;
-  --btn-hover:#26313f;
-  --btn-primary:#1d4ed8;
+  --bg:#09090b;
+  --panel:rgba(18,18,22,.92);
+  --edge:rgba(255,255,255,.11);
+  --fg:#fafafa;
+  --muted:#a1a1aa;
+  --kbd:#18181b;
+  --btn:#18181b;
+  --btn-hover:#27272a;
+  --btn-primary:#3b82f6;
   --btn-primary-hover:#2563eb;
-  --btn-primary-edge:#3b82f6;
+  --btn-primary-edge:#60a5fa;
   --glow:#3b82f6;            /* set per step by the engine */
-  --dim-opacity:.10;         /* how far unfocused layers fall back */
-  --focus-blur-1:7px;
-  --focus-blur-2:16px;
+  --dim-opacity:.16;         /* keeps surrounding layout softly legible */
+  --focus-blur-1:4px;
+  --focus-blur-2:11px;
 }
 
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);
-  font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif;}
+html,body{margin:0;padding:0;color:var(--fg);
+  background:
+    radial-gradient(920px 640px at 18% 12%,rgba(59,130,246,.14),transparent 60%),
+    radial-gradient(880px 620px at 84% 88%,rgba(16,185,129,.11),transparent 60%),
+    var(--bg);
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Inter','Segoe UI',system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:geometricPrecision;}
 .wrap{max-width:1720px;margin:0 auto;padding:18px 20px 40px}
 
 /* ------------------------------------------------------------- caption bar */
 .caption{
   display:flex;gap:16px;align-items:flex-start;background:var(--panel);
   border:1px solid var(--edge);border-left:4px solid var(--glow);
-  border-radius:10px;padding:14px 18px;margin-bottom:14px;min-height:86px;
+  border-radius:12px;padding:14px 18px;margin-bottom:14px;min-height:86px;
+  box-shadow:0 12px 36px rgba(0,0,0,.45);
   transition:border-color .35s ease;
 }
 .cap-num{
   flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;
   font-size:19px;font-weight:700;color:#fff;background:var(--glow);
-  box-shadow:0 0 18px -2px var(--glow);
+  box-shadow:0 0 16px -2px var(--glow);
   transition:background .35s ease,box-shadow .35s ease;
 }
 .cap-body{flex:1;min-width:0}
-.cap-title{font-size:15px;font-weight:700;margin:2px 0 5px;letter-spacing:.2px}
+.cap-title{font-size:15px;font-weight:700;margin:2px 0 5px;letter-spacing:-.01em}
 .cap-text{font-size:13px;line-height:1.55;color:var(--muted)}
 .cap-text b{color:var(--fg);font-weight:600}
+.cap-text code{
+  font-family:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,monospace;
+  font-size:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.09);
+  border-radius:5px;padding:1px 6px;color:#e4e4e7;
+}
 .cap-tag{
-  display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;
-  font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
+  display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;
+  font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace;
+  font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;
   border:1px solid var(--glow);color:var(--glow);vertical-align:2px;
 }
 
@@ -152,224 +164,284 @@ body.exporting .chrome{display:none}
     </div>
 
     <div class="stage">
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" id="diagram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif" id="diagram">
   <defs>
-    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0a0f1e"/>
-      <stop offset="100%" stop-color="#111827"/>
+    <radialGradient id="glow-blue" cx="18%" cy="14%" r="55%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="84%" cy="86%" r="55%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="52%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
+    <linearGradient id="progress-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="50%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <pattern id="linear-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#ffffff" stroke-opacity="0.036" stroke-width="1"/>
+    </pattern>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#3b82f6"/>
     </marker>
-    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#f43f5e"/>
     </marker>
-    <marker id="arr-pink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ec4899"/>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#8b5cf6"/>
     </marker>
-    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#10b981"/>
     </marker>
-    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#14b8a6"/>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#06b6d4"/>
     </marker>
     <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#f59e0b"/>
     </marker>
   </defs>
 
+  <!-- Obsidian canvas + ambient glows + Linear/Vercel subtle grid -->
   <g id="g-bg" class="layer">
-    <rect x="0" y="0" width="1200" height="680" fill="url(#bg-grad)"/>
+    <rect x="0" y="0" width="1200" height="700" fill="#09090b"/>
+    <rect x="0" y="0" width="1200" height="700" fill="url(#glow-blue)"/>
+    <rect x="0" y="0" width="1200" height="700" fill="url(#glow-emerald)"/>
+    <rect x="0" y="0" width="1200" height="700" fill="url(#glow-violet)"/>
+    <rect x="0" y="0" width="1200" height="700" fill="url(#linear-grid)"/>
+    <rect x="0" y="696" width="1200" height="4" fill="url(#progress-grad)"/>
   </g>
 
+  <!-- Persistent brand chrome matching docs/video/intro.html -->
   <g id="g-title" class="layer">
-    <text x="32" y="42" fill="#f8fafc" font-size="22" font-weight="700" letter-spacing="-0.3">Deterministic Governance Harness — Dual-Harness 4-Layer Architecture</text>
-    <text x="32" y="66" fill="#94a3b8" font-size="13">Runs outside the model in both Claude Code &amp; Google Antigravity (agy) · Zero-dependency Node.js hooks + MCP servers</text>
-    <line x1="32" y1="80" x2="1168" y2="80" stroke="#1e293b" stroke-width="1"/>
+    <rect x="28" y="20" width="406" height="32" rx="16" fill="#18181b" fill-opacity="0.86" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <circle cx="46" cy="36" r="5" fill="url(#brand-grad)"/>
+    <text x="60" y="40" fill="#e4e4e7" font-size="11.5" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">sharepointoscar / agent-workflow-skills · harness</text>
+
+    <rect x="944" y="20" width="228" height="32" rx="16" fill="#3b82f6" fill-opacity="0.14" stroke="#3b82f6" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="1058" y="40" fill="#93c5fd" font-size="10.5" font-weight="600" letter-spacing="0.9" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">4-LAYER DUAL-HARNESS</text>
+
+    <text x="28" y="84" fill="#fafafa" font-size="25" font-weight="700" letter-spacing="-0.5">Deterministic Governance Harness</text>
+    <text x="438" y="83" fill="#a1a1aa" font-size="13">External lifecycle hooks, context budgets &amp; circuit breakers for Claude Code + Antigravity</text>
+    <line x1="28" y1="98" x2="1172" y2="98" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1"/>
   </g>
 
+  <!-- Column 1: AI Coding Agents shell -->
   <g id="g-agents-shell" class="layer">
-    <rect x="24" y="96" width="218" height="292" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
-    <text x="40" y="120" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1.1">AI CODING AGENTS</text>
+    <rect x="28" y="114" width="218" height="290" rx="14" fill="#121216" fill-opacity="0.82" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <text x="44" y="138" fill="#71717a" font-size="10.5" font-weight="700" letter-spacing="1.2" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">AI CODING AGENTS</text>
   </g>
 
   <g id="g-claude" class="layer">
-    <rect x="38" y="136" width="190" height="108" rx="10" fill="#111c33" stroke="#38bdf8" stroke-width="1.5"/>
-    <circle cx="56" cy="158" r="5" fill="#38bdf8"/>
-    <text x="68" y="162" fill="#f8fafc" font-size="14" font-weight="700">Claude Code</text>
-    <text x="52" y="184" fill="#cbd5e1" font-size="11">hooks/hooks.json (9 events)</text>
-    <text x="52" y="203" fill="#94a3b8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">snake_case stdin</text>
-    <text x="52" y="222" fill="#7dd3fc" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Bash · Write · Edit · Agent</text>
+    <rect x="42" y="152" width="190" height="110" rx="11" fill="#18181b" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
+    <rect x="42" y="152" width="190" height="3" rx="1.5" fill="#3b82f6"/>
+    <circle cx="58" cy="176" r="4.5" fill="#3b82f6"/>
+    <text x="70" y="180" fill="#fafafa" font-size="14" font-weight="700">Claude Code</text>
+    <text x="54" y="202" fill="#a1a1aa" font-size="11">hooks/hooks.json (9 events)</text>
+    <rect x="54" y="212" width="114" height="19" rx="5" fill="#3b82f6" fill-opacity="0.15"/>
+    <text x="61" y="225" fill="#93c5fd" font-size="10" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">snake_case stdin</text>
+    <text x="54" y="248" fill="#d4d4d8" font-size="10" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">Bash · Write · Edit · Agent</text>
   </g>
 
   <g id="g-antigravity" class="layer">
-    <rect x="38" y="262" width="190" height="108" rx="10" fill="#171430" stroke="#a78bfa" stroke-width="1.5"/>
-    <circle cx="56" cy="284" r="5" fill="#a78bfa"/>
-    <text x="68" y="288" fill="#f8fafc" font-size="14" font-weight="700">Antigravity (agy)</text>
-    <text x="52" y="310" fill="#cbd5e1" font-size="11">synced hooks.json + 4 MCPs</text>
-    <text x="52" y="329" fill="#94a3b8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">camelCase protojson</text>
-    <text x="52" y="348" fill="#c4b5fd" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">run_command · invoke</text>
+    <rect x="42" y="278" width="190" height="110" rx="11" fill="#18181b" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
+    <rect x="42" y="278" width="190" height="3" rx="1.5" fill="#8b5cf6"/>
+    <circle cx="58" cy="302" r="4.5" fill="#8b5cf6"/>
+    <text x="70" y="306" fill="#fafafa" font-size="14" font-weight="700">Antigravity (agy)</text>
+    <text x="54" y="328" fill="#a1a1aa" font-size="11">synced hooks.json + 4 MCPs</text>
+    <rect x="54" y="338" width="124" height="19" rx="5" fill="#8b5cf6" fill-opacity="0.16"/>
+    <text x="61" y="351" fill="#c4b5fd" font-size="10" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">camelCase protojson</text>
+    <text x="54" y="374" fill="#d4d4d8" font-size="10" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">run_command · invoke</text>
   </g>
 
+  <!-- Layer 4: Fresh-Pass Loop Runner -->
   <g id="g-loop" class="layer">
-    <rect x="24" y="438" width="218" height="214" rx="12" fill="#1c160c" stroke="#f59e0b" stroke-width="1.5"/>
-    <text x="40" y="462" fill="#fbbf24" font-size="11" font-weight="700" letter-spacing="1.0">LAYER 4 · LOOP RUNNER</text>
-    <text x="40" y="484" fill="#f8fafc" font-size="14" font-weight="700">Fresh-Pass Execution</text>
-    <text x="40" y="504" fill="#cbd5e1" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">scripts/loop.mjs</text>
-    <text x="40" y="528" fill="#fde68a" font-size="11" font-weight="600">6 Hard Circuit Breakers:</text>
-    <text x="40" y="548" fill="#cbd5e1" font-size="11">• maxPasses · maxWallMs</text>
-    <text x="40" y="566" fill="#cbd5e1" font-size="11">• maxTurns · maxToolCalls</text>
-    <text x="40" y="584" fill="#cbd5e1" font-size="11">• maxTokens · no_progress</text>
-    <rect x="38" y="602" width="190" height="32" rx="6" fill="#2e210a" stroke="#d97706" stroke-width="1"/>
-    <text x="133" y="622" fill="#fcd34d" font-size="11" font-weight="600" text-anchor="middle">HELD → waiting_for_person</text>
+    <rect x="28" y="454" width="218" height="218" rx="14" fill="#121216" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="28" y="454" width="218" height="3" rx="1.5" fill="#f59e0b"/>
+    <rect x="44" y="470" width="164" height="20" rx="10" fill="#f59e0b" fill-opacity="0.16"/>
+    <text x="53" y="484" fill="#fbbf24" font-size="10" font-weight="700" letter-spacing="0.7" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">LAYER 4 · LOOP RUNNER</text>
+    <text x="44" y="510" fill="#fafafa" font-size="14.5" font-weight="700">Fresh-Pass Execution</text>
+    <text x="44" y="529" fill="#a1a1aa" font-size="10.5" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">scripts/loop.mjs</text>
+    <text x="44" y="553" fill="#e4e4e7" font-size="11" font-weight="600">6 Hard Circuit Breakers</text>
+    <text x="44" y="572" fill="#a1a1aa" font-size="11">• maxPasses · maxWallMs</text>
+    <text x="44" y="590" fill="#a1a1aa" font-size="11">• maxTurns · maxToolCalls</text>
+    <text x="44" y="608" fill="#a1a1aa" font-size="11">• maxTokens · no_progress</text>
+    <rect x="42" y="624" width="190" height="32" rx="8" fill="#f59e0b" fill-opacity="0.12" stroke="#f59e0b" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="137" y="644" fill="#fcd34d" font-size="10.5" font-weight="600" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">HELD → waiting_for_person</text>
   </g>
 
+  <!-- Column 2: Dual-Harness Adapter -->
   <g id="g-adapter" class="layer">
-    <rect x="292" y="136" width="176" height="234" rx="12" fill="#0f1d36" stroke="#3b82f6" stroke-width="1.75"/>
-    <text x="308" y="160" fill="#60a5fa" font-size="11" font-weight="700" letter-spacing="1.0">ADAPTER</text>
-    <text x="308" y="184" fill="#f8fafc" font-size="15" font-weight="700">Dual-Harness</text>
-    <text x="308" y="203" fill="#f8fafc" font-size="15" font-weight="700">Translator</text>
-    <text x="308" y="226" fill="#93c5fd" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">lib/antigravity.mjs</text>
-    <line x1="308" y1="240" x2="452" y2="240" stroke="#1e3a5f" stroke-width="1"/>
-    <text x="308" y="262" fill="#e2e8f0" font-size="11" font-weight="600">Inbound:</text>
-    <text x="308" y="279" fill="#94a3b8" font-size="10.5">Normalizes tool names,</text>
-    <text x="308" y="294" fill="#94a3b8" font-size="10.5">MCP prefixes &amp; errors</text>
-    <text x="308" y="318" fill="#e2e8f0" font-size="11" font-weight="600">Outbound:</text>
-    <text x="308" y="335" fill="#94a3b8" font-size="10.5">Claude: null / ask / deny</text>
-    <text x="308" y="350" fill="#94a3b8" font-size="10.5">agy: allow / force_ask / deny</text>
+    <rect x="294" y="152" width="176" height="236" rx="14" fill="#121216" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
+    <rect x="294" y="152" width="176" height="3" rx="1.5" fill="#3b82f6"/>
+    <rect x="310" y="168" width="68" height="20" rx="10" fill="#3b82f6" fill-opacity="0.16"/>
+    <text x="319" y="182" fill="#60a5fa" font-size="10" font-weight="700" letter-spacing="0.8" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">ADAPTER</text>
+    <text x="310" y="208" fill="#fafafa" font-size="15.5" font-weight="700">Dual-Harness</text>
+    <text x="310" y="227" fill="#fafafa" font-size="15.5" font-weight="700">Translator</text>
+    <text x="310" y="248" fill="#93c5fd" font-size="10.5" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">lib/antigravity.mjs</text>
+    <line x1="310" y1="262" x2="454" y2="262" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
+    <text x="310" y="283" fill="#e4e4e7" font-size="11" font-weight="600">Inbound</text>
+    <text x="310" y="299" fill="#a1a1aa" font-size="10.5">Normalizes tool names,</text>
+    <text x="310" y="314" fill="#a1a1aa" font-size="10.5">MCP prefixes &amp; errors</text>
+    <text x="310" y="338" fill="#e4e4e7" font-size="11" font-weight="600">Outbound</text>
+    <text x="310" y="354" fill="#a1a1aa" font-size="10.5">Claude: null / ask / deny</text>
+    <text x="310" y="369" fill="#a1a1aa" font-size="10.5">agy: allow / force_ask / deny</text>
   </g>
 
+  <!-- Column 3: Governance Engine shell -->
   <g id="g-engine-shell" class="layer">
-    <rect x="518" y="96" width="356" height="556" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
-    <text x="534" y="120" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1.1">HARNESS GOVERNANCE ENGINE · plugins/harness</text>
+    <rect x="520" y="114" width="356" height="558" rx="14" fill="#121216" fill-opacity="0.82" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <text x="536" y="138" fill="#71717a" font-size="10.5" font-weight="700" letter-spacing="1.2" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">HARNESS ENGINE · plugins/harness</text>
   </g>
 
+  <!-- Layer 1 -->
   <g id="g-pretool" class="layer">
-    <rect x="534" y="136" width="324" height="154" rx="10" fill="#231218" stroke="#ef4444" stroke-width="1.5"/>
-    <text x="550" y="158" fill="#f87171" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 1 · PRETOOLUSE GUARDRAILS</text>
-    <text x="550" y="182" fill="#f8fafc" font-size="12" font-weight="600">rules-tool.mjs</text>
-    <text x="640" y="182" fill="#cbd5e1" font-size="10.5">blocks git add ., main commit, --squash</text>
-    <text x="550" y="206" fill="#f8fafc" font-size="12" font-weight="600">gates.mjs</text>
-    <text x="640" y="206" fill="#cbd5e1" font-size="10.5">denies push main · holds gh pr merge</text>
-    <text x="550" y="230" fill="#f8fafc" font-size="12" font-weight="600">retry.mjs</text>
-    <text x="640" y="230" fill="#cbd5e1" font-size="10.5">stops 4th identical failing retry</text>
-    <text x="550" y="254" fill="#f8fafc" font-size="12" font-weight="600">graph · check</text>
-    <text x="640" y="254" fill="#cbd5e1" font-size="10.5">file freezes, proof-of-done &amp; rounds</text>
-    <text x="550" y="276" fill="#fca5a5" font-size="10.5">Runs synchronously before every shell/write tool call</text>
+    <rect x="534" y="152" width="328" height="156" rx="11" fill="#18181b" fill-opacity="0.95" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="534" y="152" width="4" height="156" rx="2" fill="#f43f5e"/>
+    <rect x="550" y="164" width="222" height="19" rx="9.5" fill="#f43f5e" fill-opacity="0.15"/>
+    <text x="559" y="177" fill="#fda4af" font-size="9.5" font-weight="700" letter-spacing="0.7" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">LAYER 1 · PRETOOLUSE GUARDRAILS</text>
+    <text x="550" y="203" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">rules-tool</text>
+    <text x="642" y="203" fill="#d4d4d8" font-size="10.5">blocks git add ., main commit, --squash</text>
+    <text x="550" y="226" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">gates.mjs</text>
+    <text x="642" y="226" fill="#d4d4d8" font-size="10.5">denies push main · holds gh pr merge</text>
+    <text x="550" y="249" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">retry.mjs</text>
+    <text x="642" y="249" fill="#d4d4d8" font-size="10.5">stops 4th identical failing retry</text>
+    <text x="550" y="272" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">graph/check</text>
+    <text x="642" y="272" fill="#d4d4d8" font-size="10.5">file freezes, proof-of-done &amp; rounds</text>
+    <text x="550" y="295" fill="#71717a" font-size="10">Runs synchronously before every shell/write tool call</text>
   </g>
 
+  <!-- Layer 2 -->
   <g id="g-prompt" class="layer">
-    <rect x="534" y="310" width="324" height="134" rx="10" fill="#241222" stroke="#ec4899" stroke-width="1.5"/>
-    <text x="550" y="332" fill="#f472b6" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 2 · PROMPT HYGIENE &amp; EVALS</text>
-    <text x="550" y="356" fill="#f8fafc" font-size="12" font-weight="600">brief.mjs</text>
-    <text x="646" y="356" fill="#cbd5e1" font-size="11">gates Agent / invoke_subagent briefs</text>
-    <text x="550" y="378" fill="#fbcfe8" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Required: Mission · Files · Tests · Escalation</text>
-    <text x="550" y="404" fill="#f8fafc" font-size="12" font-weight="600">prompt-eval</text>
-    <text x="646" y="404" fill="#cbd5e1" font-size="11">captures failing transcripts for A/B</text>
-    <text x="550" y="426" fill="#f9a8d4" font-size="10.5">Plain-English assertions → deterministic KEEP or REVERT</text>
+    <rect x="534" y="324" width="328" height="136" rx="11" fill="#18181b" fill-opacity="0.95" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="534" y="324" width="4" height="136" rx="2" fill="#8b5cf6"/>
+    <rect x="550" y="336" width="228" height="19" rx="9.5" fill="#8b5cf6" fill-opacity="0.16"/>
+    <text x="559" y="349" fill="#c4b5fd" font-size="9.5" font-weight="700" letter-spacing="0.7" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">LAYER 2 · PROMPT HYGIENE &amp; EVALS</text>
+    <text x="550" y="375" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">brief.mjs</text>
+    <text x="642" y="375" fill="#d4d4d8" font-size="10.5">gates Agent / invoke_subagent briefs</text>
+    <rect x="550" y="386" width="296" height="22" rx="6" fill="#8b5cf6" fill-opacity="0.11" stroke="#8b5cf6" stroke-opacity="0.25" stroke-width="1"/>
+    <text x="560" y="401" fill="#ddd6fe" font-size="10" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">Required: Mission · Files · Tests · Escalation</text>
+    <text x="550" y="427" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">prompt-eval</text>
+    <text x="642" y="427" fill="#d4d4d8" font-size="10.5">captures failing transcripts for A/B</text>
+    <text x="550" y="448" fill="#71717a" font-size="10">Plain-English assertions → deterministic KEEP or REVERT</text>
   </g>
 
+  <!-- Layer 3 -->
   <g id="g-context" class="layer">
-    <rect x="534" y="464" width="324" height="168" rx="10" fill="#0d2224" stroke="#14b8a6" stroke-width="1.5"/>
-    <text x="550" y="486" fill="#2dd4bf" font-size="11" font-weight="700" letter-spacing="0.9">LAYER 3 · CONTEXT WINDOW BUDGET</text>
-    <text x="550" y="510" fill="#f8fafc" font-size="12" font-weight="600">context.mjs</text>
-    <text x="646" y="510" fill="#cbd5e1" font-size="11">PostToolUse · PreCompact · Stop</text>
-    <text x="550" y="534" fill="#f8fafc" font-size="12" font-weight="600">measure</text>
-    <text x="646" y="534" fill="#cbd5e1" font-size="11">per-call peak ratio &amp; top tool bloat</text>
-    <text x="550" y="558" fill="#f8fafc" font-size="12" font-weight="600">trim &amp; pack</text>
-    <text x="646" y="558" fill="#cbd5e1" font-size="11">head+tail output trim &amp; relevance pack</text>
-    <text x="550" y="582" fill="#f8fafc" font-size="12" font-weight="600">receipt.mjs</text>
-    <text x="646" y="582" fill="#cbd5e1" font-size="11">auto change receipt on Stop</text>
-    <text x="550" y="610" fill="#5eead4" font-size="10.5">Warns at 70% window · snapshots before compaction</text>
+    <rect x="534" y="476" width="328" height="180" rx="11" fill="#18181b" fill-opacity="0.95" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="534" y="476" width="4" height="180" rx="2" fill="#06b6d4"/>
+    <rect x="550" y="488" width="222" height="19" rx="9.5" fill="#06b6d4" fill-opacity="0.15"/>
+    <text x="559" y="501" fill="#67e8f9" font-size="9.5" font-weight="700" letter-spacing="0.7" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">LAYER 3 · CONTEXT WINDOW BUDGET</text>
+    <text x="550" y="527" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">context.mjs</text>
+    <text x="642" y="527" fill="#d4d4d8" font-size="10.5">PostToolUse · PreCompact · Stop</text>
+    <text x="550" y="551" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">measure</text>
+    <text x="642" y="551" fill="#d4d4d8" font-size="10.5">per-call peak ratio &amp; top tool bloat</text>
+    <text x="550" y="575" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">trim &amp; pack</text>
+    <text x="642" y="575" fill="#d4d4d8" font-size="10.5">head+tail trim &amp; relevance budget</text>
+    <text x="550" y="599" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">receipt.mjs</text>
+    <text x="642" y="599" fill="#d4d4d8" font-size="10.5">auto change receipt on Stop</text>
+    <text x="550" y="638" fill="#71717a" font-size="10">Warns at 70% window · snapshots before compaction</text>
   </g>
 
+  <!-- Column 4: Verdicts, Audit, CI -->
   <g id="g-verdicts" class="layer">
-    <rect x="932" y="136" width="244" height="166" rx="12" fill="#0d2119" stroke="#22c55e" stroke-width="1.5"/>
-    <text x="948" y="160" fill="#4ade80" font-size="11" font-weight="700" letter-spacing="1.0">DETERMINISTIC VERDICTS</text>
-    <rect x="948" y="174" width="212" height="32" rx="6" fill="#14532d" stroke="#22c55e" stroke-width="1"/>
-    <text x="960" y="195" fill="#dcfce7" font-size="11.5" font-weight="700">ALLOW</text>
-    <text x="1020" y="195" fill="#bbf7d0" font-size="11">tool executes normally</text>
-    <rect x="948" y="216" width="212" height="32" rx="6" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
-    <text x="960" y="237" fill="#fef3c7" font-size="11.5" font-weight="700">HOLD</text>
-    <text x="1020" y="237" fill="#fde68a" font-size="11">ask / force_ask human</text>
-    <rect x="948" y="258" width="212" height="32" rx="6" fill="#450a0a" stroke="#ef4444" stroke-width="1"/>
-    <text x="960" y="279" fill="#fee2e2" font-size="11.5" font-weight="700">DENY</text>
-    <text x="1020" y="279" fill="#fecaca" font-size="11">blocked + rule quoted</text>
+    <rect x="932" y="152" width="240" height="168" rx="14" fill="#121216" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="932" y="152" width="240" height="3" rx="1.5" fill="#10b981"/>
+    <text x="948" y="177" fill="#a1a1aa" font-size="10.5" font-weight="700" letter-spacing="1.0" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">DETERMINISTIC VERDICTS</text>
+    <rect x="948" y="191" width="208" height="32" rx="8" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="960" y="211" fill="#34d399" font-size="11" font-weight="700" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">ALLOW</text>
+    <text x="1016" y="211" fill="#d4d4d8" font-size="10.5">tool executes normally</text>
+    <rect x="948" y="232" width="208" height="32" rx="8" fill="#f59e0b" fill-opacity="0.14" stroke="#f59e0b" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="960" y="252" fill="#fbbf24" font-size="11" font-weight="700" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">HOLD</text>
+    <text x="1016" y="252" fill="#d4d4d8" font-size="10.5">ask / force_ask human</text>
+    <rect x="948" y="273" width="208" height="32" rx="8" fill="#f43f5e" fill-opacity="0.14" stroke="#f43f5e" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="960" y="293" fill="#fb7185" font-size="11" font-weight="700" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">DENY</text>
+    <text x="1016" y="293" fill="#d4d4d8" font-size="10.5">blocked + rule quoted</text>
   </g>
 
   <g id="g-ledger" class="layer">
-    <rect x="932" y="326" width="244" height="156" rx="12" fill="#0d1e2b" stroke="#06b6d4" stroke-width="1.5"/>
-    <text x="948" y="350" fill="#22d3ee" font-size="11" font-weight="700" letter-spacing="1.0">AUDIT &amp; TASK STATE</text>
-    <text x="948" y="372" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">~/.claude/harness/</text>
-    <text x="948" y="396" fill="#cbd5e1" font-size="11">• receipts/  (per branch / issue)</text>
-    <text x="948" y="416" fill="#cbd5e1" font-size="11">• state/ · check/ · graph/ (MCP)</text>
-    <text x="948" y="436" fill="#cbd5e1" font-size="11">• context/   (window ledgers)</text>
-    <text x="948" y="460" fill="#67e8f9" font-size="10.5">Optional root lock: immutable via sudo</text>
+    <rect x="932" y="340" width="240" height="162" rx="14" fill="#121216" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="932" y="340" width="240" height="3" rx="1.5" fill="#06b6d4"/>
+    <text x="948" y="365" fill="#a1a1aa" font-size="10.5" font-weight="700" letter-spacing="1.0" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">AUDIT &amp; TASK STATE</text>
+    <text x="948" y="388" fill="#fafafa" font-size="12" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">~/.claude/harness/</text>
+    <text x="948" y="412" fill="#d4d4d8" font-size="11">• receipts/ (per branch / issue)</text>
+    <text x="948" y="432" fill="#d4d4d8" font-size="11">• state/ · check/ · graph/ (MCP)</text>
+    <text x="948" y="452" fill="#d4d4d8" font-size="11">• context/ (window ledgers)</text>
+    <text x="948" y="482" fill="#67e8f9" font-size="10">Optional root lock: immutable via sudo</text>
   </g>
 
   <g id="g-ci" class="layer">
-    <rect x="932" y="506" width="244" height="146" rx="12" fill="#18132d" stroke="#8b5cf6" stroke-width="1.5"/>
-    <text x="948" y="530" fill="#a78bfa" font-size="11" font-weight="700" letter-spacing="1.0">AUTOMATED CI &amp; PARITY</text>
-    <text x="948" y="554" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">scripts/test-harness.mjs</text>
-    <text x="948" y="578" fill="#cbd5e1" font-size="11">• --tier fast (~16s) · --tier parity (~5s)</text>
-    <text x="948" y="598" fill="#cbd5e1" font-size="11">• Claude vs Antigravity contract tests</text>
-    <text x="948" y="618" fill="#cbd5e1" font-size="11">• GitHub Actions: 4-shard full matrix</text>
-    <text x="948" y="638" fill="#c4b5fd" font-size="10.5">123+ sandboxed suites · zero mocks</text>
+    <rect x="932" y="522" width="240" height="150" rx="14" fill="#121216" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
+    <rect x="932" y="522" width="240" height="3" rx="1.5" fill="#8b5cf6"/>
+    <text x="948" y="547" fill="#a1a1aa" font-size="10.5" font-weight="700" letter-spacing="1.0" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">AUTOMATED CI &amp; PARITY</text>
+    <text x="948" y="570" fill="#fafafa" font-size="11.5" font-weight="600" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">scripts/test-harness.mjs</text>
+    <text x="948" y="594" fill="#d4d4d8" font-size="11">• --tier fast (~16s) · parity (~5s)</text>
+    <text x="948" y="614" fill="#d4d4d8" font-size="11">• Claude vs Antigravity contracts</text>
+    <text x="948" y="634" fill="#d4d4d8" font-size="11">• GitHub Actions: 4-shard matrix</text>
+    <text x="948" y="656" fill="#c4b5fd" font-size="10">123+ sandboxed suites · zero mocks</text>
   </g>
 
   <!-- Flows (drawn after structural layers) -->
   <g id="f1" class="layer flow">
-    <path id="p1" class="flowline" d="M 242 252 L 290 252" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-blue)"/>
+    <path id="p1" class="flowline" d="M 246 270 L 292 270" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-blue)"/>
     <g class="badge">
-      <circle cx="266" cy="230" r="12" fill="#3b82f6"/>
-      <text x="266" y="234" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">1</text>
+      <circle cx="269" cy="248" r="12" fill="#3b82f6"/>
+      <text x="269" y="252" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">1</text>
     </g>
-    <text x="266" y="274" fill="#93c5fd" font-size="10" font-weight="600" text-anchor="middle">stdin</text>
+    <text x="269" y="292" fill="#93c5fd" font-size="10" font-weight="600" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">stdin</text>
   </g>
 
   <g id="f2" class="layer flow">
-    <path id="p2" class="flowline" d="M 468 212 L 532 212" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-red)"/>
+    <path id="p2" class="flowline" d="M 470 230 L 532 230" fill="none" stroke="#f43f5e" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-rose)"/>
     <g class="badge">
-      <circle cx="496" cy="190" r="12" fill="#ef4444"/>
-      <text x="496" y="194" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">2</text>
+      <circle cx="497" cy="208" r="12" fill="#f43f5e"/>
+      <text x="497" y="212" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">2</text>
     </g>
-    <text x="496" y="232" fill="#fca5a5" font-size="10" font-weight="600" text-anchor="middle">PreTool</text>
+    <text x="497" y="250" fill="#fda4af" font-size="9.5" font-weight="600" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">PreTool</text>
   </g>
 
   <g id="f3" class="layer flow">
-    <path id="p3" class="flowline" d="M 468 292 L 494 292 L 494 376 L 532 376" fill="none" stroke="#ec4899" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-pink)"/>
+    <path id="p3" class="flowline" d="M 470 310 L 496 310 L 496 392 L 532 392" fill="none" stroke="#8b5cf6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-violet)"/>
     <g class="badge">
-      <circle cx="494" cy="336" r="12" fill="#ec4899"/>
-      <text x="494" y="340" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">3</text>
+      <circle cx="496" cy="352" r="12" fill="#8b5cf6"/>
+      <text x="496" y="356" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">3</text>
     </g>
-    <text x="480" y="398" fill="#f9a8d4" font-size="10" font-weight="600" text-anchor="end">brief</text>
+    <text x="484" y="414" fill="#c4b5fd" font-size="9.5" font-weight="600" text-anchor="end" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">brief</text>
   </g>
 
   <g id="f4" class="layer flow">
-    <path id="p4" class="flowline" d="M 858 212 L 930 212" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-green)"/>
+    <path id="p4" class="flowline" d="M 862 230 L 930 230" fill="none" stroke="#10b981" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-emerald)"/>
     <g class="badge">
-      <circle cx="894" cy="190" r="12" fill="#22c55e"/>
-      <text x="894" y="194" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">4</text>
+      <circle cx="896" cy="208" r="12" fill="#10b981"/>
+      <text x="896" y="212" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">4</text>
     </g>
-    <text x="894" y="232" fill="#86efac" font-size="10" font-weight="600" text-anchor="middle">verdict</text>
+    <text x="896" y="250" fill="#6ee7b7" font-size="9.5" font-weight="600" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">verdict</text>
   </g>
 
   <g id="f5" class="layer flow">
-    <path id="p5" class="flowline" d="M 858 536 L 898 536 L 898 404 L 930 404" fill="none" stroke="#14b8a6" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-teal)"/>
+    <path id="p5" class="flowline" d="M 862 554 L 900 554 L 900 420 L 930 420" fill="none" stroke="#06b6d4" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-cyan)"/>
     <g class="badge">
-      <circle cx="898" cy="472" r="12" fill="#14b8a6"/>
-      <text x="898" y="476" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">5</text>
+      <circle cx="900" cy="488" r="12" fill="#06b6d4"/>
+      <text x="900" y="492" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">5</text>
     </g>
-    <text x="898" y="556" fill="#5eead4" font-size="10" font-weight="600" text-anchor="middle">ledger</text>
+    <text x="900" y="574" fill="#67e8f9" font-size="9.5" font-weight="600" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">ledger</text>
   </g>
 
   <g id="f6" class="layer flow">
-    <path id="p6" class="flowline" d="M 133 438 L 133 390" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-amber)"/>
+    <path id="p6" class="flowline" d="M 137 454 L 137 406" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6,3" marker-end="url(#arr-amber)"/>
     <g class="badge">
-      <circle cx="156" cy="414" r="12" fill="#f59e0b"/>
-      <text x="156" y="418" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">6</text>
+      <circle cx="160" cy="430" r="12" fill="#f59e0b"/>
+      <text x="160" y="434" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">6</text>
     </g>
-    <text x="108" y="418" fill="#fcd34d" font-size="10" font-weight="600" text-anchor="end">fresh pass</text>
+    <text x="114" y="434" fill="#fcd34d" font-size="9.5" font-weight="600" text-anchor="end" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace">fresh pass</text>
   </g>
 
   <g id="overlays"></g>
@@ -377,10 +449,10 @@ body.exporting .chrome{display:none}
     </div>
 
   </div>
-  <div class="foot">agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)</div>
+  <div class="foot">sharepointoscar/agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)</div>
 </div>
 
-<script>window.DIAGRAM_CONFIG = {"title": "Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle", "footer": "agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)", "baseColor": "#3b82f6", "trailOpacity": 0.2, "alwaysVisible": ["g-bg", "g-title"], "timing": {"draw": 900, "hold": 2600, "pulseCycle": 1200, "outro": 1000}, "overview": {"title": "Full Architecture — 6-Step Governance Flow", "html": "Press <b>Play</b> or click any numbered step to see how every tool call, subagent brief, context window snapshot, and autonomous loop pass is governed outside the model."}, "complete": {"color": "#22c55e", "title": "Complete — Deterministic Governance Across Both Harnesses", "html": "Every rule runs outside the model's memory, writes a local audit trail under <code>~/.claude/harness/</code>, and is continuously verified by the dual-harness parity test suite in GitHub Actions."}, "steps": [{"n": 1, "path": "p1", "flow": "f1", "color": "#3b82f6", "tag": "normalize", "focus": ["g-agents-shell", "g-claude", "g-antigravity", "g-adapter"], "title": "Intercept tool call & normalize host payload", "html": "Both <b>Claude Code</b> (<code>snake_case</code>) and <b>Google Antigravity</b> (<code>camelCase</code> protojson) invoke the same Node.js hooks over stdin. <code>lib/antigravity.mjs</code> translates tool names, MCP prefixes, and errors into one canonical contract."}, {"n": 2, "path": "p2", "flow": "f2", "color": "#ef4444", "tag": "layer 1", "focus": ["g-adapter", "g-engine-shell", "g-pretool"], "title": "Enforce mechanical rules, gates & 3-strike retry limits", "html": "Before any shell command or file edit executes, <b>Layer 1 PreToolUse hooks</b> run synchronously: <code>rules-tool.mjs</code> bans <code>git add .</code> and <code>--squash</code>, <code>gates.mjs</code> blocks pushes to <code>main</code>, and <code>retry.mjs</code> stops the 4th identical failing retry."}, {"n": 3, "path": "p3", "flow": "f3", "color": "#ec4899", "tag": "layer 2", "focus": ["g-adapter", "g-engine-shell", "g-prompt"], "title": "Gate subagent briefs & run plain-English A/B evals", "html": "Before launching a subagent (<code>Agent</code> or <code>invoke_subagent</code>), <code>brief.mjs</code> verifies <b>Mission, Files, Tests, and Escalation</b> are present. Offline, <code>prompt-eval.mjs</code> captures failing transcripts and scores prompt edits as <b>KEEP</b> or <b>REVERT</b>."}, {"n": 4, "path": "p4", "flow": "f4", "color": "#22c55e", "tag": "verdict", "focus": ["g-engine-shell", "g-pretool", "g-verdicts"], "title": "Return deterministic verdict to the host", "html": "The adapter translates the canonical decision back to each host: <b>ALLOW</b> (<code>null</code> / <code>allow</code>) lets safe calls run, <b>HOLD</b> (<code>ask</code> / <code>force_ask</code>) pauses for human confirmation, and <b>DENY</b> hard-blocks the tool while quoting the exact rule."}, {"n": 5, "path": "p5", "flow": "f5", "color": "#14b8a6", "tag": "layer 3", "focus": ["g-engine-shell", "g-context", "g-ledger", "g-ci"], "title": "Track context budget, write receipts & verify in CI", "html": "On <code>PostToolUse</code>, <code>PreCompact</code>, and <code>Stop</code>, <b>Layer 3</b> measures peak context ratio, trims oversized tool output, and persists receipts and ledgers under <code>~/.claude/harness/</code>. All 4 layers are continuously verified by <code>scripts/test-harness.mjs</code>."}, {"n": 6, "path": "p6", "flow": "f6", "color": "#f59e0b", "tag": "layer 4", "focus": ["g-loop", "g-agents-shell", "g-claude", "g-antigravity"], "title": "Bound autonomous runs with fresh-pass circuit breakers", "html": "For multi-pass work, <code>scripts/loop.mjs</code> launches fresh Claude or Antigravity passes bounded by <b>6 hard breakers</b> (passes, wall clock, turns, tool calls, tokens, and no-progress). Any approval gate immediately escalates to <code>waiting_for_person</code>."}]};</script>
+<script>window.DIAGRAM_CONFIG = {"title": "Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle", "footer": "sharepointoscar/agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)", "baseColor": "#3b82f6", "trailOpacity": 0.22, "alwaysVisible": ["g-bg", "g-title"], "timing": {"draw": 900, "hold": 2600, "pulseCycle": 1200, "outro": 1000}, "overview": {"title": "Full Architecture — 6-Step Governance Flow", "html": "Press <b>Play</b> or click any numbered step to see how every tool call, subagent brief, context window snapshot, and autonomous loop pass is governed outside the model."}, "complete": {"color": "#10b981", "title": "Complete — Deterministic Governance Across Both Harnesses", "html": "Every rule runs outside the model's memory, writes a local audit trail under <code>~/.claude/harness/</code>, and is continuously verified by the dual-harness parity test suite in GitHub Actions."}, "steps": [{"n": 1, "path": "p1", "flow": "f1", "color": "#3b82f6", "tag": "normalize", "focus": ["g-agents-shell", "g-claude", "g-antigravity", "g-adapter"], "title": "Intercept tool call & normalize host payload", "html": "Both <b>Claude Code</b> (<code>snake_case</code>) and <b>Google Antigravity</b> (<code>camelCase</code> protojson) invoke the same Node.js hooks over stdin. <code>lib/antigravity.mjs</code> translates tool names, MCP prefixes, and errors into one canonical contract."}, {"n": 2, "path": "p2", "flow": "f2", "color": "#f43f5e", "tag": "layer 1", "focus": ["g-adapter", "g-engine-shell", "g-pretool"], "title": "Enforce mechanical rules, gates & 3-strike retry limits", "html": "Before any shell command or file edit executes, <b>Layer 1 PreToolUse hooks</b> run synchronously: <code>rules-tool.mjs</code> bans <code>git add .</code> and <code>--squash</code>, <code>gates.mjs</code> blocks pushes to <code>main</code>, and <code>retry.mjs</code> stops the 4th identical failing retry."}, {"n": 3, "path": "p3", "flow": "f3", "color": "#8b5cf6", "tag": "layer 2", "focus": ["g-adapter", "g-engine-shell", "g-prompt"], "title": "Gate subagent briefs & run plain-English A/B evals", "html": "Before launching a subagent (<code>Agent</code> or <code>invoke_subagent</code>), <code>brief.mjs</code> verifies <b>Mission, Files, Tests, and Escalation</b> are present. Offline, <code>prompt-eval.mjs</code> captures failing transcripts and scores prompt edits as <b>KEEP</b> or <b>REVERT</b>."}, {"n": 4, "path": "p4", "flow": "f4", "color": "#10b981", "tag": "verdict", "focus": ["g-engine-shell", "g-pretool", "g-verdicts"], "title": "Return deterministic verdict to the host", "html": "The adapter translates the canonical decision back to each host: <b>ALLOW</b> (<code>null</code> / <code>allow</code>) lets safe calls run, <b>HOLD</b> (<code>ask</code> / <code>force_ask</code>) pauses for human confirmation, and <b>DENY</b> hard-blocks the tool while quoting the exact rule."}, {"n": 5, "path": "p5", "flow": "f5", "color": "#06b6d4", "tag": "layer 3", "focus": ["g-engine-shell", "g-context", "g-ledger", "g-ci"], "title": "Track context budget, write receipts & verify in CI", "html": "On <code>PostToolUse</code>, <code>PreCompact</code>, and <code>Stop</code>, <b>Layer 3</b> measures peak context ratio, trims oversized tool output, and persists receipts and ledgers under <code>~/.claude/harness/</code>. All 4 layers are continuously verified by <code>scripts/test-harness.mjs</code>."}, {"n": 6, "path": "p6", "flow": "f6", "color": "#f59e0b", "tag": "layer 4", "focus": ["g-loop", "g-agents-shell", "g-claude", "g-antigravity"], "title": "Bound autonomous runs with fresh-pass circuit breakers", "html": "For multi-pass work, <code>scripts/loop.mjs</code> launches fresh Claude or Antigravity passes bounded by <b>6 hard breakers</b> (passes, wall clock, turns, tool calls, tokens, and no-progress). Any approval gate immediately escalates to <code>waiting_for_person</code>."}]};</script>
 <script>
 /* diagram-animator engine
  * ---------------------------------------------------------------------------

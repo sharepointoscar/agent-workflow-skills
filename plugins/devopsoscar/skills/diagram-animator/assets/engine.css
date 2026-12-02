@@ -1,50 +1,62 @@
-/* diagram-animator — chrome + animation states.
+/* diagram-animator — obsidian dark-studio chrome + animation states.
  * Everything themable is a CSS custom property on :root, so a light theme or a
  * brand palette is a variable swap rather than a rewrite. See
  * references/theming.md for the ready-made variable blocks. */
 :root{
-  --bg:#0d1117;
-  --panel:#161b22;
-  --edge:#30363d;
-  --fg:#e6edf3;
-  --muted:#8b949e;
-  --kbd:#1c2430;
-  --btn:#1c2430;
-  --btn-hover:#26313f;
-  --btn-primary:#1d4ed8;
+  --bg:#09090b;
+  --panel:rgba(18,18,22,.92);
+  --edge:rgba(255,255,255,.11);
+  --fg:#fafafa;
+  --muted:#a1a1aa;
+  --kbd:#18181b;
+  --btn:#18181b;
+  --btn-hover:#27272a;
+  --btn-primary:#3b82f6;
   --btn-primary-hover:#2563eb;
-  --btn-primary-edge:#3b82f6;
+  --btn-primary-edge:#60a5fa;
   --glow:#3b82f6;            /* set per step by the engine */
-  --dim-opacity:.10;         /* how far unfocused layers fall back */
-  --focus-blur-1:7px;
-  --focus-blur-2:16px;
+  --dim-opacity:.16;         /* keeps surrounding layout softly legible */
+  --focus-blur-1:4px;
+  --focus-blur-2:11px;
 }
 
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);
-  font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif;}
+html,body{margin:0;padding:0;color:var(--fg);
+  background:
+    radial-gradient(920px 640px at 18% 12%,rgba(59,130,246,.14),transparent 60%),
+    radial-gradient(880px 620px at 84% 88%,rgba(16,185,129,.11),transparent 60%),
+    var(--bg);
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Inter','Segoe UI',system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:geometricPrecision;}
 .wrap{max-width:1720px;margin:0 auto;padding:18px 20px 40px}
 
 /* ------------------------------------------------------------- caption bar */
 .caption{
   display:flex;gap:16px;align-items:flex-start;background:var(--panel);
   border:1px solid var(--edge);border-left:4px solid var(--glow);
-  border-radius:10px;padding:14px 18px;margin-bottom:14px;min-height:86px;
+  border-radius:12px;padding:14px 18px;margin-bottom:14px;min-height:86px;
+  box-shadow:0 12px 36px rgba(0,0,0,.45);
   transition:border-color .35s ease;
 }
 .cap-num{
   flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;
   font-size:19px;font-weight:700;color:#fff;background:var(--glow);
-  box-shadow:0 0 18px -2px var(--glow);
+  box-shadow:0 0 16px -2px var(--glow);
   transition:background .35s ease,box-shadow .35s ease;
 }
 .cap-body{flex:1;min-width:0}
-.cap-title{font-size:15px;font-weight:700;margin:2px 0 5px;letter-spacing:.2px}
+.cap-title{font-size:15px;font-weight:700;margin:2px 0 5px;letter-spacing:-.01em}
 .cap-text{font-size:13px;line-height:1.55;color:var(--muted)}
 .cap-text b{color:var(--fg);font-weight:600}
+.cap-text code{
+  font-family:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,monospace;
+  font-size:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.09);
+  border-radius:5px;padding:1px 6px;color:#e4e4e7;
+}
 .cap-tag{
-  display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;
-  font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
+  display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;
+  font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace;
+  font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;
   border:1px solid var(--glow);color:var(--glow);vertical-align:2px;
 }
 
