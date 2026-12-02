@@ -130,17 +130,46 @@ export function fileToolInto(tool, input, cwd, dir) {
  * made only when the line runs, and not a link to the folder under another
  * name.
  */
+/** Whether the first path segment `seg` (already lowercased) could expand in a shell to `name`. */
+function segmentMatches(seg, name) {
+  if (!seg) return false
+  // Variables and command substitutions are never evaluated: treat as able to name any kept folder.
+  if (/[$`]/.test(seg)) return true
+  if (!/[*?{]/.test(seg)) return false
+  // Expand a single `{a,b}` brace group if present, then match shell `*` / `?` globs against `name`.
+  const candidates = []
+  const brace = seg.match(/^(.*)\{([^{}]+)\}(.*)$/)
+  if (brace) {
+    for (const alt of brace[2].split(',')) candidates.push(`${brace[1]}${alt}${brace[3]}`)
+  } else {
+    candidates.push(seg)
+  }
+  return candidates.some((pat) => {
+    const rx = new RegExp('^' + pat.replace(/[.+^$|()\\[\]{}]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$')
+    return rx.test(name)
+  })
+}
+
 export function commandInto(line, cwd, name) {
-  // In any letter case: a disk that does not tell case apart writes `GRAPH/` into `graph/`, and `reach()` folds case for the same reason.
-  if (typeof line !== 'string' || !line.replace(/["'\\]/g, '').toLowerCase().includes(name)) return false
-  const dir = join(harnessHome(), name)
+  if (typeof line !== 'string') return false
+  const home = harnessHome()
+  const dir = join(home, name)
   const base = reach(dir)
+  const homeBase = reach(home)
   const text = line.replace(/["']/g, '')
   const user = homedir()
-  const spellings = [dir, `$HARNESS_HOME/${name}`, `\${HARNESS_HOME}/${name}`]
-  if (dir.startsWith(user + sep)) spellings.push(`~${dir.slice(user.length)}`, `$HOME${dir.slice(user.length)}`, `\${HOME}${dir.slice(user.length)}`)
+  const homeSpellings = [home, '$HARNESS_HOME', '${HARNESS_HOME}']
+  if (home.startsWith(user + sep)) homeSpellings.push(`~${home.slice(user.length)}`, `$HOME${home.slice(user.length)}`, `\${HOME}${home.slice(user.length)}`)
+  const spellings = homeSpellings.map((h) => `${h}/${name}`)
 
   const folded = text.toLowerCase()
+  const target = name.toLowerCase()
+  // Fast exit only if neither the folder name nor any harness-home spelling/cd-into-home appears.
+  const hasName = line.replace(/["'\\]/g, '').toLowerCase().includes(target)
+  const hasHomeSpelling = homeSpellings.some((h) => folded.includes(h.toLowerCase()))
+  const hasDynamic = /[$`*?{]/.test(text)
+  if (!hasName && !hasHomeSpelling && !hasDynamic) return false
+
   // A spelling names the folder only where its name ends: `check` is not in `checkouts`, `check.old` or `check-old`, and is in `check/`, `check*` and `check"`.
   const spelled = (spelling) => {
     const wanted = spelling.toLowerCase()
@@ -150,15 +179,34 @@ export function commandInto(line, cwd, name) {
     return false
   }
 
+  // A dynamic path segment immediately after any harness-home spelling (e.g. `~/.claude/harness/$f/...`, `gr*ph`, `{graph,x}`, `$(echo graph)`).
+  const dynamicAfterHome = () => {
+    for (const h of homeSpellings) {
+      const prefix = `${h.toLowerCase()}/`
+      for (let at = folded.indexOf(prefix); at !== -1; at = folded.indexOf(prefix, at + 1)) {
+        const rest = folded.slice(at + prefix.length)
+        const seg = rest.split(/[/\s;|&)]/)[0]
+        if (segmentMatches(seg, target)) return true
+      }
+    }
+    return false
+  }
+
   const run = commands(line, cwd)
   const leads = (command, word) => {
     let path = word.replace(/^[^=/~]*=/, '')
     if (path === '~' || path.startsWith('~/')) path = user + path.slice(1)
-    if (!path || /[$`]/.test(path) || (!isAbsolute(path) && !command.dirRead)) return false
+    if (!path) return false
+    if (!isAbsolute(path) && command.dirRead && leadsIn(command.dir, homeBase)) {
+      const firstSeg = path.replace(/^\.\//, '').split('/')[0].toLowerCase()
+      if (segmentMatches(firstSeg, target)) return true
+    }
+    if (/[$`]/.test(path) || (!isAbsolute(path) && !command.dirRead)) return false
     return leadsIn(isAbsolute(path) ? path : `${command.dir}/${path}`, base)
   }
   const about =
     spellings.some(spelled) ||
+    dynamicAfterHome() ||
     run.some((command) => (command.dirRead && leadsIn(command.dir, base)) || command.args.some((arg) => leads(command, arg.text)))
   if (!about) return false
 
