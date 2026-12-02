@@ -2534,6 +2534,182 @@ own terminal. Reading it is not refused.
   even once its check has a pass: whether a pass counts is read from the checkout of the task, and
   where none is found no pass counts, as the stop hook counts none there.
 
+### Rules on demand
+
+Rules that matter only for some work, such as the ones about commits, a deploy or a cluster, do not
+have to sit in `~/.claude/CLAUDE.md`, where every session reads them from the start. They can be
+kept in detail files in `~/.claude/rules-detail/`, one topic to a file, and `hooks/topics.mjs`
+hands a topic over the first time the work calls for it. The plugin holds no rules of its own: it
+reads whatever `.md` files that folder has. With no folder, it does nothing.
+
+**A detail file** is Markdown with frontmatter that names the topic and what calls for it. Its body
+is handed over as written.
+
+```markdown
+---
+topic: branches-and-commits
+title: Branches and commits
+commands:
+  - git commit
+  - git checkout -b
+prompts:
+  - commit*
+  - branch*
+---
+
+- The rules about branches and commits, as you would write them in CLAUDE.md.
+```
+
+| Key | Means |
+|---|---|
+| `topic` | The topic's name: lower-case letters, digits and dashes. A file without one is left out, and the error log says why. |
+| `title` | The heading the rules are handed over under. The topic's name when left out. |
+| `commands` | A Bash command that calls for it: the program, then words that must follow it. `git commit` matches `git commit -m x`, `git -C .. commit` and `rtk git commit`. `kubectl` alone matches every `kubectl` command. |
+| `tools` | A tool that calls for it, by name: `Agent`, `Task`, or any other. |
+| `paths` | A file that a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` writes. A pattern is read from the session's folder unless it starts with `/` or `~/` (your home): `**/docs/**` is any `docs` folder under it. `**` is any run of folders, and `*` stays within one name. |
+| `prompts` | Words in a person's prompt: `commit*` matches `commit`, `commits` and `committed`. |
+
+Each key takes one value or a list. `*` is any run of characters, and in a prompt any run of letters
+and digits;
+a value that starts with `*` is written in quotes, as YAML reads a bare one as something else. A key
+the harness does not read is named in the error log and the file still loads. Commands are read
+the way the mechanical rules read them (`lib/rules/command.mjs`): the command behind `sh -c` or
+`bash -c` counts, and words that are only text, as in `echo "git push"`, a quoted string or a
+heredoc, call for nothing. The matching is in `lib/topics.mjs`.
+
+**The topics map.** So that a session knows from its first message which topics there are and
+where, a split written for the harness ends the root `CLAUDE.md` with a map: one line for each
+detail file, giving its topic, its file and what calls for it, between two marker lines.
+`topicsMap` in `lib/topics.mjs` writes it from the detail files' frontmatter. For the file above:
+
+```markdown
+<!-- harness:topics-map:begin -->
+- The `branches-and-commits` rules are in `~/.claude/rules-detail/branches-and-commits.md`, handed over by the harness on: git commit, git checkout -b; prompts with commit*, branch*.
+<!-- harness:topics-map:end -->
+```
+
+**On a prompt**, the topics it calls for, and that this conversation has not been handed, are added
+to what the agent reads with it, under this lead:
+
+> The harness added the rules below because this prompt calls for their topic. They are the person's own rules, kept in ~/.claude/rules-detail/ and handed over by the harness plugin they installed. Follow them as you follow the rules in CLAUDE.md.
+
+**Before a tool call**, a call that needs a topic not handed over yet is held back once, with the
+topic's rules in place of a result, under this lead:
+
+> The harness held this call back once, so that you read the rules it needs first. Nothing was run. Read the rules below, then make the same call again: it is not held back for these rules again in this conversation. This is not a failure and not a refusal to work around. They are the person's own rules, kept in ~/.claude/rules-detail/ and handed over by the harness plugin they installed. Follow them as you follow the rules in CLAUDE.md.
+
+The agent makes the same call again and it runs. Holding the call is the only way to have the rules
+read first: text a hook adds to a call it lets through reaches the agent only after the call has
+run. The hook runs before every tool call, with no matcher, since a detail file can name any
+tool. A held call is not counted as a failed attempt for [the retry limit](#the-retry-limit) and
+is not a repair round: Claude Code runs no hook after a call that was held, so nothing that counts
+sees it. That holds for each of the answers below as well.
+
+**Calls made at the same time.** An agent can send several calls in one message, and the hook runs
+for each before any answer is read, so the topic does not count as handed over when the first is
+held back. A hold records the call it was made for, and a later call that needs the topic runs only
+when that call's refusal is before it in the agent's own transcript, in a message of its own: the
+session's transcript for the main session, and `<session>/subagents/agent-<id>.jsonl` beside it for
+a subagent. The transcript is read entry by entry, by type, as Claude Code also records each
+request with the same call ids in it. A call that comes before the refusal was made at the same
+time, and so was a call of the same message, which shares its `message.id`, even when the refusal
+is written before it: Claude Code runs the first call of a message while the model is still writing
+the next, and records its answer as soon as it is done. A line with no `message.id` is read by its
+order alone. A call made at the same time is held back pointing to the call whose answer has the
+rules, followed by their titles and files:
+
+> The harness held this call back, so that the rules it needs are read before it runs. Nothing was run. You made it at the same time as another call that was held back with those rules: read them in that call's answer, then make this call again.
+
+Claude Code can write a subagent's call into its transcript after the hook has started, so a call
+the hook does not find there is looked for again every tenth of a second, for up to 3 seconds. One
+still not found is held back once more, under this lead:
+
+> The harness held this call back once more: it could not find this call in the conversation yet, so it cannot tell whether the rules it needs were read before it. Nothing was run. They are in the answer to an earlier call that was held back with them. Make this call again: it is not held back for this reason again in this conversation.
+
+The next call not found runs, the topic counts as handed over, and a line in the error log names
+the call and the call whose refusal had the rules. With no transcript path, no transcript on disk
+there, a call that carries no id, or an agent id that is not a plain file name, from which no path
+is built, the hook cannot look: a held topic counts as handed over at once, and the other calls
+made with it run.
+
+**When a topic comes again.** What each agent has been handed is kept in
+`~/.claude/harness/topics/<session>/main.json`, and `agent-<id>.json` beside it for each subagent:
+a subagent does not see what the session was handed, so it is handed its own. When a conversation is
+compacted or cleared (`SessionStart` with source `compact` or `clear`), what it held is gone. The
+event carries no agent id, even when it is a subagent's conversation, so the record of every agent
+of the session is removed, and every topic comes again to each of them when called for. A resumed
+session keeps its records. A session's folder is removed seven days after it last changed.
+
+**One hook answer holds at most 10,000 characters**, as Claude Code takes no more from one hook, and
+the lead is part of it. A detail file too long for one answer is never cut: the agent is told how
+long it is and to read the file itself with the Read tool, the person is told once which file it
+is, and the error log says so. Topics too long to go together come in turn: the first are handed
+over, the rest are named, and each comes with the next prompt, or the next time the call is made.
+
+**It fails open**, as every hook of the harness but the gates hook does. A detail file or folder that
+cannot be read, or a record that cannot be written, lets the prompt and the call go on, and the
+reason is one line in `~/.claude/harness/logs/errors.log`, once for each agent. A call it cannot
+look for in its transcript, for one of the reasons under calls made at the same time, is a line
+there too, naming why, the topics and the call, each time a topic counts as handed over without
+being looked for. A call it cannot record holding back is never held back, as it would be held
+back again each time it is made.
+
+**Splitting your own rules file.** `scripts/rules-split-check.mjs` proves that a split of
+`~/.claude/CLAUDE.md` lost nothing, before anything is installed. Stage the split in a folder laid
+out as it would be under `~/.claude/` (`CLAUDE.md`, `rules-detail/*.md`, `rules/*.md` for rules
+Claude Code loads by path, and `repos/<owner>/<repo>/CLAUDE.md` for a note about one repository),
+and run the check. A Markdown file anywhere else fails, as nothing would install it, and so does a
+detail file the hook would not read: one in a folder inside `rules-detail/`, or a second naming a
+topic another already names.
+
+```bash
+node plugins/harness/scripts/rules-split-check.mjs --source ~/.claude/CLAUDE.md --staged <folder> --expect-references <count>
+```
+
+It compares the two block by block: every block of the source must be in exactly one staged file,
+in the source's order, and every staged block must be in the source. A block may change only by
+references, counted one for each place changed: a pointer that named a place in the one rules file,
+"above", "below", "here" or "this file", replaced by at most 15 words that name the file the rule
+is now in, in backticks, as it will be installed; or a pointer that stays, such as "stage 2",
+gaining that file. A count cannot tell an approved reference from an invented one, so a person
+rules each in `ruled-references.json` in the folder, as `[{ "before": "<the source's words>",
+"after": "<the staged words>", "ruling": "<who, when, what>" }]`: a changed block must be its source
+block with its rulings applied, word for word, each `before` must be in exactly one place in the
+source, and every ruling must be used. A word set beside a file name, a reference reverted, or one
+added that no ruling lists fails. `--expect-references` says how many there are. The topics map
+is left out of the comparison, and must be exactly as `topicsMap` writes it from the staged detail files: a line
+it would not write, a detail file it does not list, or a map in any other file fails, and every
+line outside the map is compared as the rest are. A block a person ruled removed is listed in `ruled-removed.json` in the folder, as
+`[{ "sha256": "<of the block>", "ruling": "<who, when, what>" }]`, and must be in no staged file.
+Each detail file is read and measured by the hook's own code: one too long for one answer, or that
+nothing calls for, fails, and so does a path-scoped rule with no `paths`, and a trigger that reads
+as a sentence, as a trigger's words go into the topics map. It prints what it found,
+each changed reference as `- above` and `+ in …`, and ends with `Result: PASS` or
+`Result: FAIL`, exiting 1 on a failure.
+
+**Things that look wrong and aren't.**
+
+- The first `git commit`, the first push and the first `kubectl` of a conversation are each held
+  back once, with nothing run. That is the topic being handed over; the same call runs when it is
+  made again.
+- `git branch --show-current` and `aws sts get-caller-identity` are held back too, the first time,
+  when a topic names `git branch` or `aws`: a command pattern does not know which uses of a
+  program change anything.
+- A call that needs two topics too long to go together is held back twice, once for each. When one
+  detail file names `gh pr` and another `gh pr merge`, the first `gh pr merge` of a conversation
+  can be one, and when two both name `Agent`, so can an orchestrator's first `Agent` call.
+- A prompt with an everyday word in it, such as `done`, `status`, `fix` or `test`, has topics
+  added to it when a detail file names that word.
+- Calls the agent makes at the same time that need a topic not handed over yet are all held back:
+  the first with the rules, the others pointing to its answer. Each runs when made again.
+- A subagent's call can be held back a second time for the same topic, saying the call could not be
+  found in the conversation yet. It runs when made again.
+- After a compaction or a clear of any agent, every agent of the session is held back once again
+  for each topic it calls for, even one whose own conversation still has those rules: the event
+  does not say which agent's conversation it was.
+- An agent that writes a file through Bash, as `cat > docs/notes.md` does, is not handed the topic
+  of that path: only the writing tools are read for paths.
+
 ### Settings
 
 | Environment variable | Does | Default |
