@@ -101,9 +101,11 @@ def validate(cfg: dict, svg_text: str) -> list[str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--svg", required=True)
-    ap.add_argument("--steps", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--list-themes", action="store_true",
+                    help="list available built-in themes and exit")
+    ap.add_argument("--svg")
+    ap.add_argument("--steps")
+    ap.add_argument("--out")
     ap.add_argument("--title", default="")
     ap.add_argument("--subtitle", default="Press <b>Play</b> to walk through the flow.")
     ap.add_argument("--footer", default="")
@@ -114,6 +116,15 @@ def main() -> None:
     ap.add_argument("--scrub", action="store_true", help="add a timeline scrubber")
     ap.add_argument("--strict", action="store_true", help="fail instead of warn on validation issues")
     args = ap.parse_args()
+
+    if args.list_themes:
+        extras = sorted(x.stem for x in THEMES.glob("*.css"))
+        for name in ["dark", *extras]:
+            print(name)
+        return
+
+    if not args.svg or not args.steps or not args.out:
+        ap.error("--svg, --steps, and --out are required unless --list-themes is set")
 
     svg_text = prepare_svg(read(Path(args.svg)))
     cfg = json.loads(read(Path(args.steps)))

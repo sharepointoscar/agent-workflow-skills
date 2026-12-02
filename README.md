@@ -26,7 +26,7 @@ Three first-party, vendor-safe plugins ship in the `claude-skills` marketplace:
 |---|---|---|---|
 | **ship** | `"ship this fix"` or `/devopsoscar:ship` | Drives scope → issue → branch → TDD → PR → merge → release → verify, pausing at 5 human approval gates. | None |
 | **design-mockup** | `"mock up the settings screen"` or `/devopsoscar:design-mockup` | Reads your repo's real design tokens, generates mockups, inspects every screenshot, and presents a gallery before implementation. | [Stitch](https://stitch.withgoogle.com) MCP |
-| **diagram-animator** | `"animate this diagram"` or `/devopsoscar:diagram-animator` | Turns SVG, Mermaid, Graphviz, or PNG diagrams into a self-contained step-through HTML walkthrough (plus GIF, MP4, MOV, and PNG stills). | `ffmpeg` for video export |
+| **diagram-animator** | `"animate this diagram"` or `/devopsoscar:diagram-animator` | Turns SVG, Mermaid, Graphviz, or PNG diagrams into a self-contained step-through HTML walkthrough with 5 built-in themes (`dark`, `light`, `midnight`, `nord`, `paper`) + GIF/MP4/PNG export — see [theme gallery & guide](plugins/devopsoscar/skills/diagram-animator/README.md). | `ffmpeg` for video export |
 
 <details>
 <summary>Preview: <code>diagram-animator</code> output</summary>
@@ -125,6 +125,7 @@ Every PR and push to `main` runs the fast/parity gates and a 4-shard full regres
 | [plugins/harness/README.md](plugins/harness/README.md) | Quick-start install, 2-minute hands-on demo project walkthrough, and everyday harness commands. |
 | [plugins/harness/REFERENCE.md](plugins/harness/REFERENCE.md) | Complete harness technical specification: locking under `root`, receipts, approval gates, proof-of-done checks, task graphs, repair rounds, retries, lessons, and topic rules. |
 | [plugins/core-agents/README.md](plugins/core-agents/README.md) | All 10 curated agents, read-only vs read/write tool boundaries, and `/swarm` roster integration. |
+| [plugins/devopsoscar/skills/diagram-animator/README.md](plugins/devopsoscar/skills/diagram-animator/README.md) | `diagram-animator` CLI guide, 5 built-in theme previews (`dark`, `light`, `midnight`, `nord`, `paper`), and custom theming. |
 | [docs/testing.md](docs/testing.md) | Tiered test framework reference, layer filters, dual-harness parity contract guide, and CI sharding. |
 
 ---

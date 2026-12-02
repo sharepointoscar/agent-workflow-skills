@@ -1,0 +1,30 @@
+/* nord theme — calm Arctic Polar Night & Frost palette for low-glare reading. */
+:root{
+  --bg:#2e3440;
+  --panel:#3b4252;
+  --card:#434c5e;
+  --edge:rgba(216,222,233,.16);
+  --fg:#eceff4;
+  --muted:#d8dee9;
+  --code-bg:#2e3440;
+  --code-fg:#88c0d0;
+  --grid:rgba(216,222,233,.045);
+  --kbd:#3b4252;
+  --btn:#3b4252;
+  --btn-hover:#4c566a;
+  --btn-primary:#5e81ac;
+  --btn-primary-hover:#81a1c1;
+  --btn-primary-edge:#88c0d0;
+  --dim-opacity:.18;
+  --focus-blur-1:4px;
+  --focus-blur-2:10px;
+}
+html,body{
+  background:
+    radial-gradient(920px 600px at 18% 12%,rgba(136,192,208,.12),transparent 62%),
+    radial-gradient(840px 600px at 85% 86%,rgba(163,190,140,.09),transparent 62%),
+    var(--bg);
+}
+.caption{box-shadow:0 10px 28px rgba(15,20,28,.35)}
+.stage{box-shadow:0 16px 44px rgba(15,20,28,.45)}
+.hint,.foot{color:#aeb7c6}
