@@ -8,9 +8,16 @@
  */
 
 import { readFileSync, writeSync } from 'node:fs'
+import {
+  antigravityEventOf,
+  formatAntigravityOutput,
+  isAntigravityInput,
+  isFromAntigravity,
+  normalizeAntigravityInput,
+} from './antigravity.mjs'
 import { logError } from './home.mjs'
 
-/** The JSON object Claude Code wrote to this hook's stdin. Throws when it is not one. */
+/** The JSON object Claude Code or Antigravity wrote to this hook's stdin. Throws when it is not one. */
 export function readHookInput() {
   const raw = readFileSync(0, 'utf8')
   let input
@@ -20,27 +27,31 @@ export function readHookInput() {
     throw new Error(`hook input is not JSON: ${error.message}`)
   }
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error('hook input is not a JSON object')
-  return input
+  return isAntigravityInput(input) ? normalizeAntigravityInput(input) : input
 }
 
 /**
  * Run a hook that only records what happened.
  *
  * An observer can never hold Claude Code up. Whatever `handler` does, the
- * process exits 0 and prints nothing, and anything it throws goes to the error
+ * process exits 0 and prints nothing (or `{}` for Antigravity, which expects
+ * a JSON object on stdout), and anything it throws goes to the error
  * log under the harness home. Use it for hooks whose failure must not cost the
  * person their turn; a hook that exists to refuse an action needs the opposite
  * guarantee and must not use this.
  */
 export function observe(name, handler) {
   let event = null
+  let fromAgy = false
   try {
     const input = readHookInput()
+    fromAgy = isFromAntigravity(input)
     event = input.hook_event_name ?? null
     handler(input)
   } catch (error) {
     logError(name, error, { event })
   }
+  if (fromAgy) print('{}')
   process.exit(0)
 }
 
@@ -105,14 +116,23 @@ export function tellPerson(message) {
 export function guard(name, handler) {
   let event = null
   let answer = null
+  let fromAgy = false
+  let rawAgyEvent = null
   try {
     const input = readHookInput()
+    fromAgy = isFromAntigravity(input)
+    rawAgyEvent = antigravityEventOf(input)
     event = input.hook_event_name ?? null
     answer = handler(input) ?? null
     if (answer?.decision === 'block' && input.stop_hook_active === true) answer = null
-    if (answer !== null) print(JSON.stringify(answer))
+    if (fromAgy) {
+      print(JSON.stringify(formatAntigravityOutput(answer, rawAgyEvent)))
+    } else if (answer !== null) {
+      print(JSON.stringify(answer))
+    }
   } catch (error) {
     logError(name, error, { event })
+    if (fromAgy) print('{}')
   }
   process.exit(0)
 }

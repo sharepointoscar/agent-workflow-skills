@@ -168,6 +168,29 @@ test('sync-antigravity dry-run writes nothing and real run generates valid plugi
     const skillsConfig2 = JSON.parse(readFileSync(existingSkillsPath, 'utf8'))
     assert.equal(skillsConfig2.entries.length, 2)
 
+    // Verify Antigravity harness plugin generated cleanly with hooks.json, mcp_config.json, and 4 skills.
+    assert.equal(run1.harnessSynced, true)
+    const harnessPlugin = JSON.parse(readFileSync(join(tmpTarget, 'plugins', 'harness', 'plugin.json'), 'utf8'))
+    assert.equal(harnessPlugin.name, 'harness')
+    const harnessHooks = JSON.parse(readFileSync(join(tmpTarget, 'plugins', 'harness', 'hooks.json'), 'utf8'))
+    assert.ok(harnessHooks['harness-governance'].PreToolUse.length >= 8)
+    assert.ok(harnessHooks['harness-governance'].Stop.length >= 4)
+    const harnessMcp = JSON.parse(readFileSync(join(tmpTarget, 'plugins', 'harness', 'mcp_config.json'), 'utf8'))
+    assert.deepEqual(Object.keys(harnessMcp.mcpServers).sort(), [
+      'harness-check',
+      'harness-graph',
+      'harness-lessons',
+      'harness-state',
+    ])
+    assert.equal(
+      harnessMcp.mcpServers['harness-state'].args[0].includes('.worktrees'),
+      false,
+      'harness MCP server must point to permanent main checkout, not ephemeral worktree',
+    )
+    for (const s of ['harness-receipt', 'harness-state', 'harness-check', 'harness-graph']) {
+      assert.ok(existsSync(join(tmpTarget, 'plugins', 'harness', 'skills', s, 'SKILL.md')))
+    }
+
     // Escaped quotes in double-quoted frontmatter must round-trip cleanly.
     const { meta: quotedMeta } = parseFrontmatter(
       '---\nname: sample\ndescription: "Handles \\"quoted\\" values"\n---\nBody\n',
