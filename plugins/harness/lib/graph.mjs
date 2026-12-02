@@ -3,7 +3,8 @@
  * model.
  *
  * One graph per body of work, filed under the task the declaring agent works
- * on, in `<harness home>/graph/<host>/<owner>/<repo>/<task>.json`. Each node
+ * on, in `<harness home>/graph/<host>/<owner>/<repo>/<task>.json`, filed as
+ * the receipt and the state of the task are (`taskFolder()`). Each node
  * is one bounded task: its issue, the files it owns, the label of its change
  * and the nodes it depends on. What happened to a node is kept as its runs:
  * when it started, when it failed and with what feedback, when it passed and
@@ -39,14 +40,15 @@
  * a commit, a number or a name alone is not one pass or one graph.
  */
 
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DECLARED_IS_DATA, RefusedContract, filePatterns, quoted } from './check.mjs'
 import { LABEL_NAMES, asStrict, requiredBy } from './graph-labels.mjs'
 import { tildify } from './home.mjs'
+import { hostsHolding, taskFiles, taskFolder } from './receipt-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { fileSafe, repoFolders } from './task.mjs'
+import { fileSafe } from './task.mjs'
 
 export const GRAPH_SCHEMA = 'harness-graph/1'
 
@@ -70,9 +72,14 @@ const ISSUE_MAX = 999999999
 /** The folder every graph is kept in. */
 export const graphDir = (home) => join(home, 'graph')
 
-/** The file the graph of the task `taskKey` in the repository `repoName` is kept in. */
-export function graphPath(home, repoName, taskKey) {
-  return join(graphDir(home), ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+/**
+ * The file the graph of the task `taskKey` in the repository `repoName` is
+ * kept in: in lower case, where a graph filed in a mixed-case folder before
+ * is still found (`taskFolder()`). `disk` stands in for the disk in a test.
+ */
+export function graphPath(home, repoName, taskKey, disk) {
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'graph', repoName, file, disk), file)
 }
 
 /** A graph the harness refuses to take, with why. */
@@ -281,19 +288,13 @@ export function readGraph(file) {
 
 /**
  * Every graph file of the repository `repoName`: `{ file, record }` each, or
- * `{ file, error }` for one that cannot be read.
+ * `{ file, error }` for one that cannot be read. Those of every folder the
+ * repository is filed in are read, a mixed-case one made before names were
+ * folded beside the lower-case one, the lower-case one first (`taskFiles()`).
+ * `disk` stands in for the disk in a test.
  */
-export function graphsOf(home, repoName) {
-  const dir = join(graphDir(home), ...repoFolders(repoName))
-  let names
-  try {
-    names = readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
-    throw error
-  }
-  return names.map((name) => {
-    const file = join(dir, name)
+export function graphsOf(home, repoName, disk) {
+  return taskFiles(home, 'graph', repoName, disk).map((file) => {
     try {
       return { file, record: readGraph(file) }
     } catch (error) {
@@ -301,6 +302,26 @@ export function graphsOf(home, repoName) {
       throw error
     }
   }).filter((each) => each.error || each.record)
+}
+
+/**
+ * Every graph file of the repository of `ctx` (`repoContext()`, or the place
+ * a `HARNESS-TASK` line named), however it is spelled: one repository is one
+ * repository whatever letter case its owner and name are written in, and
+ * with or without its host (Bear, 2026-11-14). A line that names `acme/shop`
+ * and no host means the repository a checkout whose remote is
+ * `github.com/acme/shop` files its graphs under, so a repository on a host
+ * has those filed under its host and those filed with no host, and one whose
+ * host nothing told has those filed with no host and under every host the
+ * harness home files that owner and name under (`hostsHolding()`). Those
+ * filed with no host come first, then each host's, by name. A repository with
+ * no remote has those of its folder. `disk` stands in for the disk in a test;
+ * which hosts there are is read from the disk itself.
+ */
+export function graphsOfRepository(home, ctx, disk) {
+  if (!ctx.remote) return graphsOf(home, ctx.name, disk)
+  const hosts = ctx.host ? [ctx.host] : hostsHolding(home, 'graph', ctx.remote).map((held) => held.host)
+  return [null, ...hosts].flatMap((host) => graphsOf(home, host ? `${host}/${ctx.remote}` : ctx.remote, disk))
 }
 
 /** Who made a call, as it is stamped: the session and, for a subagent, its id and type. Never a person's name. */

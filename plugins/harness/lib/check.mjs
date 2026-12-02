@@ -23,9 +23,10 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TREES_MAX, treeOf } from './check-tree.mjs'
+import { taskFolder } from './receipt-place.mjs'
 import { oneLine } from './state.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { fileSafe, repoFolders } from './task.mjs'
+import { fileSafe } from './task.mjs'
 import { splitCommands } from './test-commands.mjs'
 
 export const SCHEMA = 'harness-check/1'
@@ -56,9 +57,14 @@ const CHECK_ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 /** The folder every check is kept under. Writing into it is held for a person (`check-hold.mjs`). */
 export const checkDir = (home) => join(home, 'check')
 
-/** The file of the check of one task. */
-export function checkPath(home, repoName, taskKey) {
-  return join(checkDir(home), ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+/**
+ * The file of the check of one task, filed as its receipt and its state are
+ * (`taskFolder()`): in lower case, where a check filed in a mixed-case folder
+ * before is still found. `disk` stands in for the disk in a test.
+ */
+export function checkPath(home, repoName, taskKey, disk) {
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'check', repoName, file, disk), file)
 }
 
 /** A contract the harness refuses to take, with what to send instead. */

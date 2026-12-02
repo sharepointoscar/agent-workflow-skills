@@ -2367,7 +2367,7 @@ caller is the agent Claude Code names in the hook, never an argument.
 
 | Tool | What it does |
 |---|---|
-| `declare` | Every task: its issue, title, the files it owns (paths or patterns, as for a check), its label and the tasks it depends on. Two tasks never own the same file. Declared again, a task that has started keeps its files, its dependencies and its label, which is only made stricter. |
+| `declare` | Every task: its issue, title, the files it owns (paths or patterns, as for a check), its label and the tasks it depends on. Two tasks never own the same file. Declared again, a task that has started keeps its files, its dependencies and its label, which is only made stricter. A task is in one open graph of a repository at a time: a task another open graph of the repository has is refused, naming that graph, until a person closes it. |
 | `show` | Every task with its state, and what can start now. Its first line names what the graph is filed under (`<repository>#<issue>`, or `<repository>@<task>`) and the revision it was declared at, and each pass names its commit in full and its number. |
 | `start` | A task whose dependencies have all passed is running from now. A failed task starts again with the feedback it failed with. |
 | `fail` | A running task failed, with the feedback it runs again with. The tasks that passed keep their commit and are not rerun. |
@@ -2404,8 +2404,12 @@ files nor hides a change made after a pass. A node's work is read in the checkou
 task, or, when none is, one filed under no other task that has the branch its check was declared on
 checked out, so a rename does not lose it. A task that needs review holds back
 the tasks that depend on it. A task does not start while a running task of another graph in the
-same repository owns a file it owns. With no graph anywhere, the hook answers before it runs `git`
-and refuses nothing.
+same repository owns a file it owns. Declaring a task another open graph of the same repository
+has, whatever its state there, is refused, naming what that graph is filed under, so a task that
+passed is not run again by declaring it into a second graph; once a person closes that graph, the
+task can be declared again. Two open graphs that already share a task, as a file written before
+this rule can leave them, are each refused it when declared again, until a person closes one. With
+no graph anywhere, the hook answers before it runs `git` and refuses nothing.
 
 **Only a person reopens a task or closes the graph.** `reopen` and `close` are held at Claude Code's
 approval prompt in any permission mode, naming the task, its issue, the graph it is in and the
@@ -2418,10 +2422,10 @@ that task, that reason and that one pass, by its commit and its number, in that 
 at that revision, and a close for that graph as declared at that revision. Copied by a script onto
 a later pass of the task, on another commit or on the same one, or onto another graph, whether of
 another body of work or a later graph of the same one, it does not count. It is read every time,
-never stored as approved. A closed graph refuses nothing, its record is kept, and the next
-`declare` starts a new one beside it. A `Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the
-`graph` folder, and a Bash line that names it and could write, are held for a person the same way
-as the `check` folder.
+never stored as approved. A closed graph refuses nothing, its record is kept, the next `declare`
+starts a new one beside it, and its tasks can be declared into another graph of the repository. A
+`Write`, `Edit`, `MultiEdit` or `NotebookEdit` into the `graph` folder, and a Bash line that names
+it and could write, are held for a person the same way as the `check` folder.
 
 Approval of what cannot be undone (a merge, a close of an issue, a destroy, a pull request) is not
 part of the graph: see [Approval gates](#approval-gates).
@@ -2461,6 +2465,9 @@ person's approval of them leaves were tested with the transcript shape seen live
   approval is read from the transcript every time and never stored, so once Claude Code deletes
   that transcript (`cleanupPeriodDays`, 30 days by default) it no longer counts. A person approves
   it again. Kept so by Bear, 2026-11-12: a stored approval is one a script could copy.
+- `declare` refuses a task and names another body of work. That graph is open and has the task: a
+  task is in one open graph of a repository at a time, and a graph declared again is refused a task
+  another open graph has too. A person closes that graph first, with `close`.
 
 ### Lessons
 

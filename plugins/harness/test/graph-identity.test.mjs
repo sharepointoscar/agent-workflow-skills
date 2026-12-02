@@ -208,6 +208,8 @@ test('a person can trust that approving a reopen reopens the task in the graph t
     assert.match(start.text, new RegExp(`passed on commit ${commit.slice(0, 7)}, so it does not run again`))
   }
   writeFileSync(graphFile(box, 'shop', '6'), JSON.stringify(next, null, 2))
+  // A task is in one open graph of a repository at a time, as Bear ruled on 2026-11-14 for #21 · A person's approval counts only for the pass or the graph they approved: a person closes the graph of shop#6 before another graph of the repository declares #13.
+  assert.equal(callGraph(box, repo, 'close', { graph: 'shop#6', revision: at }).isError, false)
 
   // Another graph of the same repository, filed under another body of work, that has the task too and passes it on the same commit, as pass 1.
   const coupons = worktree(box, repo, 7, 'coupons')

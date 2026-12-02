@@ -8,7 +8,7 @@
  * made up.
  */
 
-import { ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, SHOW_TOOL, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, declaredRevision, graphLabel, graphName, graphPath, graphView, graphsOf, lastRun, listed, nodeIn, nodeLabel, passNumber, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
+import { CLOSE_TOOL, ChangedGraph, DECLARE_TOOL, NEVER_SHARED, NODES_MAX, PASS_TOOL, REOPEN_TOOL, REVIEW_TOOL, RefusedGraph, SHOW_TOOL, START_TOOL, TITLE_MAX, TOOL_PREFIX, UnreadableGraph, afterPass, changeGraph, checkNodes, declareGraph, declaredRevision, graphLabel, graphName, graphPath, graphView, graphsOf, graphsOfRepository, lastRun, listed, nodeIn, nodeLabel, passNumber, readGraph, recordedState, renderGraph, sharedFile, short, standingPass, stampOf } from './graph.mjs'
 import { DECLARED_IS_DATA, FILES_MAX, NOTE_MAX, SHOW_TOOL as CHECK_SHOW_TOOL, DECLARE_TOOL as CHECK_DECLARE_TOOL, UnreadableCheck, checkPath, inFiles, quoted, readCheck } from './check.mjs'
 import { evaluate, sameAgent } from './check-state.mjs'
 import { ownCall } from './check-tools.mjs'
@@ -16,7 +16,8 @@ import { CHECKS, LABELS, LABEL_NAMES, asStrict, requiredBy } from './graph-label
 import { checkoutSearch, hasPassed, isClosed, liveState, liveView } from './graph-state.mjs'
 import { harnessHome, logError, tildify } from './home.mjs'
 import { SPLIT_RULE, graphLessonsSaid, lessonsForNaming } from './lesson.mjs'
-import { NoPlace, placeOf } from './state-place.mjs'
+import { hostUnknown, hostsHolding } from './receipt-place.mjs'
+import { HOST_LOOKED_IN, NoPlace, lineText, placeOf } from './state-place.mjs'
 import { oneLine, taskLabel } from './state.mjs'
 import { takeTicket } from './state-tickets.mjs'
 
@@ -32,7 +33,7 @@ const LABELS_TOLD = LABEL_NAMES.map((name) => `${name} (${LABELS[name].means}; r
 export const GRAPH_TOOLS = [
   {
     name: 'declare',
-    description: `Declare the task graph of this body of work: every task, the files each one owns, the label of its change and the tasks it depends on. The graph is kept outside the repository, where only the harness writes it. Declare it before the tasks start. Declared again, it keeps what happened to every task: a task that has started keeps the files it owns and the tasks it depends on. The body of work is the one your branch, or the HARNESS-TASK line that opens your prompt or brief, names.`,
+    description: `Declare the task graph of this body of work: every task, the files each one owns, the label of its change and the tasks it depends on. The graph is kept outside the repository, where only the harness writes it. Declare it before the tasks start. Declared again, it keeps what happened to every task: a task that has started keeps the files it owns and the tasks it depends on. A task is in one open graph of a repository at a time: a task another open graph of the repository has is refused, until a person closes that graph. A repository is one repository in any letter case, and a HARNESS-TASK line that names no host means the one on the host that has its owner and name; when more than one host has them, the line must name the host. The body of work is the one your branch, or the HARNESS-TASK line that opens your prompt or brief, names.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -236,8 +237,47 @@ export function graphFor(caller, tool) {
   return { ctx, task, label, file, record: null, closed }
 }
 
+/**
+ * The first open graph of the repository of `ctx`, besides the one in
+ * `file`, that has a task of `nodes`: `{ record, held }`, where `held` are
+ * its nodes of those tasks, or `null`. A task is in one open graph of a
+ * repository at a time, so a task that passed in one is not run again by
+ * declaring it into another. The repository is one however it is spelled,
+ * in any letter case and with or without its host (`graphsOfRepository()`).
+ * Every task of the declaration is looked for, those the graph in `file` has
+ * already included: two open graphs that share a task, as an older file can
+ * leave them, are each refused it until a person closes the other. A graph
+ * file that cannot be read is passed over, as `startFor()` passes it over.
+ */
+function heldElsewhere(ctx, file, nodes) {
+  const asked = new Set(nodes.map((node) => node.issue))
+  for (const found of graphsOfRepository(harnessHome(), ctx)) {
+    if (!found.record || found.file === file) continue
+    const held = found.record.nodes.filter((node) => asked.has(node.issue))
+    if (held.length && !isClosed(found.record)) return { record: found.record, held }
+  }
+  return null
+}
+
+/**
+ * The refusal of a declaration by a `HARNESS-TASK` line that names no host,
+ * for a repository whose owner and name the harness home files under more
+ * than one host, `hosts`: which repository the line means cannot be told, so
+ * nothing is declared until the line names the host (Bear, 2026-11-14).
+ * `place` is where the line was filed (`placeOf()`).
+ */
+function hostToName(place, hosts) {
+  const { ctx, line } = place
+  const forms = hosts.map((host) => quoted(line ? lineText({ ...line, host }) : `HARNESS-TASK ${host}/${ctx.remote}`))
+  const either = forms.length < 2 ? forms.join('') : `${forms.slice(0, -1).join(', ')} or ${forms.at(-1)}`
+  return new Refusal(`The HARNESS-TASK line names ${ctx.remote} with no host, and the harness home files ${ctx.remote} under ${hosts.length} hosts, ${listed(hosts)}, so which repository it means cannot be told. A line that names no host is the repository on the host that has the same owner and name, so this line must name the host: ${either}. Nothing was declared.`)
+}
+
 function declareFor(caller, args) {
-  const { ctx, task } = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME.declare)
+  const place = placeOf({ cwd: caller.cwd, transcriptPath: caller.transcript_path, agentId: caller.agent_id }, OUTCOME.declare)
+  const { ctx, task } = place
+  const hosts = hostUnknown(ctx) ? hostsHolding(harnessHome(), HOST_LOOKED_IN, ctx.remote).map((held) => held.host) : []
+  if (hosts.length > 1) throw hostToName(place, hosts)
   const label = taskLabel({ task: task.key, issue: task.issue, branch: task.branch })
   const file = graphPath(harnessHome(), ctx.name, task.key)
   const existing = readFor(file, label, ctx.name, 'declare')
@@ -245,7 +285,13 @@ function declareFor(caller, args) {
   const closedBy = existing && isClosed(existing) ? existing.closed.tool_use_id : null
   let result
   try {
-    result = declareGraph(file, { ctx, task, closedBy }, checkNodes(args.nodes), caller)
+    const nodes = checkNodes(args.nodes)
+    const other = heldElsewhere(ctx, file, nodes)
+    if (other) {
+      const name = quoted(graphName(other.record))
+      throw new Refusal(`${listed(other.held.map(nodeLabel))} ${other.held.length === 1 ? 'is a task' : 'are tasks'} of the task graph of ${graphLabel(other.record)} in ${ctx.name}, filed under ${name}, which is open. A task is in one open graph of a repository at a time, so a task that passed in one is not run again by declaring it into another. A person closes the graph filed under ${name} first, with the ${CLOSE_TOOL} tool, which is held for their approval. Nothing was declared. ${DECLARED_IS_DATA}`)
+    }
+    result = declareGraph(file, { ctx, task, closedBy }, nodes, caller)
   } catch (error) {
     if (error instanceof RefusedGraph) throw new Refusal(`${error.message}${error.message.includes(NEVER_SHARED) ? lessonsSaid({ rule: SPLIT_RULE }) : ''} Nothing was declared.`)
     throw error

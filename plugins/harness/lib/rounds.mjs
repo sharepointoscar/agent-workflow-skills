@@ -43,8 +43,9 @@ import { readConfig } from './config.mjs'
 import { readRootFile, softenedIn } from './gates/root-settings.mjs'
 import { git } from './git.mjs'
 import { harnessHome, tildify } from './home.mjs'
+import { taskFolder } from './receipt-place.mjs'
 import { withLock, writeJsonAtomic } from './store.mjs'
-import { fileSafe, repoFolders } from './task.mjs'
+import { fileSafe } from './task.mjs'
 
 export const SCHEMA = 'harness-rounds/1'
 export const RESULT_SCHEMA = 'harness-rounds-result/1'
@@ -59,9 +60,14 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 /** The folder every task's rounds are kept under. No agent may write into it (`hooks/rounds.mjs`). */
 export const roundsDir = (home) => join(home, 'rounds')
 
-/** The file of the rounds of one task. */
-export function roundsPath(home, repoName, taskKey) {
-  return join(roundsDir(home), ...repoFolders(repoName), `${fileSafe(taskKey)}.json`)
+/**
+ * The file of the rounds of one task, filed as its receipt and its state are
+ * (`taskFolder()`): in lower case, where rounds counted in a mixed-case
+ * folder before are still found. `disk` stands in for the disk in a test.
+ */
+export function roundsPath(home, repoName, taskKey, disk) {
+  const file = `${fileSafe(taskKey)}.json`
+  return join(taskFolder(home, 'rounds', repoName, file, disk), file)
 }
 
 /** A rounds file that is there and is not a record of rounds. */
