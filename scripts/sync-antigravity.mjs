@@ -232,6 +232,7 @@ function buildAntigravityHarnessPlugin(repoDir) {
         { matcher: 'run_command|write_file|edit_file', hooks: [{ type: 'command', command: hookCmd('gates.mjs'), timeout: 30 }] },
         { matcher: 'run_command', hooks: [{ type: 'command', command: hookCmd('retry.mjs'), timeout: 30 }] },
         { matcher: 'invoke_subagent|.*harness.*state.*', hooks: [{ type: 'command', command: hookCmd('state.mjs'), timeout: 10 }] },
+        { matcher: 'invoke_subagent', hooks: [{ type: 'command', command: hookCmd('brief.mjs'), timeout: 10 }] },
         { matcher: 'run_command|write_file|edit_file|.*harness.*check.*', hooks: [{ type: 'command', command: hookCmd('check.mjs'), timeout: 30 }] },
         { matcher: 'run_command|write_file|edit_file', hooks: [{ type: 'command', command: hookCmd('rounds.mjs'), timeout: 30 }] },
         { matcher: 'run_command|write_file|edit_file|.*harness.*graph.*', hooks: [{ type: 'command', command: hookCmd('graph.mjs'), timeout: 30 }] },
