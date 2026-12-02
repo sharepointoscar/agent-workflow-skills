@@ -1,10 +1,12 @@
 # Theming and variants
 
-The default is the dark technical style: near-black `#0d1117` canvas, a caption
-bar accented in the current step's color, circular step chips, colored glow on
-focus, everything else at 10% opacity. It suits architecture and systems
-diagrams, which is most of what this gets used for, and it matches the palette
-most dark-mode diagram exports already use.
+The default is the **obsidian dark-studio** style (Linear/Vercel aesthetic matching this repo's intro walkthrough): `#09090b` canvas with soft ambient blue/emerald radial glows, glassmorphic `#121216` caption bar with hairline `rgba(255,255,255,0.11)` borders, circular step chips, refined focus glow (`4px` / `11px`), and `0.16` dim opacity so surrounding layout stays softly legible.
+
+When authoring a new SVG from scratch for this theme, match the palette:
+- **Canvas:** `#09090b` + subtle 48px geometric grid (`#ffffff` at `0.036` opacity) + soft blue (`#3b82f6`), emerald (`#10b981`), and violet (`#8b5cf6`) radial glows.
+- **Cards:** neutral zinc surfaces (`#121216` shells, `#18181b` cards) with hairline `rgba(255,255,255,0.11)` borders and crisp 3–4px accent top/left bars + soft-tinted pill eyebrows (`0.15` fill opacity) instead of heavy neon outlines.
+- **Accents:** Blue `#3b82f6`, Emerald `#10b981`, Violet `#8b5cf6`, Cyan `#06b6d4`, Amber `#f59e0b`, Rose `#f43f5e`.
+- **Typography:** `-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif` for labels; `'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace` for pills, paths, and identifiers.
 
 Everything adjustable is a CSS custom property. Themes are variable blocks
 appended after `engine.css`, so a theme never has to restate the layout.

@@ -1,8 +1,8 @@
 {
   "title": "Deterministic Governance Harness — 4-Layer Dual-Harness Lifecycle",
-  "footer": "agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)",
+  "footer": "sharepointoscar/agent-workflow-skills · Same governance rules enforced identically in Claude Code and Google Antigravity (agy)",
   "baseColor": "#3b82f6",
-  "trailOpacity": 0.2,
+  "trailOpacity": 0.22,
   "alwaysVisible": ["g-bg", "g-title"],
   "timing": {
     "draw": 900,
@@ -15,7 +15,7 @@
     "html": "Press <b>Play</b> or click any numbered step to see how every tool call, subagent brief, context window snapshot, and autonomous loop pass is governed outside the model."
   },
   "complete": {
-    "color": "#22c55e",
+    "color": "#10b981",
     "title": "Complete — Deterministic Governance Across Both Harnesses",
     "html": "Every rule runs outside the model's memory, writes a local audit trail under <code>~/.claude/harness/</code>, and is continuously verified by the dual-harness parity test suite in GitHub Actions."
   },
@@ -34,7 +34,7 @@
       "n": 2,
       "path": "p2",
       "flow": "f2",
-      "color": "#ef4444",
+      "color": "#f43f5e",
       "tag": "layer 1",
       "focus": ["g-adapter", "g-engine-shell", "g-pretool"],
       "title": "Enforce mechanical rules, gates & 3-strike retry limits",
@@ -44,7 +44,7 @@
       "n": 3,
       "path": "p3",
       "flow": "f3",
-      "color": "#ec4899",
+      "color": "#8b5cf6",
       "tag": "layer 2",
       "focus": ["g-adapter", "g-engine-shell", "g-prompt"],
       "title": "Gate subagent briefs & run plain-English A/B evals",
@@ -54,7 +54,7 @@
       "n": 4,
       "path": "p4",
       "flow": "f4",
-      "color": "#22c55e",
+      "color": "#10b981",
       "tag": "verdict",
       "focus": ["g-engine-shell", "g-pretool", "g-verdicts"],
       "title": "Return deterministic verdict to the host",
@@ -64,7 +64,7 @@
       "n": 5,
       "path": "p5",
       "flow": "f5",
-      "color": "#14b8a6",
+      "color": "#06b6d4",
       "tag": "layer 3",
       "focus": ["g-engine-shell", "g-context", "g-ledger", "g-ci"],
       "title": "Track context budget, write receipts & verify in CI",

@@ -96,7 +96,9 @@ python scripts/build.py \
 
 Options: `--theme light`, `--theme-file brand.css`, `--no-chrome` (autoplay-only,
 for screen recording or embedding), `--scrub` (timeline slider), `--strict`.
-See `references/theming.md`.
+The default dark theme uses the repo's obsidian dark-studio look-and-feel (`#09090b`
+canvas, subtle ambient glows, neutral zinc `#121216`/`#18181b` cards with hairline
+borders, and crisp accent strips/pills). See `references/theming.md`.
 
 ### 5. Verify in a browser — always
 
