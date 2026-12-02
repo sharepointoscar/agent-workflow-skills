@@ -87,7 +87,7 @@ test("Claude Code runs the retry hook before every Bash command, after it, faile
 
 test('the README tells a person what the retry limit does, what the same error is, what a reply does, how to set the limit and where the counts are, in the words the hook uses', async () => {
   const { DEFAULT_LIMIT, attemptRefused } = await import('../lib/retry.mjs')
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const harness = readme.slice(readme.indexOf('\n## The harness plugin\n'))
   const start = harness.indexOf('\n### The retry limit\n')
   assert.notEqual(start, -1, 'the harness section has a part for the retry limit')

@@ -21,7 +21,7 @@ import { readRootSettings, rootSettingsFile, softenedIn } from '../lib/gates/roo
 import { writeRootFile } from './gates-root-owned.mjs'
 import { PLUGIN_ROOT, sandbox } from './helpers/sandbox.mjs'
 
-const README = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+const README = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
 const PART = README.slice(README.indexOf('\n### Approval gates\n'), README.indexOf('\n### Settings\n'))
 const MAC = rootSettingsFile('darwin')
 const LINUX = rootSettingsFile('linux')

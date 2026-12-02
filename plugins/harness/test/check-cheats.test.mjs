@@ -477,7 +477,7 @@ test('a person can rely on a pass being backed by a command that worked: a verif
 })
 
 test('the README tells a person where a run of the declared command counts, what may stand in front of it, that a pass needs a call that worked, that an agreement counts only when the transcript shows they approved that one call, and which shortcuts the proof still cannot see', () => {
-  const readme = readFileSync(join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  const readme = readFileSync(join(PLUGIN_ROOT, 'REFERENCE.md'), 'utf8')
   const part = readme.slice(readme.indexOf('\n### Proof of done\n'), readme.indexOf('\n### Settings\n'))
   for (const said of [
     'A run counts only at the top of the checkout, with nothing but a `cd` in front of it on its line.',

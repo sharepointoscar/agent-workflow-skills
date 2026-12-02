@@ -60,7 +60,7 @@ claude plugin marketplace update claude-skills            # pull latest updates
 claude plugin uninstall devopsoscar@claude-skills         # remove a plugin
 ```
 
-> **Tip:** To try the harness locally without installing, run `claude --plugin-dir plugins/harness`. To lock the harness under `root` so an agent cannot disable it, see [Locking the harness](plugins/harness/README.md#locking-the-harness).
+> **Tip:** To try the harness locally without installing, run `claude --plugin-dir plugins/harness`. To lock the harness under `root` so an agent cannot disable it, see [Locking the harness](plugins/harness/REFERENCE.md#locking-the-harness).
 
 ### Option B: Google Antigravity (`agy`)
 
@@ -122,7 +122,8 @@ Every PR and push to `main` runs the fast/parity gates and a 4-shard full regres
 
 | Guide | What it covers |
 |---|---|
-| [plugins/harness/README.md](plugins/harness/README.md) | Complete harness specification: locking under `root`, change receipts, approval gates, proof-of-done checks, task graphs, repair rounds, retry limits, lessons, and on-demand topic rules. |
+| [plugins/harness/README.md](plugins/harness/README.md) | Quick-start install, 2-minute hands-on demo project walkthrough, and everyday harness commands. |
+| [plugins/harness/REFERENCE.md](plugins/harness/REFERENCE.md) | Complete harness technical specification: locking under `root`, receipts, approval gates, proof-of-done checks, task graphs, repair rounds, retries, lessons, and topic rules. |
 | [plugins/core-agents/README.md](plugins/core-agents/README.md) | All 10 curated agents, read-only vs read/write tool boundaries, and `/swarm` roster integration. |
 | [docs/testing.md](docs/testing.md) | Tiered test framework reference, layer filters, dual-harness parity contract guide, and CI sharding. |
 
