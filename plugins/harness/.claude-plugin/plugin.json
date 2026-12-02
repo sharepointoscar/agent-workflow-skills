@@ -1,0 +1,50 @@
+{
+  "name": "harness",
+  "displayName": "Harness",
+  "version": "0.3.0",
+  "description": "Standing rules enforced by the system around the model, not by the model remembering them. First piece: every finished task leaves a change receipt that says how its result was produced.",
+  "author": {
+    "name": "DevOpsOscar",
+    "email": "me@devopsoscar.dev"
+  },
+  "mcpServers": {
+    "state": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/state.mjs"]
+    },
+    "check": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/check.mjs"]
+    },
+    "graph": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/graph.mjs"]
+    },
+    "lessons": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/runtime/run", "${CLAUDE_PLUGIN_ROOT}/servers/lessons.mjs"]
+    }
+  },
+  "commands": {
+    "receipt": {
+      "description": "Print the change receipt of the task on the current branch: how its result was produced. With --post, also post it to the task's GitHub issue.",
+      "argumentHint": "[issue number or branch] [--json] [--offline] [--post]",
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\n/bin/sh \"${CLAUDE_PLUGIN_ROOT}/runtime/run\" \"${CLAUDE_PLUGIN_ROOT}/scripts/show-receipt.mjs\" --args-stdin <<'HARNESS_RECEIPT_ARGS'\n$ARGUMENTS\nHARNESS_RECEIPT_ARGS\n\nThe middle line is what the user typed after the command. It is handed to the script as text so that the shell reads none of it: on a command line `#7` would be a comment. Leave that line exactly as it is, even when it is empty, do not move it onto the command line, and add nothing of your own to it. In particular, never add --post: it writes a comment on a GitHub issue, and only the user may ask for that, by typing it. If the command exits with an error, show the error as printed and stop."
+    },
+    "state": {
+      "description": "Show the recorded state of the task on the current branch, which the next session inherits when it starts: the current step, decisions, failures, artifacts and pending approvals. Agents: record them with the mcp__plugin_harness_state__record tool as they happen, when you start a new step, make a decision the next session must not undo, hit a failure it should know about, produce an artifact, or stop to wait for a person's approval.",
+      "argumentHint": "[show] [--json] [--offline]",
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\n/bin/sh \"${CLAUDE_PLUGIN_ROOT}/runtime/run\" \"${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs\" --args-stdin <<'HARNESS_STATE_ARGS'\n$ARGUMENTS\nHARNESS_STATE_ARGS\n\nThe middle line is what was given after the command: nothing or `show` for the record as a person reads it, `--json` for the file itself, `--offline` not to ask GitHub for the issue's title. It is handed to the script as text so that the shell reads none of it. Leave that line as it is, even when it is empty, and do not move it onto the command line. It must be one line: if what was given holds line breaks, put a space in place of each before you run the command. This command only shows the record: to add to it, call the mcp__plugin_harness_state__record tool. If the command exits with an error, show the error as printed and stop."
+    },
+    "check": {
+      "description": "Show the check of the task on the current branch: what \"done\" means for it (the test that must fail first and pass after, the suite, the files the diff may touch, the acceptance checks), whether a person agreed to it, the state the task is in, and what the transcripts show of it. Agents: declare the check with the mcp__plugin_harness_check__declare tool before the work.",
+      "argumentHint": "[show] [--json]",
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\n/bin/sh \"${CLAUDE_PLUGIN_ROOT}/runtime/run\" \"${CLAUDE_PLUGIN_ROOT}/scripts/check.mjs\" --args-stdin <<'HARNESS_CHECK_ARGS'\n$ARGUMENTS\nHARNESS_CHECK_ARGS\n\nThe middle line is what was given after the command: nothing or `show` for the check as a person reads it, `--json` for the check file and its result. It is handed to the script as text so that the shell reads none of it. Leave that line as it is, even when it is empty, and do not move it onto the command line. It must be one line: if what was given holds line breaks, put a space in place of each before you run the command. This command only shows the check. It is declared, agreed and verified through the tools of the plugin's check server, and agreeing is a person's to do at the approval prompt. If the command exits with an error, show the error as printed and stop."
+    },
+    "graph": {
+      "description": "Show the task graph of the work on the current branch: every task with its state (waiting, running, passed, needs review, failed, reopened), the files it owns, its label and the checks it requires, what it depends on, and which tasks can start now. Agents: an orchestrator declares the graph with the mcp__plugin_harness_graph__declare tool before the tasks start.",
+      "argumentHint": "[show] [--json]",
+      "content": "Run this command with the Bash tool, all three lines exactly as written, then show the user its output exactly as printed. Add nothing and summarise nothing.\n\n/bin/sh \"${CLAUDE_PLUGIN_ROOT}/runtime/run\" \"${CLAUDE_PLUGIN_ROOT}/scripts/graph.mjs\" --args-stdin <<'HARNESS_GRAPH_ARGS'\n$ARGUMENTS\nHARNESS_GRAPH_ARGS\n\nThe middle line is what was given after the command: nothing or `show` for the graph as a person reads it, `--json` for the graph file. It is handed to the script as text so that the shell reads none of it. Leave that line as it is, even when it is empty, and do not move it onto the command line. It must be one line: if what was given holds line breaks, put a space in place of each before you run the command. This command only shows the graph. It is declared and its tasks run through the tools of the plugin's graph server, and reopening a task that passed or closing the graph is a person's to do at the approval prompt. If the command exits with an error, show the error as printed and stop."
+    }
+  }
+}
