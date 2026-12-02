@@ -57,6 +57,7 @@ import { SHOW_TOOL, UnreadableCheck, checkPath, readCheck } from './check.mjs'
 import { lineFiledUnder } from './checkout.mjs'
 import { systemOwner } from './gates/root-settings.mjs'
 import { harnessHome, logError } from './home.mjs'
+import { antigravityEventOf, formatAntigravityOutput, isFromAntigravity } from './antigravity.mjs'
 import { readHookInput } from './hook.mjs'
 import { lockLine, lockProblem } from './lock.mjs'
 import { TOOL_PREFIX, UnreadableState, readState, renderContext, renderReminder, renderUnreadable, statePath, taskLabel } from './state.mjs'
@@ -226,12 +227,16 @@ function ticketFor(input) {
  */
 export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, release, startedAs = process.argv[1] } = {}) {
   let event = null
+  let fromAgy = false
+  let rawAgyEvent = null
   let systemMessage = null
   let additionalContext = null
   try {
     // A reader that goes away early must not turn into a crash.
     process.stdout.on('error', () => {})
     const input = readHookInput()
+    fromAgy = isFromAntigravity(input)
+    rawAgyEvent = antigravityEventOf(input)
     event = input.hook_event_name ?? null
     // First, so that the person is told even when the state cannot be read.
     if (event === 'SessionStart') systemMessage = lockLine(lockProblem({ pluginRoot: reachedRoot(startedAs), interpreter: process.execPath, dropIn, platform: process.platform, release }, { ownerOf, lstat }))
@@ -242,6 +247,14 @@ export function stateHook(dropIn, { ownerOf = systemOwner, lstat = lstatSync, re
     logError('state', error, { event })
   }
   const answer = { ...(systemMessage ? { systemMessage } : {}), ...(additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {}) }
+  if (fromAgy) {
+    try {
+      process.stdout.write(JSON.stringify(formatAntigravityOutput(answer, rawAgyEvent)))
+    } catch (error) {
+      logError('state', error, { event })
+    }
+    return
+  }
   if (Object.keys(answer).length === 0) return
   try {
     process.stdout.write(JSON.stringify(answer))

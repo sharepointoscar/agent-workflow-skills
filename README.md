@@ -128,9 +128,10 @@ node scripts/sync-antigravity.mjs
 What this sets up safely (without touching `~/.claude/`):
 - **10 native subagents** in `~/.gemini/config/plugins/core-agents/agents/` (usable via `/agents` and `invoke_subagent`, with read-only tool enforcement preserved).
 - **1 `/swarm` roster skill** (`core-agents-swarm`) so `/swarm` coordinators automatically know your 10 roles and boundaries.
+- **Deterministic governance harness** in `~/.gemini/config/plugins/harness/` (`hooks.json`, 4 MCP servers: `harness-state`/`check`/`graph`/`lessons`, and 4 command skills pointing directly to this repo—pass `--skip-harness` to omit).
 - **Zero-copy skills link** in `~/.gemini/config/skills.json` pointing straight at `plugins/devopsoscar/skills`.
 
-Pass `--dry-run` to preview before writing. To remove later, delete `~/.gemini/config/plugins/core-agents/`.
+Pass `--dry-run` to preview before writing. To remove later, delete `~/.gemini/config/plugins/core-agents/` and/or `~/.gemini/config/plugins/harness/`.
 
 ### Setting up Stitch (design-mockup only)
 

@@ -63,6 +63,7 @@ function parseArgs(argv) {
   const opts = {
     dryRun: false,
     skipSkillsJson: false,
+    skipHarness: false,
     repo: DEFAULT_REPO,
     target: DEFAULT_TARGET,
     help: false,
@@ -73,6 +74,8 @@ function parseArgs(argv) {
       opts.dryRun = true
     } else if (arg === '--skip-skills-json') {
       opts.skipSkillsJson = true
+    } else if (arg === '--skip-harness') {
+      opts.skipHarness = true
     } else if (arg === '-h' || arg === '--help') {
       opts.help = true
     } else if (arg === '--target') {
@@ -99,6 +102,7 @@ function usage() {
     '  --target <dir>      Antigravity config root (default: ~/.gemini/config)',
     '  --repo <dir>        Repository root (default: parent of scripts/)',
     '  --skip-skills-json  Do not update <target>/skills.json',
+    '  --skip-harness      Do not generate <target>/plugins/harness/',
     '  -h, --help          Show this help message',
   ].join('\n')
 }
@@ -168,8 +172,7 @@ function yamlQuote(str) {
   return JSON.stringify(String(str))
 }
 
-function resolveCanonicalSkillsPath(repoDir) {
-  const candidateInRepo = join(repoDir, 'plugins', 'devopsoscar', 'skills')
+function resolveCanonicalRepoPath(repoDir) {
   try {
     const commonDir = execFileSync(
       'git',
@@ -178,15 +181,125 @@ function resolveCanonicalSkillsPath(repoDir) {
     ).trim()
     if (commonDir.endsWith('/.git')) {
       const mainCheckout = dirname(commonDir)
-      const candidateInMain = join(mainCheckout, 'plugins', 'devopsoscar', 'skills')
-      if (existsSync(candidateInMain)) {
-        return candidateInMain
+      if (existsSync(join(mainCheckout, 'plugins'))) {
+        return mainCheckout
       }
     }
   } catch {
     // Non-git directory or git unavailable; fall back to repoDir.
   }
-  return candidateInRepo
+  return repoDir
+}
+
+function resolveCanonicalSkillsPath(repoDir) {
+  const canonical = resolveCanonicalRepoPath(repoDir)
+  const candidateInMain = join(canonical, 'plugins', 'devopsoscar', 'skills')
+  if (existsSync(candidateInMain)) return candidateInMain
+  return join(repoDir, 'plugins', 'devopsoscar', 'skills')
+}
+
+function buildAntigravityHarnessPlugin(repoDir) {
+  const canonicalRepo = resolveCanonicalRepoPath(repoDir)
+  const harnessRoot = existsSync(join(canonicalRepo, 'plugins', 'harness', 'hooks', 'gates.mjs'))
+    ? join(canonicalRepo, 'plugins', 'harness')
+    : join(repoDir, 'plugins', 'harness')
+  const manifestPath = join(repoDir, 'plugins', 'harness', '.claude-plugin', 'plugin.json')
+  if (!existsSync(manifestPath)) return null
+
+  const src = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const runner = join(harnessRoot, 'runtime', 'run')
+  const hookCmd = (file) => `/bin/sh ${JSON.stringify(runner)} ${JSON.stringify(join(harnessRoot, 'hooks', file))}`
+
+  const pluginJson = {
+    name: 'harness',
+    displayName: src.displayName || 'Harness',
+    version: src.version || '0.3.0',
+    description: src.description,
+  }
+
+  const hooksJson = {
+    'harness-governance': {
+      SessionStart: [
+        { type: 'command', command: hookCmd('state.mjs'), timeout: 10 },
+        { type: 'command', command: hookCmd('topics.mjs'), timeout: 10 },
+      ],
+      PreInvocation: [
+        { type: 'command', command: hookCmd('retry.mjs'), timeout: 30 },
+        { type: 'command', command: hookCmd('topics.mjs'), timeout: 30 },
+      ],
+      PreToolUse: [
+        { matcher: 'run_command', hooks: [{ type: 'command', command: hookCmd('rules-tool.mjs'), timeout: 30 }] },
+        { matcher: 'run_command|write_file|edit_file', hooks: [{ type: 'command', command: hookCmd('gates.mjs'), timeout: 30 }] },
+        { matcher: 'run_command', hooks: [{ type: 'command', command: hookCmd('retry.mjs'), timeout: 30 }] },
+        { matcher: 'invoke_subagent|.*harness.*state.*', hooks: [{ type: 'command', command: hookCmd('state.mjs'), timeout: 10 }] },
+        { matcher: 'run_command|write_file|edit_file|.*harness.*check.*', hooks: [{ type: 'command', command: hookCmd('check.mjs'), timeout: 30 }] },
+        { matcher: 'run_command|write_file|edit_file', hooks: [{ type: 'command', command: hookCmd('rounds.mjs'), timeout: 30 }] },
+        { matcher: 'run_command|write_file|edit_file|.*harness.*graph.*', hooks: [{ type: 'command', command: hookCmd('graph.mjs'), timeout: 30 }] },
+        { matcher: 'run_command|write_file|edit_file|.*harness.*lessons.*', hooks: [{ type: 'command', command: hookCmd('lessons.mjs'), timeout: 30 }] },
+        { matcher: '*', hooks: [{ type: 'command', command: hookCmd('topics.mjs'), timeout: 30 }] },
+      ],
+      PostToolUse: [
+        { matcher: 'run_command', hooks: [{ type: 'command', command: hookCmd('retry.mjs'), timeout: 30 }] },
+      ],
+      Stop: [
+        { type: 'command', command: hookCmd('receipt.mjs'), timeout: 30 },
+        { type: 'command', command: hookCmd('rules-stop.mjs'), timeout: 30 },
+        { type: 'command', command: hookCmd('check.mjs'), timeout: 30 },
+        { type: 'command', command: hookCmd('rounds.mjs'), timeout: 30 },
+      ],
+    },
+  }
+
+  const mcpConfig = {
+    mcpServers: {
+      'harness-state': { command: '/bin/sh', args: [runner, join(harnessRoot, 'servers', 'state.mjs')] },
+      'harness-check': { command: '/bin/sh', args: [runner, join(harnessRoot, 'servers', 'check.mjs')] },
+      'harness-graph': { command: '/bin/sh', args: [runner, join(harnessRoot, 'servers', 'graph.mjs')] },
+      'harness-lessons': { command: '/bin/sh', args: [runner, join(harnessRoot, 'servers', 'lessons.mjs')] },
+    },
+  }
+
+  const commandSkills = [
+    {
+      name: 'harness-receipt',
+      script: 'show-receipt.mjs',
+      description: 'Print the harness change receipt for the current branch or task.',
+    },
+    {
+      name: 'harness-state',
+      script: 'state.mjs',
+      description: 'Show the recorded harness state of the task on the current branch.',
+    },
+    {
+      name: 'harness-check',
+      script: 'check.mjs',
+      description: 'Show the declared harness proof-of-done check on the current branch.',
+    },
+    {
+      name: 'harness-graph',
+      script: 'graph.mjs',
+      description: 'Show the harness task graph for the current branch.',
+    },
+  ].map((item) => ({
+    name: item.name,
+    content: [
+      '---',
+      `name: ${item.name}`,
+      `description: ${yamlQuote(item.description)}`,
+      '---',
+      '',
+      `# ${item.name}`,
+      '',
+      'Run this exact command and show the output verbatim without summarizing:',
+      '',
+      '```bash',
+      `/bin/sh ${JSON.stringify(runner)} ${JSON.stringify(join(harnessRoot, 'scripts', item.script))}`,
+      '```',
+      '',
+    ].join('\n'),
+  }))
+
+  return { harnessRoot, pluginJson, hooksJson, mcpConfig, commandSkills }
 }
 
 function buildSwarmSkill(agents, pluginDir) {
@@ -231,7 +344,7 @@ function buildSwarmSkill(agents, pluginDir) {
   return lines.join('\n')
 }
 
-export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson = false }) {
+export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson = false, skipHarness = false }) {
   const srcPluginRoot = join(repo, 'plugins', 'core-agents')
   const srcManifestPath = join(srcPluginRoot, '.claude-plugin', 'plugin.json')
   const srcAgentsDir = join(srcPluginRoot, 'agents')
@@ -335,6 +448,9 @@ export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson =
     }
   }
 
+  const destHarnessDir = join(target, 'plugins', 'harness')
+  const harnessBundle = skipHarness ? null : buildAntigravityHarnessPlugin(repo)
+
   if (!dryRun) {
     rmSync(destPluginDir, { recursive: true, force: true })
     mkdirSync(destAgentsDir, { recursive: true })
@@ -349,6 +465,31 @@ export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson =
       writeFileSync(join(destAgentsDir, `${agent.name}.md`), agent.rendered, 'utf8')
     }
     writeFileSync(join(destSwarmSkillDir, 'SKILL.md'), swarmSkillContent, 'utf8')
+
+    if (harnessBundle) {
+      rmSync(destHarnessDir, { recursive: true, force: true })
+      mkdirSync(destHarnessDir, { recursive: true })
+      writeFileSync(
+        join(destHarnessDir, 'plugin.json'),
+        JSON.stringify(harnessBundle.pluginJson, null, 2) + '\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(destHarnessDir, 'hooks.json'),
+        JSON.stringify(harnessBundle.hooksJson, null, 2) + '\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(destHarnessDir, 'mcp_config.json'),
+        JSON.stringify(harnessBundle.mcpConfig, null, 2) + '\n',
+        'utf8',
+      )
+      for (const skill of harnessBundle.commandSkills) {
+        const sdir = join(destHarnessDir, 'skills', skill.name)
+        mkdirSync(sdir, { recursive: true })
+        writeFileSync(join(sdir, 'SKILL.md'), skill.content, 'utf8')
+      }
+    }
 
     if (nextSkillsConfig && skillsJsonAction !== 'unchanged') {
       mkdirSync(target, { recursive: true })
@@ -365,6 +506,9 @@ export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson =
     destPluginDir,
     agentNames: parsedAgents.map((a) => a.name),
     swarmSkillPath: join(destSwarmSkillDir, 'SKILL.md'),
+    harnessSynced: Boolean(harnessBundle),
+    destHarnessDir: harnessBundle ? destHarnessDir : null,
+    harnessRoot: harnessBundle?.harnessRoot ?? null,
     skillsJsonPath,
     skillsJsonAction,
     devopsoscarSkillsPath,
@@ -386,6 +530,9 @@ if (isDirectRun) {
     console.log(`${prefix} ${result.agentNames.length} core agents -> ${result.destPluginDir}`)
     console.log(`  Agents: ${result.agentNames.join(', ')}`)
     console.log(`  Swarm skill: ${result.swarmSkillPath}`)
+    if (result.harnessSynced) {
+      console.log(`  Harness plugin: ${result.destHarnessDir} (source: ${result.harnessRoot})`)
+    }
     console.log(
       `  skills.json: ${result.skillsJsonAction} (${result.skillsJsonPath} -> ${result.devopsoscarSkillsPath})`,
     )
