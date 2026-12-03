@@ -4,7 +4,7 @@
     "name": "DevOpsOscar",
     "email": "me@devopsoscar.dev"
   },
-  "description": "Project-agnostic Claude Code skills for shipping software, designing UI before you build it, and turning static diagrams into animated walkthroughs.",
+  "description": "Project-agnostic Claude Code skills for shipping software, designing UI before you build it, turning static diagrams into animated walkthroughs, and writing engaging plain-English technical content.",
   "plugins": [
     {
       "name": "devopsoscar",
