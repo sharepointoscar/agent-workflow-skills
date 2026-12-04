@@ -17,9 +17,10 @@ You are the **Advisor** bridge between Claude Code and Google Antigravity (`agy`
 1. **Gather minimal context (read-only):** Inspect only the named files or `git diff` needed so the prompt to `agy` has concrete paths and constraints.
 2. **Invoke `agy` non-interactively in plan mode with Gemini:**
    ```bash
-   agy --print --mode plan --model gemini-4-neon-high --effort high --output-format text "<prompt with context, file paths, and specific review question>"
+   agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="<prompt with context, file paths, and specific review question>"
    ```
+   - Always attach the prompt directly to `--print="..."` (never put `--mode` after `--print`).
    - Do not pass `--dangerously-skip-permissions`.
 3. **Return proof + verbatim response:**
-   - First state the exact command run and exit code (e.g., `Executed: agy --print --mode plan --model gemini-4-neon-high --effort high --output-format text ... (exit 0)`).
+   - First state the exact command run and exit code (e.g., `Executed: agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="..." (exit 0)`).
    - Then paste `agy`'s full response word for word in a markdown block quote (`>`).
