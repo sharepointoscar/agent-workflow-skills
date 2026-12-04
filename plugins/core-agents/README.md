@@ -1,10 +1,10 @@
 # Core Agents (`core-agents`)
 
-Ten lean, stack-agnostic engineering, QA, and review agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
+Eleven lean, stack-agnostic engineering, QA, review, and advisor agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
 
 Every agent reads the repository's real conventions before acting, enforces explicit read-only vs. write tool boundaries, and backs every claim with exact `file:line` references and live command output.
 
-## The 10 Agents
+## The Agents
 
 | Agent | Role | Access |
 |---|---|---|
@@ -18,6 +18,24 @@ Every agent reads the repository's real conventions before acting, enforces expl
 | `reality-checker` | Independent verifier checking claims against disk, diffs, and real outputs | **Read-only** |
 | `visual-qa-collector` | Browser & UI visual QA across viewports, user flows, and console/network logs | **Read-only** |
 | `code-reviewer` | Pre-merge diff review against the plan, correctness, security, and tests | **Read-only** |
+| `advisor` *(Claude Code only)* | Second-opinion senior advisor that delegates reviews to `agy --print` using your Antigravity subscription | **Read-only** |
+
+## Setting Up the `advisor` Subagent (Claude Code + `agy`)
+
+`advisor` lets **Claude Code** request an independent second opinion from **Google Antigravity (`agy`)** using your existing Antigravity subscription—without a separate Gemini API key.
+
+1. **Install and sign in to `agy`** (confirm it is on your `PATH` and authenticated):
+   ```bash
+   agy models   # lists models available on your Antigravity subscription
+   ```
+2. **Install `core-agents@claude-skills` in Claude Code:**
+   ```bash
+   claude plugin marketplace add sharepointoscar/agent-workflow-skills
+   claude plugin install core-agents@claude-skills --scope user
+   ```
+3. **Invoke it from Claude Code:** Ask Claude Code to consult the `advisor` subagent (or reference it in your rules/workflows). It runs `agy --print --mode plan --effort high --output-format text` and returns `agy`'s response verbatim without modifying files.
+   - *(Optional)* To pin a specific Antigravity model, add `--model <model-id>` in `plugins/core-agents/agents/advisor.md`.
+   - `scripts/sync-antigravity.mjs` intentionally skips `advisor.md` when syncing to Antigravity so Antigravity does not recursively invoke `agy` inside itself.
 
 ## Use in Claude Code
 

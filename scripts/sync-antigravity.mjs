@@ -38,6 +38,9 @@ const RESERVED_ANTIGRAVITY_NAMES = new Set([
   'review-agent',
 ])
 
+// Agents that bridge Claude Code into `agy` stay Claude-Code-only so Antigravity does not recursively invoke itself.
+const CLAUDE_ONLY_AGENTS = new Set(['advisor'])
+
 const CLAUDE_TO_AGY_TOOLS = new Map([
   ['Read', ['read_file']],
   ['Glob', ['read_file']],
@@ -366,7 +369,7 @@ export function syncAntigravity({ repo, target, dryRun = false, skipSkillsJson =
 
   const srcManifest = JSON.parse(readFileSync(srcManifestPath, 'utf8'))
   const agentFiles = readdirSync(srcAgentsDir)
-    .filter((f) => f.endsWith('.md'))
+    .filter((f) => f.endsWith('.md') && !CLAUDE_ONLY_AGENTS.has(f.slice(0, -3)))
     .sort()
 
   if (agentFiles.length === 0) {
