@@ -27,7 +27,7 @@ Every agent reads the repository's real conventions before acting, enforces expl
 ### 1. Verify `agy` is installed and signed in
 ```bash
 agy models   # confirms your Antigravity subscription and lists available models
-agy --print --mode plan --effort high --output-format text "Reply with OK"
+agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="Reply with OK"
 ```
 
 ### 2. Install (or update) `core-agents` in Claude Code
@@ -46,7 +46,7 @@ Use the core-agents:advisor subagent to review the security and IAM boundaries i
 ```text
 Have the advisor subagent evaluate docs/plan.md for edge cases before we start implementing.
 ```
-Under the hood, Claude Code spawns `advisor` (read-only: `Read, Glob, Grep, Bash`), which runs `agy --print --mode plan --effort high --output-format text ...` and returns `agy`'s feedback verbatim.
+Under the hood, Claude Code spawns `advisor` (read-only: `Read, Glob, Grep, Bash`), which runs `agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="..."` and returns `agy`'s feedback verbatim.
 
 ### 4. Optional: auto-consult rule + model pinning
 - **Always consult before risky changes:** Add this to your project or `~/.claude/CLAUDE.md`:
