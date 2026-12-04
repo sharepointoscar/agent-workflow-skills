@@ -47,14 +47,18 @@ Pick the dial level from the format (or the user's explicit preference) before d
 | **Level 2 — Conversational & Clever** | Blog posts, long-form articles, READMEs, tutorials, conference talks | Story-driven rhythm, relatable analogies, 1–3 earned puns or light winks that make the tech stickier. |
 | **Level 3 — Playful & Punchy** | LinkedIn/social posts, newsletters, community emails, release notes | Scroll-stopping hook, crisp pacing, warm banter and wordplay — still grounded in real engineering facts, never cringe. |
 
-## Workflow
+## Workflow (5-Step Authoring & Publication Lifecycle)
 
-### Step 1 — Lock the brief and ground the facts
+### Step 1 — Lock the brief, scaffold & ground the facts
 Before writing a single paragraph, confirm or extract:
 - **Audience** — who is reading (practitioners, architects, execs, newcomers)?
 - **Format & Humor Dial** — pick the matching playbook in [references/formats.md](./references/formats.md).
 - **One-sentence takeaway** — what should the reader remember or do differently after reading?
 - **Source of truth** — read the actual repo docs, code, announcements, or notes first. Never write from memory when primary files are in the workspace.
+- **Multi-project workspace layout** (when working in a content repo):
+  - `projects/<project-slug>/` — self-contained deliverables (`.md`, `.html`, `.docx`, `assets/`, and a titled project `README.md`).
+  - `tools/` — reusable, project-agnostic rendering/export scripts (e.g. `render-assets.py`, `build-docx.py`).
+  - `docs/` — **temporary staging** for fact-bases, launch matrices, and review tracking while the piece is in progress.
 
 ### Step 2 — Shape the story spine
 Sketch the arc before drafting long pieces:
@@ -66,12 +70,13 @@ Sketch the arc before drafting long pieces:
 
 If the structure is not settled yet on a long-form piece, confirm the outline and hook with the user before writing the full draft.
 
-### Step 3 — Draft in voice
+### Step 3 — Draft in voice & render assets
 - Read [references/formats.md](./references/formats.md) for the target format's structure, pacing, and length conventions.
 - Read [references/craft-and-humor.md](./references/craft-and-humor.md) for plain-English swaps, kindness rewrites, analogy tips, and earned-pun rules.
 - Keep paragraphs short (2–4 sentences). Vary sentence length: follow a meaty explanation with a short, crisp line that lets the idea breathe.
+- When producing multi-format deliverables (HTML, Word `.docx`, PNG previews, SVGs), run the repo's `tools/` scripts (or the starters in [examples/](./examples/)) so every output stays in sync.
 
-### Step 4 — Run the 6-Point Storyteller Edit Pass (mandatory)
+### Step 4 — Review loop & 6-Point Storyteller Edit Pass (mandatory)
 Before handing any draft to the user, audit every line against these six checks:
 
 1. **Cut the throat-clearing.** Delete generic warm-up openers (*"In today's rapidly evolving cloud landscape..."*) and start where the story actually begins.
@@ -81,6 +86,16 @@ Before handing any draft to the user, audit every line against these six checks:
 5. **Truth check.** Verify every technical claim, version, GA/preview label, command, and metric against the source material.
 6. **Takeaway check.** Can a busy reader skim only the title, headings, and final paragraph and still walk away with the core point?
 
+When reviewers leave feedback (e.g., Word comments or PR notes):
+1. Gather and summarize every feedback item and proposed edit before rewriting.
+2. Apply accepted edits to the source, re-render downstream formats (`.html`, `.docx`, `.png`), and reply clearly to each review thread.
+
+### Step 5 — Approve, publish & clean up
+Once the user confirms the publication is approved:
+1. **Verify self-containment** — confirm `projects/<project-slug>/` has a titled `README.md`, all final deliverables, and working relative links to `assets/`.
+2. **Clean up temporary `docs/` staging** — remove temporary research notes, fact-bases, and tracking files under `docs/` that are no longer needed post-approval, and scrub any dangling references in the root `README.md` or project `README.md`.
+3. **Commit the published state** — keep reusable scripts in `tools/` and leave the working tree clean.
+
 ## Anti-Patterns (Never Do These)
 
 - **Corporate buzzword soup:** *leverage, synergy, paradigm shift, robust, seamless, unlock, game-changing, delve, empower, tapestry.*
@@ -88,7 +103,9 @@ Before handing any draft to the user, audit every line against these six checks:
 - **Punching down:** mocking developers who still run older patterns, poking fun at beginners, or making light of active security incidents and outages.
 - **Analogy drift:** stretching a cute metaphor so far that it misleads the reader about how the system actually behaves. (Always note where an analogy stops.)
 
-## References
+## References & Examples
 
+- [README & Authoring Walkthrough](./README.md) — end-to-end 5-step lifecycle, multi-project repository layout, and tool usage.
 - [Format Playbooks](./references/formats.md) — structure, voice, and checklists for blog posts, LinkedIn/social, newsletters/emails, READMEs/docs/tutorials, executive briefs/architecture explainers, and talk abstracts/speaker notes.
 - [Craft, Kindness & Humor Guide](./references/craft-and-humor.md) — plain-English translation table, kindness rewrites, analogy toolkit, earned-pun rules, and cliché kill list.
+- [Sample Workflow & Starter Scripts](./examples/authoring-checklist.md) — 1-page authoring checklist, sample project README template, and reusable `render-assets.py` / `build-docx.py` scripts.

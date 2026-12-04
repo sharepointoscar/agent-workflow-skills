@@ -16,7 +16,7 @@ Three first-party, vendor-safe plugins ship in the `claude-skills` marketplace:
 
 | Plugin | What it provides | Docs |
 |---|---|---|
-| **`devopsoscar`** | 4 workflow skills: `ship` (idea → release), `design-mockup` (on-brand UI mockups before coding), `diagram-animator` (interactive animated architecture walkthroughs), and `tech-storyteller` (plain-English, kind, engaging technical writing across formats). | [Skills overview](#devopsoscar-skills) |
+| **`devopsoscar`** | 4 workflow skills: `ship` (idea → release), `design-mockup` (on-brand UI mockups before coding), `diagram-animator` (interactive animated architecture walkthroughs), and `tech-storyteller` (end-to-end plain-English technical authoring, review, and post-approval cleanup). | [Skills overview](#devopsoscar-skills) |
 | **`core-agents`** | 11 lean, stack-agnostic engineering, security, QA, docs, read-only review, and `agy`-backed `advisor` agents with explicit tool boundaries. | [plugins/core-agents/README.md](plugins/core-agents/README.md) |
 | **`harness`** | Deterministic hook-based governance for both Claude Code and Antigravity: receipts, approval gates, proof-of-done checks, task graphs, loop circuit breakers, prompt brief gates, and context budgets. | [plugins/harness/README.md](plugins/harness/README.md) |
 
@@ -27,7 +27,7 @@ Three first-party, vendor-safe plugins ship in the `claude-skills` marketplace:
 | **ship** | `"ship this fix"` or `/devopsoscar:ship` | Drives scope → issue → branch → TDD → PR → merge → release → verify, pausing at 5 human approval gates. | None |
 | **design-mockup** | `"mock up the settings screen"` or `/devopsoscar:design-mockup` | Reads your repo's real design tokens, generates mockups, inspects every screenshot, and presents a gallery before implementation. | [Stitch](https://stitch.withgoogle.com) MCP |
 | **diagram-animator** | `"animate this diagram"` or `/devopsoscar:diagram-animator` | Turns SVG, Mermaid, Graphviz, or PNG diagrams into a self-contained step-through HTML walkthrough with 5 built-in themes (`dark`, `light`, `midnight`, `nord`, `paper`) + GIF/MP4/PNG export — see [theme gallery & guide](plugins/devopsoscar/skills/diagram-animator/README.md). | `ffmpeg` for video export |
-| **tech-storyteller** | `"write this in plain English"` or `/devopsoscar:tech-storyteller` | Turns complex technical topics into plain-English, kind, engaging writing with adaptive humor across blogs, LinkedIn/social, newsletters, READMEs/docs, exec briefs, and talk notes. | None |
+| **tech-storyteller** | `"write this in plain English"` or `/devopsoscar:tech-storyteller` | End-to-end 5-step technical authoring workflow: stage facts in `docs/`, draft with adaptive humor across 6 formats, run review loops, render assets, and clean up `docs/` after approval — see [walkthrough & starter scripts](plugins/devopsoscar/skills/tech-storyteller/README.md). | None |
 
 <details>
 <summary>Preview: <code>diagram-animator</code> output</summary>
