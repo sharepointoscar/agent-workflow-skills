@@ -711,7 +711,7 @@
     <div class="eyebrow" id="s1-eye">Single Source of Truth</div>
     <h1 class="h1" id="s1-h1">One repo. <span class="accent-grad">Both AI harnesses.</span> Zero drift.</h1>
     <p class="subtitle" id="s1-sub">
-      Project-agnostic workflow skills and 10 curated engineering agents for
+      Project-agnostic workflow skills and 11 curated engineering agents for
       <strong style="color:#fff">Claude Code</strong> and <strong style="color:#fff">Google Antigravity (agy)</strong>.
     </p>
 
@@ -738,8 +738,8 @@
         <div class="node-title" style="font-size:28px;">agent-workflow-skills</div>
         <div class="node-path" style="font-size:14px; white-space:nowrap;">plugins/devopsoscar &nbsp;•&nbsp; plugins/core-agents &nbsp;•&nbsp; scripts/</div>
         <div style="margin-top:18px; display:flex; gap:10px; flex-wrap:wrap;">
-          <span class="badge blue">3 Workflow Skills</span>
-          <span class="badge emerald">10 Core Agents</span>
+          <span class="badge blue">4 Workflow Skills</span>
+          <span class="badge emerald">11 Core Agents</span>
           <span class="badge violet">Zero-Drift Sync</span>
         </div>
       </div>
@@ -769,7 +769,7 @@
       <div class="card s2-card" id="s2-left">
         <div class="s2-card-head">
           <div class="s2-card-title">devopsoscar</div>
-          <span class="badge blue">3 Workflow Skills</span>
+          <span class="badge blue">4 Workflow Skills</span>
         </div>
         <div class="skill-row" id="s2-sk1">
           <div class="skill-name">/devopsoscar:ship</div>
@@ -783,12 +783,16 @@
           <div class="skill-name">/devopsoscar:diagram-animator</div>
           <div class="skill-desc">Turns static architecture diagrams into narrated step-through HTML, GIF &amp; MP4.</div>
         </div>
+        <div class="skill-row" id="s2-sk4">
+          <div class="skill-name">/devopsoscar:tech-storyteller</div>
+          <div class="skill-desc">Plain-English, kind, engaging technical writing with adaptive humor across 6 formats.</div>
+        </div>
       </div>
 
       <div class="card s2-card" id="s2-right">
         <div class="s2-card-head">
           <div class="s2-card-title">core-agents</div>
-          <span class="badge emerald">10 Curated Agents</span>
+          <span class="badge emerald">11 Curated Agents</span>
         </div>
 
         <div>
@@ -805,11 +809,12 @@
         </div>
 
         <div>
-          <div class="agent-group-label" style="color:#6ee7b7;">3 Read-Only Verification Gates (Never Mutate Code)</div>
+          <div class="agent-group-label" style="color:#6ee7b7;">4 Read-Only Verification &amp; Advisor Gates (Never Mutate Code)</div>
           <div class="agent-grid three" id="s2-readonly">
             <div class="agent-chip ro"><div class="agent-chip-name">code-reviewer</div><div class="agent-chip-sub">Plan &amp; diff audit with file:line citations</div></div>
             <div class="agent-chip ro"><div class="agent-chip-name">reality-checker</div><div class="agent-chip-sub">Stops premature approvals with live proof</div></div>
             <div class="agent-chip ro"><div class="agent-chip-name">visual-qa-collector</div><div class="agent-chip-sub">Real browser viewports, flows &amp; console</div></div>
+            <div class="agent-chip ro" style="grid-column: span 3;"><div class="agent-chip-name">advisor (Claude Code &rarr; agy)</div><div class="agent-chip-sub">Second-opinion senior reviews via your Antigravity subscription (<code>agy --print</code>)</div></div>
           </div>
         </div>
       </div>
@@ -843,7 +848,7 @@
 
           <div id="s3-l3" style="opacity:0;"><span class="t-prompt">$</span><span id="s3-cmd3"></span><span class="cursor" id="s3-cur3"></span></div>
           <div id="s3-o3" class="t-ok" style="opacity:0;">✔ Installed plugin: core-agents@claude-skills (scope: user)</div>
-          <div id="s3-o4" class="t-dim" style="opacity:0; margin-top:10px;">Provides: 3 workflow skills • 10 core-agents:* personas</div>
+          <div id="s3-o4" class="t-dim" style="opacity:0; margin-top:10px;">Provides: 4 workflow skills • 11 core-agents:* personas (incl. agy advisor)</div>
         </div>
       </div>
 
@@ -853,7 +858,7 @@
           <div style="font-size:28px; font-weight:700; margin-top:16px; letter-spacing:-0.02em;">Why marketplace install?</div>
           <div class="check-list">
             <div class="check-item" id="s3-c1"><span class="check-icon">✓</span><span><strong>User scope:</strong> Available automatically in every repo on your machine.</span></div>
-            <div class="check-item" id="s3-c2"><span class="check-icon">✓</span><span><strong>Zero drift:</strong> Never copy loose files into <code>~/.claude/agents/</code>.</span></div>
+            <div class="check-item" id="s3-c2"><span class="check-icon">✓</span><span><strong>agy Advisor:</strong> Claude Code delegates second opinions to <code>agy --print</code>.</span></div>
             <div class="check-item" id="s3-c3"><span class="check-icon">✓</span><span><strong>Vendor-safe:</strong> Upstream re-vendoring never touches <code>devopsoscar</code> or <code>core-agents</code>.</span></div>
           </div>
         </div>
@@ -1043,7 +1048,7 @@
   const DURATION = 52.0;
   const SCENES = [
     { id: 'scene-1', label: '01 / Single Source of Truth', start: 0.0,  end: 8.2 },
-    { id: 'scene-2', label: '02 / Skills & 10 Core Agents', start: 8.2,  end: 17.5 },
+    { id: 'scene-2', label: '02 / Skills & 11 Core Agents', start: 8.2,  end: 17.5 },
     { id: 'scene-3', label: '03 / Install in Claude Code', start: 17.5, end: 26.8 },
     { id: 'scene-4', label: '04 / Sync to Antigravity',    start: 26.8, end: 36.2 },
     { id: 'scene-5', label: '05 / Guardrailed Workflow',   start: 36.2, end: 45.4 },
@@ -1158,6 +1163,7 @@
       setReveal($('s2-sk1'), prog(lt, 1.45, 0.5), 14, 0.99);
       setReveal($('s2-sk2'), prog(lt, 1.85, 0.5), 14, 0.99);
       setReveal($('s2-sk3'), prog(lt, 2.25, 0.5), 14, 0.99);
+      setReveal($('s2-sk4'), prog(lt, 2.55, 0.5), 14, 0.99);
 
       Array.from($('s2-builders').children).forEach((el, i) => {
         setReveal(el, prog(lt, 1.7 + i * 0.22, 0.48), 14, 0.98);

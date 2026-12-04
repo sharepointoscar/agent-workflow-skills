@@ -13,7 +13,7 @@
     {
       "name": "core-agents",
       "source": "./plugins/core-agents",
-      "description": "Ten concise, stack-agnostic engineering, security, documentation, QA, and code-review agents with explicit read-only vs. write tool boundaries and evidence-first output contracts.",
+      "description": "Eleven concise, stack-agnostic engineering, security, documentation, QA, code-review, and agy-backed advisor agents with explicit read-only vs. write tool boundaries and evidence-first output contracts.",
       "category": "agents"
     },
     {

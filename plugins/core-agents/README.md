@@ -1,10 +1,10 @@
 # Core Agents (`core-agents`)
 
-Ten lean, stack-agnostic engineering, QA, and review agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
+Eleven lean, stack-agnostic engineering, QA, review, and advisor agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
 
 Every agent reads the repository's real conventions before acting, enforces explicit read-only vs. write tool boundaries, and backs every claim with exact `file:line` references and live command output.
 
-## The 10 Agents
+## The Agents
 
 | Agent | Role | Access |
 |---|---|---|
@@ -18,6 +18,43 @@ Every agent reads the repository's real conventions before acting, enforces expl
 | `reality-checker` | Independent verifier checking claims against disk, diffs, and real outputs | **Read-only** |
 | `visual-qa-collector` | Browser & UI visual QA across viewports, user flows, and console/network logs | **Read-only** |
 | `code-reviewer` | Pre-merge diff review against the plan, correctness, security, and tests | **Read-only** |
+| `advisor` *(Claude Code only)* | Second-opinion senior advisor that delegates reviews to `agy --print` using your Antigravity subscription | **Read-only** |
+
+## Setting Up the `advisor` Subagent (Claude Code + `agy`)
+
+`advisor` lets **Claude Code** request an independent second opinion from **Google Antigravity (`agy`)** using your existing Antigravity subscription—without a separate Gemini API key.
+
+### 1. Verify `agy` is installed and signed in
+```bash
+agy models   # confirms your Antigravity subscription and lists available models
+agy --print --mode plan --effort high --output-format text "Reply with OK"
+```
+
+### 2. Install (or update) `core-agents` in Claude Code
+```bash
+claude plugin marketplace add sharepointoscar/agent-workflow-skills
+claude plugin install core-agents@claude-skills --scope user
+# Or test from a local checkout without installing:
+claude --plugin-dir ./plugins/core-agents
+```
+
+### 3. Call it from Claude Code
+Ask Claude Code directly in chat (plain English or by subagent name):
+```text
+Use the core-agents:advisor subagent to review the security and IAM boundaries in my current git diff.
+```
+```text
+Have the advisor subagent evaluate docs/plan.md for edge cases before we start implementing.
+```
+Under the hood, Claude Code spawns `advisor` (read-only: `Read, Glob, Grep, Bash`), which runs `agy --print --mode plan --effort high --output-format text ...` and returns `agy`'s feedback verbatim.
+
+### 4. Optional: auto-consult rule + model pinning
+- **Always consult before risky changes:** Add this to your project or `~/.claude/CLAUDE.md`:
+  ```markdown
+  Before finalizing non-trivial architecture or security changes, consult the `core-agents:advisor` subagent and share its feedback verbatim.
+  ```
+- **Pin a specific Antigravity model:** Add `--model <model-id>` (from `agy models`) in `plugins/core-agents/agents/advisor.md`.
+- **Why it is Claude-Code-only:** `scripts/sync-antigravity.mjs` intentionally skips `advisor.md` when syncing to Antigravity so Antigravity does not recursively invoke `agy` inside itself.
 
 ## Use in Claude Code
 

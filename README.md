@@ -17,7 +17,7 @@ Three first-party, vendor-safe plugins ship in the `claude-skills` marketplace:
 | Plugin | What it provides | Docs |
 |---|---|---|
 | **`devopsoscar`** | 4 workflow skills: `ship` (idea → release), `design-mockup` (on-brand UI mockups before coding), `diagram-animator` (interactive animated architecture walkthroughs), and `tech-storyteller` (plain-English, kind, engaging technical writing across formats). | [Skills overview](#devopsoscar-skills) |
-| **`core-agents`** | 10 lean, stack-agnostic engineering, security, QA, docs, and read-only review agents with explicit tool boundaries. | [plugins/core-agents/README.md](plugins/core-agents/README.md) |
+| **`core-agents`** | 11 lean, stack-agnostic engineering, security, QA, docs, read-only review, and `agy`-backed `advisor` agents with explicit tool boundaries. | [plugins/core-agents/README.md](plugins/core-agents/README.md) |
 | **`harness`** | Deterministic hook-based governance for both Claude Code and Antigravity: receipts, approval gates, proof-of-done checks, task graphs, loop circuit breakers, prompt brief gates, and context budgets. | [plugins/harness/README.md](plugins/harness/README.md) |
 
 ### `devopsoscar` skills
@@ -125,7 +125,7 @@ Every PR and push to `main` runs the fast/parity gates and a 4-shard full regres
 |---|---|
 | [plugins/harness/README.md](plugins/harness/README.md) | Quick-start install, 2-minute hands-on demo project walkthrough, and everyday harness commands. |
 | [plugins/harness/REFERENCE.md](plugins/harness/REFERENCE.md) | Complete harness technical specification: locking under `root`, receipts, approval gates, proof-of-done checks, task graphs, repair rounds, retries, lessons, and topic rules. |
-| [plugins/core-agents/README.md](plugins/core-agents/README.md) | All 10 curated agents, read-only vs read/write tool boundaries, and `/swarm` roster integration. |
+| [plugins/core-agents/README.md](plugins/core-agents/README.md) | All 11 curated agents, read-only vs read/write tool boundaries, `agy`-backed `advisor` setup for Claude Code, and `/swarm` roster integration. |
 | [plugins/devopsoscar/skills/diagram-animator/README.md](plugins/devopsoscar/skills/diagram-animator/README.md) | `diagram-animator` CLI guide, 5 built-in theme previews (`dark`, `light`, `midnight`, `nord`, `paper`), and custom theming. |
 | [docs/testing.md](docs/testing.md) | Tiered test framework reference, layer filters, dual-harness parity contract guide, and CI sharding. |
 

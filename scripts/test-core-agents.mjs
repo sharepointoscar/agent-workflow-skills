@@ -10,6 +10,7 @@ import { parseFrontmatter, syncAntigravity } from './sync-antigravity.mjs'
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const EXPECTED_AGENTS = [
+  'advisor',
   'api-tester',
   'backend-architect',
   'code-reviewer',
@@ -22,7 +23,10 @@ const EXPECTED_AGENTS = [
   'visual-qa-collector',
 ]
 
+const ANTIGRAVITY_SYNCED_AGENTS = EXPECTED_AGENTS.filter((n) => n !== 'advisor')
+
 const READ_ONLY_AGENTS = new Set([
+  'advisor',
   'code-reviewer',
   'reality-checker',
   'visual-qa-collector',
@@ -123,7 +127,7 @@ test('sync-antigravity dry-run writes nothing and real run generates valid plugi
     ])
     assert.equal(agyManifest.name, 'core-agents')
 
-    for (const name of EXPECTED_AGENTS) {
+    for (const name of ANTIGRAVITY_SYNCED_AGENTS) {
       const agyAgentPath = join(tmpTarget, 'plugins', 'core-agents', 'agents', `${name}.md`)
       const raw = readFileSync(agyAgentPath, 'utf8')
       const { meta } = parseFrontmatter(raw, agyAgentPath)
@@ -142,13 +146,19 @@ test('sync-antigravity dry-run writes nothing and real run generates valid plugi
       }
     }
 
+    assert.equal(
+      existsSync(join(tmpTarget, 'plugins', 'core-agents', 'agents', 'advisor.md')),
+      false,
+      'Claude-only advisor agent must not be synced to Antigravity',
+    )
+
     const swarmSkill = readFileSync(
       join(tmpTarget, 'plugins', 'core-agents', 'skills', 'core-agents-swarm', 'SKILL.md'),
       'utf8',
     )
     const { meta: swarmMeta } = parseFrontmatter(swarmSkill, 'SKILL.md')
     assert.equal(swarmMeta.name, 'core-agents-swarm')
-    for (const name of EXPECTED_AGENTS) {
+    for (const name of ANTIGRAVITY_SYNCED_AGENTS) {
       assert.ok(swarmSkill.includes(`\`${name}\``), `swarm skill missing ${name}`)
     }
 
