@@ -39,19 +39,20 @@ claude --plugin-dir ./plugins/core-agents
 ```
 
 ### 3. Call it from Claude Code
-Ask Claude Code directly in chat (plain English or by subagent name):
+> **Important:** Subagents (`agents/*.md`) do not register `/slash` commands (you'll see it under `/agents`, not `/core-agents:advisor`). Always name **`core-agents:advisor`** explicitly so Claude Code spawns the `Agent` subagent instead of its built-in `Advisor` tool.
+
 ```text
-Use the core-agents:advisor subagent to review the security and IAM boundaries in my current git diff.
+Use the core-agents:advisor subagent (via Agent, not the built-in Advisor tool) to review the security and IAM boundaries in my current git diff.
 ```
 ```text
-Have the advisor subagent evaluate docs/plan.md for edge cases before we start implementing.
+@agent-core-agents:advisor evaluate docs/plan.md for edge cases before we start implementing.
 ```
-Under the hood, Claude Code spawns `advisor` (read-only: `Read, Glob, Grep, Bash`), which runs `agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="..."` and returns `agy`'s feedback verbatim.
+Under the hood, Claude Code spawns `core-agents:advisor` (read-only: `Read, Glob, Grep, Bash`), which runs `agy --mode plan --model gemini-4-neon-high --effort high --output-format text --print="..."` and returns `agy`'s feedback verbatim. *(Tip: keep your working tree clean before calling it if the harness `uncommitted-files` stop hook is active.)*
 
 ### 4. Optional: auto-consult rule + model pinning
 - **Always consult before risky changes:** Add this to your project or `~/.claude/CLAUDE.md`:
   ```markdown
-  Before finalizing non-trivial architecture or security changes, consult the `core-agents:advisor` subagent and share its feedback verbatim.
+  Before finalizing non-trivial architecture or security changes, spawn the `core-agents:advisor` subagent (via Agent, not the built-in Advisor tool) and share its feedback verbatim.
   ```
 - **Pin a specific Antigravity model:** Add `--model <model-id>` (from `agy models`) in `plugins/core-agents/agents/advisor.md`.
 - **Why it is Claude-Code-only:** `scripts/sync-antigravity.mjs` intentionally skips `advisor.md` when syncing to Antigravity so Antigravity does not recursively invoke `agy` inside itself.
