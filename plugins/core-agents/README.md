@@ -1,6 +1,6 @@
 # Core Agents (`core-agents`)
 
-Eleven lean, stack-agnostic engineering, QA, review, and advisor agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
+Twelve lean, stack-agnostic engineering, QA, review, and advisor agents designed as a single source of truth for **Claude Code** and **Google Antigravity (`agy`)**.
 
 Every agent reads the repository's real conventions before acting, enforces explicit read-only vs. write tool boundaries, and backs every claim with exact `file:line` references and live command output.
 
@@ -15,6 +15,7 @@ Every agent reads the repository's real conventions before acting, enforces expl
 | `security-engineer` | Threat modeling (STRIDE), secure review, and least-privilege hardening | Audit default / Scoped Write |
 | `technical-writer` | Concise READMEs, API docs, and runbooks verified directly against code | Read / Write |
 | `api-tester` | Functional contracts, authN/authZ negative tests, boundary inputs, concurrency | Read / Write (playbook-aware) |
+| `test-engineer` | Lean, feature-aligned Unit (pure logic), real-DB/real-API Integration, and E2E suites; anti-bloat QA | Read / Write |
 | `reality-checker` | Independent verifier checking claims against disk, diffs, and real outputs | **Read-only** |
 | `visual-qa-collector` | Browser & UI visual QA across viewports, user flows, and console/network logs | **Read-only** |
 | `code-reviewer` | Pre-merge diff review against the plan, correctness, security, and tests | **Read-only** |
@@ -81,8 +82,8 @@ node scripts/sync-antigravity.mjs
 ```
 
 What this does (safely and idempotently, without touching `~/.claude/`):
-1. Generates a single reversible plugin at `~/.gemini/config/plugins/core-agents/` containing all 10 agents with native Antigravity tool mappings (`subagent: true`, `mainAgent: false`) — usable via `/agents` and `invoke_subagent`.
-2. Generates a `core-agents-swarm` skill inside that plugin so `/swarm` coordinators automatically know your 10 roles, tool boundaries, and persona paths.
+1. Generates a single reversible plugin at `~/.gemini/config/plugins/core-agents/` containing all 11 agents with native Antigravity tool mappings (`subagent: true`, `mainAgent: false`) — usable via `/agents` and `invoke_subagent`.
+2. Generates a `core-agents-swarm` skill inside that plugin so `/swarm` coordinators automatically know your 11 roles, tool boundaries, and persona paths.
 3. Updates `~/.gemini/config/skills.json` to point directly at `plugins/devopsoscar/skills` (zero file copies).
 
 Preview changes without writing anything:

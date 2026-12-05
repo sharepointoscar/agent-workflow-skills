@@ -104,6 +104,9 @@ Red → green → refactor.
 - Tests run against the project's **TEST env, never the real-data/dev env.**
 - Exercise **real code paths / the real API** — no mocks of the thing under test, no ad-hoc scripts
   to fabricate data, no storage shortcuts. Create test subjects through the real API.
+- Follow the **`lean-testing`** skill (and optionally delegate authoring/audit to **`test-engineer`**):
+  name tests strictly by official feature/capability (never issue/phase numbers), test exported pure
+  logic with Unit tests (zero mocks), test DB & API calls against the real test database and real HTTP API.
 - Schema changes go through the project's schema tool (e.g. `db:push`) — **NEVER hand-written DDL.**
 - Update docs during implementation, not after.
 
