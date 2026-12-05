@@ -20,6 +20,7 @@ const EXPECTED_AGENTS = [
   'security-engineer',
   'senior-developer',
   'technical-writer',
+  'test-engineer',
   'visual-qa-collector',
 ]
 
@@ -55,7 +56,7 @@ test('marketplace registers core-agents and vendor-collection filter preserves i
   assert.equal(entry.name.startsWith('skills-'), false, 'must not start with skills-')
 })
 
-test('core-agents plugin manifest and all 10 agents are valid, lean, and clean', () => {
+test('core-agents plugin manifest and all agents are valid, lean, and clean', () => {
   const manifest = JSON.parse(
     readFileSync(join(REPO, 'plugins', 'core-agents', '.claude-plugin', 'plugin.json'), 'utf8'),
   )
@@ -101,7 +102,7 @@ test('sync-antigravity dry-run writes nothing and real run generates valid plugi
   const tmpTarget = mkdtempSync(join(tmpdir(), 'agy-sync-test-'))
   try {
     const dry = syncAntigravity({ repo: REPO, target: tmpTarget, dryRun: true })
-    assert.equal(dry.agentNames.length, 10)
+    assert.equal(dry.agentNames.length, ANTIGRAVITY_SYNCED_AGENTS.length)
     assert.equal(existsSync(join(tmpTarget, 'plugins', 'core-agents')), false)
     assert.equal(existsSync(join(tmpTarget, 'skills.json')), false)
 
