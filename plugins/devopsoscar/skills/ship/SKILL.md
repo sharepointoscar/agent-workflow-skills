@@ -111,14 +111,30 @@ Red → green → refactor.
 Every project gate green: typecheck + unit + e2e + build (+ version-mirror / lockfile parity if the
 project has them). THEN the user's **manual UAT passes** — code shipped ≠ validated. Only then proceed.
 
-### 8 · Push + 9 · PR  ⟨STOP 3: pre-merge⟩
+### 8 · Pre-Ship Production Risk Audit, Push & 9 · PR  ⟨STOP 3: pre-merge⟩
 
-**Before you merge, answer two questions out loud:**
-1. **Does this diff change the schema definition?** If yes → a production migration is part of shipping
-   it (10a). Plan it now; do not discover it after the deploy 500s.
-2. **Are there un-run migrations already pending from an EARLIER merge?** If deploys have been failing,
-   un-run migrations pile up invisibly — and *your* merge, by fixing the pipeline, is what ships that
-   code onto the old schema and takes prod down. Check before you unblock a broken deploy.
+**Before pushing/merging anything that will reach production, run a Pre-Ship Production Risk Audit**
+across the full diff of every affected repository and summarize any potential breakage risks for the
+user in plain English — **plus a brief, ordered zero-downtime deployment plan**:
+
+1. **Schema & migration order:** Does this diff change the schema definition? Are there un-run
+   migrations already pending from an earlier stalled deploy? If yes → plan the migration now (10a),
+   using additive migrate-before-deploy so live instances never query missing columns during rollout.
+2. **Cross-service deploy order:** If the change spans sibling services (webhooks, queues, shared
+   contracts), state which service must deploy and be verified healthy first.
+3. **Backward compatibility with shipped clients:** Will already-installed desktop, mobile, or CLI
+   clients keep working safely until a new client release ships? Explicitly flag any server-triggered
+   action that requires a newer client version.
+4. **Safe, quiet Production defaults:** Do new background jobs, schedulers, webhooks, or alerts start
+   off/quiet (or at safe intervals) until explicitly enabled/configured so Production isn't spammed
+   on day one?
+5. **Authorization & role/tenant boundaries:** Verify admin-only or operator-only features are
+   enforced server-side (not just hidden in UI) and can never target regular users' accounts, data,
+   or devices.
+6. **Concurrency & state-machine races:** Check whether fast failures, retries, or out-of-order
+   events can overwrite finalized records or leave jobs stuck in an intermediate state.
+
+Resolve any risk found above before merging, then get explicit approval on the brief deployment plan.
 
 **Commit in logical, atomic commits grouped by concern** — e.g. core logic/API, UI, tests,
 docs+version — never one squashed blob. Each commit builds and tells one part of the story; the
@@ -288,6 +304,10 @@ time tells the user their users have it when they demonstrably don't.
 - Nothing merges or releases until tests are green AND the user's manual validation passes.
 - New env vars → enumerate them for the user to add via their platform's UI (envs are often
   full-replacement).
+- **Always run a Pre-Ship Production Risk Audit before merging/deploying.** Audit schema/migration
+  order, cross-service deploy order, backward compatibility with already-shipped clients, quiet/safe
+  Production defaults, server-side authorization boundaries, and state-machine races — and present a
+  brief ordered deployment plan for explicit approval before touching prod.
 - **Never touch production outside this process.**
 - Present options for architecture/UX; the user decides.
 
