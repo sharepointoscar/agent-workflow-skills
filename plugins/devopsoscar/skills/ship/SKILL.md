@@ -105,11 +105,11 @@ Red → green → refactor.
 - Exercise **real code paths / the real API** — no mocks of the thing under test, no ad-hoc scripts
   to fabricate data, no storage shortcuts. Create test subjects through the real API.
 - Schema changes go through the project's schema tool (e.g. `db:push`) — **NEVER hand-written DDL.**
-- Update docs during implementation, not after.
+- **Update in-app docs & Operator Guide during implementation, not after:** if the project has an in-app Operator Guide, Admin Help Drawer, or User Help Panel (e.g. `?` drawer), update the relevant topics and reference tables whenever you add or change a user-facing or operator-facing feature, flag, plan, or workflow.
 
 ### 7 · Green gate  ⟨STOP 2: pre-PR⟩
 Every project gate green: typecheck + unit + e2e + build (+ version-mirror / lockfile parity if the
-project has them). THEN the user's **manual UAT passes** — code shipped ≠ validated. Only then proceed.
+project has them) + **in-app Operator Guide / Help documentation verified in sync with the changes**. THEN the user's **manual UAT passes** — code shipped ≠ validated. Only then proceed.
 
 ### 8 · Pre-Ship Production Risk Audit, Push & 9 · PR  ⟨STOP 3: pre-merge⟩
 
@@ -301,7 +301,7 @@ time tells the user their users have it when they demonstrably don't.
 - Version bump = mirror ALL package files (incl. lockfile) in the same commit; confirm CI's install step
   is satisfied before merge.
 - PRs / issues / release notes in **plain English**; no code identifiers in the headlines.
-- Nothing merges or releases until tests are green AND the user's manual validation passes.
+- Nothing merges or releases until tests are green, any project in-app Operator Guide / Help drawer is updated for new or changed behavior, AND the user's manual validation passes.
 - New env vars → enumerate them for the user to add via their platform's UI (envs are often
   full-replacement).
 - **Always run a Pre-Ship Production Risk Audit before merging/deploying.** Audit schema/migration
