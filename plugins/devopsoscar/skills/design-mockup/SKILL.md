@@ -70,8 +70,11 @@ change) or `generate_variants` (explore alternatives), not a blind re-generate.
 
 - Build a single **review gallery** (a self-contained HTML Artifact with the screenshots embedded as
   data URIs, annotated with each screen's role in the flow) so the user reviews everything in one place.
+- **Always open the HTML review gallery directly in the user's browser** (`xdg-open <path>` on Linux,
+  `open <path>` on macOS) automatically as soon as it is generated—never just print a file path and
+  make the user open it manually.
 - Also give the **Stitch project link** (`https://stitch.withgoogle.com/projects/<projectId>`) as the
-  editable storyboard.
+  editable storyboard (when Stitch MCP is used).
 - These are **mockups, not implementation.** Get the user's approval / edits before any code is written.
   On approval, hand off to implementation (or the project's ship/build flow). Never present a mockup as
   a shipped feature.
