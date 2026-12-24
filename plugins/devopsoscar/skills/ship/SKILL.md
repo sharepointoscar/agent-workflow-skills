@@ -224,8 +224,10 @@ reached anyone.
 If the change only touched continuously-deployed artifacts, verify the deploy and you're done.
 
 ### 11 · Release  ⟨STOP 4: pre-release — approval to CUT the release, not to publish it⟩
-Releases are typically **batched, not per-merge** (signed builds / notarization are expensive) — cut
-one when the user is ready and has validated.
+When a merged change touches a packaged client app (desktop, mobile, CLI) or shared code it
+consumes, **cutting, building, and publishing the release is mandatory** (never stop at merge).
+- **Versioning convention:** Use **Major (`X.0.0`)** for major public releases, and **Minor
+  (`X.Y.0`)** (or patch when appropriate) for small incremental changes, fixes, and UX updates.
 - Bump version per project rules — **mirror ALL package files, including the lockfile,** in one commit;
   tag == versions. Verify the CI install (`npm ci`, etc.) is satisfied first.
 - **Release notes in plain English** — what's new / what's fixed, product-level, so a user (or the user
