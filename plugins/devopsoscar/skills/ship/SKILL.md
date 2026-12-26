@@ -96,6 +96,13 @@ Create the issue: **plain-English description + capabilities first**, THEN the s
 changes/files, acceptance criteria, and testing. Out-of-scope discoveries → **spin-off issues**,
 never scope creep.
 
+**Multi-repository / multi-microservice rule (mandatory):** When a feature or fix spans multiple
+repositories or microservices, **every affected repository MUST have its own dedicated, detailed
+GitHub Issue** before creating a branch or writing code in that repository. Each repo's issue must
+include the plain-English feature description and end-user capabilities, that repository's specific
+scope/contracts/files, acceptance criteria, testing plan, and cross-links to all sibling repository
+issues — never track work in one repository solely inside another repository's issue.
+
 ### 5 · Feature branch
 Branch from the default branch (`feature/<name>` or `fix/<name>`). **NEVER work on the default branch.**
 
@@ -284,6 +291,10 @@ time tells the user their users have it when they demonstrably don't.
 ## Universal guardrails (enforced every run)
 
 - Never work on the default branch; branch first.
+- **One detailed GitHub Issue per affected repository on multi-service work.** Before branching or
+  writing code in any repository participating in a multi-microservice change, create a dedicated,
+  detailed, cross-linked GitHub Issue in *that* repository (plain-English feature description,
+  repo-specific scope/contracts, acceptance criteria, and test plan).
 - **Merged ≠ shipped for a versioned distributable.** If the diff touched one (or shared code it
   consumes), a release is REQUIRED — never close out at merge. The merge and the release are ONE
   task: the moment such a PR merges, the NEXT action is the version bump + tag, not a status report.
