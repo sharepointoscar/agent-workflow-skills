@@ -116,7 +116,11 @@ Red → green → refactor.
 
 ### 7 · Green gate  ⟨STOP 2: pre-PR⟩
 Every project gate green: typecheck + unit + e2e + build (+ version-mirror / lockfile parity if the
-project has them) + **in-app Operator Guide / Help documentation verified in sync with the changes**. THEN the user's **manual UAT passes** — code shipped ≠ validated. Only then proceed.
+project has them) + **release-mode build parity** (if CI/packaging enables any release-only transform
+such as bytecode, minification, ASAR, fuses, or Hermes/OTA, an automated test must exercise core
+end-user behavior against the actual release-compiled artifact — never rely on dev-mode tests alone)
++ **in-app Operator Guide / Help documentation verified in sync with the changes**. THEN the user's
+**manual UAT passes** — code shipped ≠ validated. Only then proceed.
 
 ### 8 · Pre-Ship Production Risk Audit, Push & 9 · PR  ⟨STOP 3: pre-merge⟩
 
@@ -140,6 +144,11 @@ user in plain English — **plus a brief, ordered zero-downtime deployment plan*
    or devices.
 6. **Concurrency & state-machine races:** Check whether fast failures, retries, or out-of-order
    events can overwrite finalized records or leave jobs stuck in an intermediate state.
+7. **Release-build transform parity & core-capability smoke:** If the release pipeline applies any
+   build/packaging transform that local/unit tests skip (e.g. V8 bytecode, minification, ASAR
+   packing, Electron Fuses, Hermes/OTA bundling, native stripping), verify an automated test runs
+   a real core end-user capability against the actual release-compiled output — not just a boot
+   or launch-only smoke check.
 
 Resolve any risk found above before merging, then get explicit approval on the brief deployment plan.
 
@@ -304,6 +313,10 @@ time tells the user their users have it when they demonstrably don't.
 - **Never hand-create a release entry that CI owns**, and never leave a published release with no
   artifacts — it can hijack "latest" and break existing clients' update checks.
 - Tests in the project's TEST env only; real API/code paths, no mocks/shortcuts/ad-hoc data scripts.
+- **Test the real release artifact, not just dev mode or boot-only smoke checks.** Whenever a
+  release pipeline applies packaging or compilation transforms that unit/dev tests skip (bytecode,
+  minification, ASAR, fuses, native/OTA bundles), require an automated test that executes real core
+  end-user functionality inside the release-compiled artifact before shipping.
 - Schema via the project's tool; **NEVER hand-author DDL — least of all on prod.** Preview the diff and
   **abort on any drop or type change** (that's drift — it needs a decision, not a push).
 - **A schema change is not shipped until the migration has run on prod.** The pipeline almost certainly
